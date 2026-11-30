@@ -1,4 +1,4 @@
-import type { ApiError, EventGuide, EventSettings, EventSettingsRequestResult, UpdateEvent, UpdateEventSettings } from './contracts';
+import type { ApiError, EventGuide, EventSettings, EventSettingsRequestResult, Shop, UpdateEvent, UpdateEventSettings } from './contracts';
 import { ManagementReadError } from './adapter';
 import { checkedAt, events, profiles, shops, type ProfileId } from './fixtures';
 import { guideDraft, settingsDraft, SettingsValidationError, updateGuideBody, updateSettingsBody } from './settingsModel';
@@ -42,7 +42,7 @@ async function fingerprint(value: unknown): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 /** Synthetic, in-memory server responses only. No real authorization or password storage. */
-export function createSettingsFixture(profileId: ProfileId) {
+export function createSettingsFixture(profileId: ProfileId, shopRecords = shops) {
   let scenario: SettingsScenario = 'success';
   const records = new Map<string, { hash: string; mode: SettingsScenario; polls: number; committed: boolean; commit: () => void; rejection?: { code: string; message: string } }>();
   const conflicted = new Set<string>();
@@ -70,6 +70,14 @@ export function createSettingsFixture(profileId: ProfileId) {
       } });
   };
   const nextVersion = (version: string) => (BigInt(version) + 1n).toString();
+  function validateShopFeatures(eventId: string, features: EventSettings['features']) {
+    for (const shop of shopRecords.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
+      for (const [feature, rule] of Object.entries(features)) {
+        const enabled = shop.features[feature as keyof typeof shop.features];
+        if ((rule === 'PROHIBITED' && enabled) || (rule === 'REQUIRED' && !enabled)) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}の${feature}設定と矛盾しています。対象店舗の機能設定を確認してから再保存してください。`, `/features/${feature}`);
+      }
+    }
+  }
   function protect(eventId: string, body: UpdateEvent | UpdateEventSettings) {
     const current = settings.get(eventId)!;
     if (!current.first_charge_at) return;
@@ -125,14 +133,13 @@ export function createSettingsFixture(profileId: ProfileId) {
         if (values.mobile_orders_enabled && (values.features.products === 'PROHIBITED' || values.features.orders === 'PROHIBITED' || values.features.mobile_orders === 'PROHIBITED')) {
           throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
         }
-        for (const shop of shops.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
-          for (const [feature, rule] of Object.entries(values.features)) {
-            const enabled = shop.features[feature as keyof typeof shop.features];
-            if ((rule === 'PROHIBITED' && enabled) || (rule === 'REQUIRED' && !enabled)) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}の${feature}設定と矛盾しています。対象店舗の機能設定を確認してから再保存してください。`, `/features/${feature}`);
-          }
-        }
+        validateShopFeatures(eventId, values.features);
         // Neither the supplied password nor a password hash is retained or returned.
-        commit = () => settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
+        commit = () => {
+          // Pending commands must validate the current fixture input, not an acceptance-time snapshot.
+          validateShopFeatures(eventId, values.features);
+          settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
+        };
       }
     } catch (error) {
       if (error instanceof SettingsValidationError) throw new ManagementReadError(422, { code: 'VALIDATION_ERROR', message: '入力形式・組合せを確認してください。', request_id: 'management-settings-fixture', retryable: false,
@@ -175,6 +182,13 @@ export function createSettingsFixture(profileId: ProfileId) {
         query_path: `/v1/events/${eventId}${isGuide ? '' : '/settings'}`, version: isGuide ? g.version : s.version }, checked_at };
     },
   };
-  return { adapter, getScenario: () => scenario, setScenario(value: SettingsScenario) { scenario = value; conflicted.clear(); } };
+  return { adapter,
+    // Replace server fixture input without resetting resources, commands or editors.
+    setShopRecords(value: Shop[]) { shopRecords = value; },
+    getShopPolicy(eventId: string) {
+    const s = settings.get(eventId);
+    if (!s) throw settingsFailure(404, 'RESOURCE_NOT_FOUND', '対象イベントを確認できません。');
+    return structuredClone({ features: s.features, mobile_orders_enabled: s.mobile_orders_enabled });
+  }, getScenario: () => scenario, setScenario(value: SettingsScenario) { scenario = value; conflicted.clear(); } };
 }
 export type SettingsFixture = ReturnType<typeof createSettingsFixture>;

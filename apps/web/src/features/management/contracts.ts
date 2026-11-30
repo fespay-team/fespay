@@ -82,6 +82,22 @@ export interface Shop {
   version: Version;
   checked_at: UtcDateTime;
 }
+/** M03 replacement body. Create deliberately has no feature/status overrides. */
+export interface CreateShop { name: string; description: string }
+export interface UpdateShop extends CreateShop {
+  expected_version: Version;
+  status: Shop['status'];
+  visible: boolean;
+  accepting_new_payments: boolean;
+  features: ShopFeatures;
+  reason: string;
+}
+export type ManagementCommandResponse<T> = { status: 200 | 201; data: T } | { status: 202; error: ApiError };
+/** Local recovery envelope; data is fetched via getShop, not a RequestResult field. */
+export type ManagementRequestResult<T = Shop> =
+  | { status: 'SUCCEEDED'; resource: Omit<CommandReference, 'resource_type'> & { resource_type: 'event' | 'settings' | 'shop' }; checked_at: UtcDateTime; data?: T }
+  | { status: 'REJECTED'; rejection: { code: string; message: string }; checked_at: UtcDateTime }
+  | { status: 'PENDING' | 'UNKNOWN'; checked_at: UtcDateTime };
 export type Suspension = {
   suspension_id: ResourceId;
   event_id: ResourceId;
