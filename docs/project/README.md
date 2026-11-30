@@ -1,12 +1,13 @@
 # 工程・公開判定・発表
 
-工程の基準は[現行要件書の第32章](../requirements/event_payment_requirements.md)です。
+11月30日改訂の[開発計画](development-plan.md)に、最初の通し試験、5人の担当、機能凍結から提出までの確認日をまとめています。
+当初の工程と提出物は[現行要件書の第32章](../requirements/event_payment_requirements.md)で確認できます。
 2027-01-20の期限を含め、当初の工程記載は受領したv0.1から引き継いだもので、達成保証・工数見積もりではありません。受領時点はGit commit `a4a16f6c6e72a881fa8939c1819d745a6101c16c`から再現できます。
 日々のタスクはGitHub Issues、予定と担当はGitHub Projectsを使う運用案です。初期案ではボード未作成。2026-10-14の現状照会はread:project権限不足のため未確認で、この同期では未作成と断定しません。
 
 推奨するボードの状態：Backlog → Ready → In progress → In review → Done。
 Issueには担当ロールだけでなく実際の担当者、依存Issue、完了条件を記入します。
-主要設計・開発基盤・担当割当と認証5経路は採択/部分実装済み。[採択・進捗記録](design-status.md)で完了と残件を確認し、続く公開メール登録/loginはIssue #13、金銭/注文/worker/運用はIssue #14で管理します。画面プロトタイプは別PRのレビュー・統合を待ちます。
+10月14日時点の主要設計・基盤・認証の承認履歴は[採択・進捗記録](design-status.md)を参照してください。
 
 ## 公開前ゲート
 
@@ -22,8 +23,6 @@ Issueには担当ロールだけでなく実際の担当者、依存Issue、完�
 
 公開判断の詳細は作成時に `release-readiness.md` にまとめます。
 発表資料は `presentation/` に編集元を置き、最終版の参照コミット・試験報告と関連付けます。
-
-[設計採択後の開発計画](development-plan.md)で担当・依存タスク・受入境界を管理する。
 
 ## 成果物の扱い
 
