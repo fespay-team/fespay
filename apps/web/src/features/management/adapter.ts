@@ -12,7 +12,8 @@ export interface ManagementAdapter {
   getReconciliation(eventId: string, signal: AbortSignal): Promise<Reconciliation>;
 }
 export class ManagementReadError extends Error {
-  constructor(readonly status: number, readonly body: ApiError) { super(body.message); }
+  // Retry-After is transport metadata, never a field on the Error DTO.
+  constructor(readonly status: number, readonly body: ApiError, readonly retryAfter?: string | null) { super(body.message); }
 }
 const failure = (status: number, code: string, message: string) => new ManagementReadError(status, {
   code, message, request_id: 'management-fixture', retryable: status === 503,

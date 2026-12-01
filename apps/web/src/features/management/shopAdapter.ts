@@ -8,7 +8,8 @@ import { SettingsValidationError } from './settingsModel';
 export type ShopOperation = 'createShop' | 'updateShop';
 export const shopScenarios = [ ['success', '通常の保存成功'], ['conflict', '409 版の競合'], ['validation', '422 項目エラー'],
   ['feature-dependency', '422 機能制約'], ['pending', '202 → 確認中 → 成功'], ['unknown', '結果不明 → 確認中 → 成功'],
-  ['forbidden', '403 権限不足'], ['auth-required', '401 再ログイン'], ['unavailable', '503 結果不明'], ['load-error', '店舗取得エラー'] ] as const;
+  ['forbidden', '403 権限不足'], ['auth-required', '401 再ログイン'], ['unavailable', '503 結果不明'], ['load-error', '店舗取得エラー'],
+  ['rate-limited', '429 → 3秒待機 → 元の要求を再試行'] ] as const;
 export type ShopScenario = typeof shopScenarios[number][0];
 export type ShopPolicy = Pick<EventSettings, 'features' | 'mobile_orders_enabled'>;
 export interface ShopAdapter extends ManagementAdapter {
@@ -31,6 +32,7 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
   const authority = (): DisplayAuthority => ({ accountId, ownedEventIds: profile.ownedEventIds, grants });
   const base = createFixtureAdapter(profileId, scenario, shopRecords);
   const conflicted = new Set<string>();
+  const rateLimited = new Set<string>();
   type CommandRecord = { fingerprint: string; shopId: string; body: CreateShop | UpdateShop; operation: ShopOperation; mode: ShopScenario; polls: number; committed: boolean; commit: () => void; rejection?: { status: number; body: ApiError } };
   // Commands belong to this fixture's actor; role/ownership changes do not change the actor.
   const records = new Map<string, CommandRecord>();
@@ -104,6 +106,10 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
     }
     if (mode === 'auth-required') throw failure(401, 'AUTH_REQUIRED', '再ログインしてください。');
     if (mode === 'forbidden') throw failure(403, 'FORBIDDEN', '現在の資格を確認してください。');
+    if (mode === 'rate-limited' && !rateLimited.has(identity)) {
+      rateLimited.add(identity);
+      throw new ManagementReadError(429, { code: 'RATE_LIMITED', message: '要求が集中しています。3秒後に同じ要求を再試行してください。', request_id: 'management-shop-fixture', retryable: true }, '3');
+    }
     const current = shopId ? find(eventId, shopId) : undefined;
     if (current && mode === 'conflict' && !conflicted.has(shopId!)) {
       conflicted.add(shopId!); current.version = (BigInt(current.version) + 1n).toString(); current.description = '別の管理操作で更新されました（fixture）。';

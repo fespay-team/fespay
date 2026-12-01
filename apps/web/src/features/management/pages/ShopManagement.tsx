@@ -16,7 +16,7 @@ const display = (value: unknown): string => typeof value === 'boolean' ? value ?
 function ShopForm<D extends CreateShop>({ title, prefix, state, controller, edit, children, creating = false }: {
   title: string; prefix: string; state: SettingsSectionState<Shop, D>; controller: Controller; edit(draft: D): void; children?: ReactNode; creating?: boolean;
 }) {
-  const d = state.draft, locked = state.status === 'saving' || state.status === 'pending' || (creating && state.status === 'saved');
+  const d = state.draft, locked = ['saving', 'pending', 'rate-limited'].includes(state.status) || (creating && state.status === 'saved');
   return <section className="mg-panel" aria-labelledby={`${prefix}-title`}><h2 id={`${prefix}-title`}>{title}</h2>
     {state.loading ? <p role="status" aria-busy="true">店舗を読み込み中です。</p> : state.loadError ? <div role="alert"><p>{state.loadError}</p><button type="button" className="mg-button" onClick={() => void controller.load()}>再読込</button></div> : d && <>
       {state.resource && <p className="mg-note">{creating ? '作成した店舗' : '編集の基準版'}：{creating ? state.resource.name : state.resource.version} ／ 正本確認：{formatCheckedAt(state.resource.checked_at)}</p>}
@@ -26,12 +26,12 @@ function ShopForm<D extends CreateShop>({ title, prefix, state, controller, edit
           <SettingsField prefix={prefix} field="description" label="説明" multiline value={d.description} onChange={description => edit({ ...d, description })} errors={state.fields} help="0〜1000文字" />
           {children}
         </fieldset>
-        <button type="submit" className="mg-button" disabled={locked || state.status === 'conflict'}>{creating ? '店舗を作成' : '店舗を保存'}</button>
+        <button type="submit" className="mg-button" disabled={(locked && state.status !== 'rate-limited') || state.status === 'conflict' || state.retryAt !== undefined}>{state.status === 'rate-limited' ? '元の要求を再試行' : creating ? '店舗を作成' : '店舗を保存'}</button>
       </form>
       <div className="mg-settings-save-state">
-        <div role={['error', 'conflict'].includes(state.status) ? 'alert' : 'status'} aria-live="polite"><Badge>{({ idle: '未保存', saving: '保存中', saved: '保存済み', pending: '確認中', conflict: '競合', error: 'エラー' })[state.status]}</Badge><p>{state.message}</p></div>
+        <div role={['error', 'conflict'].includes(state.status) ? 'alert' : 'status'} aria-live="polite"><Badge>{({ idle: '未保存', saving: '保存中', saved: '保存済み', pending: '確認中', 'rate-limited': '再試行待機', conflict: '競合', error: 'エラー' })[state.status]}</Badge><p>{state.message}</p></div>
         {Object.keys(state.fields).length > 0 && <p className="mg-field-error">入力エラーのある項目を修正してください。</p>}
-        {state.status === 'pending' && <button type="button" className="mg-button" disabled={state.checking} onClick={() => void controller.confirm()}>元の要求の保存結果を確認</button>}
+        {state.status === 'pending' && <button type="button" className="mg-button" disabled={state.checking || state.retryAt !== undefined} onClick={() => void controller.confirm()}>元の要求の保存結果を確認</button>}
         {creating && state.status === 'saved' && <button type="button" className="mg-button" onClick={() => controller.startAnother()}>別の店舗を作成する</button>}
         {state.status === 'conflict' && <>
           <button type="button" className="mg-button" disabled={state.checking} onClick={() => void controller.refreshConflict()}>最新情報を確認</button>

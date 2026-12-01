@@ -19,7 +19,7 @@ export const settingsScenarios = [
   ['protected-policy', '初回チャージ後の保護拒否'], ['pending', '202 → 処理中 → 成功'],
   ['unknown', '結果不明 → UNKNOWN → 成功'], ['query-error', '結果照会の一時障害'],
   ['auth-required', '401 再ログイン'], ['forbidden', '403 権限不足'], ['unavailable', '503 → 元キー照会'],
-  ['load-error', '設定取得エラー'], ['slow', '読み込み・保存の遅延'],
+  ['load-error', '設定取得エラー'], ['slow', '読み込み・保存の遅延'], ['rate-limited', '429 → 3秒待機 → 元の要求を再試行'],
 ] as const;
 export type SettingsScenario = typeof settingsScenarios[number][0];
 export function settingsFailure(status: number, code: string, message: string, field?: string) {
@@ -46,6 +46,7 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
   let scenario: SettingsScenario = 'success';
   const records = new Map<string, { hash: string; mode: SettingsScenario; polls: number; committed: boolean; commit: () => void; rejection?: { code: string; message: string } }>();
   const conflicted = new Set<string>();
+  const rateLimited = new Set<string>();
   const guides = new Map(events.map(e => [e.event_id, structuredClone(e)]));
   const settings = new Map<string, EventSettings>(events.map((e, i) => [e.event_id, {
     ...structuredClone(e.public_policy), settings_id: `00000008-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, event_id: e.event_id,
@@ -112,6 +113,10 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
     }
     if (scenario === 'auth-required') throw settingsFailure(401, 'AUTH_REQUIRED', 'ログインし直してください。');
     if (scenario === 'forbidden') throw settingsFailure(403, 'FORBIDDEN', '主催者資格を再確認してください。');
+    if (scenario === 'rate-limited' && !rateLimited.has(identity)) {
+      rateLimited.add(identity);
+      throw new ManagementReadError(429, { code: 'RATE_LIMITED', message: '要求が集中しています。3秒後に同じ要求を再試行してください。', request_id: 'management-settings-fixture', retryable: true }, '3');
+    }
     const current = operation === 'updateEventGuide' ? guides.get(eventId)! : settings.get(eventId)!;
     if (scenario === 'conflict' && !conflicted.has(`${eventId}:${operation}`)) {
       conflicted.add(`${eventId}:${operation}`); current.version = nextVersion(current.version);
