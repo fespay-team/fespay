@@ -70,8 +70,9 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
       } });
   };
   const nextVersion = (version: string) => (BigInt(version) + 1n).toString();
-  function validateShopFeatures(eventId: string, features: EventSettings['features']) {
+  function validateShopFeatures(eventId: string, features: EventSettings['features'], mobileOrdersEnabled: boolean) {
     for (const shop of shopRecords.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
+      if (shop.features.mobile_orders && !mobileOrdersEnabled) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}がモバイル注文を利用しているため、主催者の許可をOFFにできません。対象店舗の機能設定を確認してから再保存してください。`, '/mobile_orders_enabled');
       for (const [feature, rule] of Object.entries(features)) {
         const enabled = shop.features[feature as keyof typeof shop.features];
         if ((rule === 'PROHIBITED' && enabled) || (rule === 'REQUIRED' && !enabled)) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}の${feature}設定と矛盾しています。対象店舗の機能設定を確認してから再保存してください。`, `/features/${feature}`);
@@ -133,11 +134,11 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
         if (values.mobile_orders_enabled && (values.features.products === 'PROHIBITED' || values.features.orders === 'PROHIBITED' || values.features.mobile_orders === 'PROHIBITED')) {
           throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
         }
-        validateShopFeatures(eventId, values.features);
+        validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
         // Neither the supplied password nor a password hash is retained or returned.
         commit = () => {
           // Pending commands must validate the current fixture input, not an acceptance-time snapshot.
-          validateShopFeatures(eventId, values.features);
+          validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
           settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
         };
       }
