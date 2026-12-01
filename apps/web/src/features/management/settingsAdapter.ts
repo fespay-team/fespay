@@ -70,6 +70,14 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
       } });
   };
   const nextVersion = (version: string) => (BigInt(version) + 1n).toString();
+  function validateFeaturePolicy(features: EventSettings['features'], mobileOrdersEnabled: boolean) {
+    if (features.products === 'PROHIBITED' && features.inventory === 'REQUIRED') {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', '商品機能の禁止と在庫機能の必須は同時に指定できません。在庫機能には商品機能が必要です。', '/features/inventory');
+    }
+    if (mobileOrdersEnabled && (features.products === 'PROHIBITED' || features.orders === 'PROHIBITED' || features.mobile_orders === 'PROHIBITED')) {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
+    }
+  }
   function validateShopFeatures(eventId: string, features: EventSettings['features'], mobileOrdersEnabled: boolean) {
     for (const shop of shopRecords.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
       if (shop.features.mobile_orders && !mobileOrdersEnabled) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}がモバイル注文を利用しているため、主催者の許可をOFFにできません。対象店舗の機能設定を確認してから再保存してください。`, '/mobile_orders_enabled');
@@ -131,13 +139,12 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
         const d = settingsDraft({ ...s, ...input }); d.reason = input.reason; d.passwordAction = input.participation_password_change.action;
         d.newPassword = input.participation_password_change.action === 'SET' ? input.participation_password_change.password : '';
         const { expected_version: _, reason: __, participation_password_change: ___, ...values } = updateSettingsBody(d, s);
-        if (values.mobile_orders_enabled && (values.features.products === 'PROHIBITED' || values.features.orders === 'PROHIBITED' || values.features.mobile_orders === 'PROHIBITED')) {
-          throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
-        }
+        validateFeaturePolicy(values.features, values.mobile_orders_enabled);
         validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
         // Neither the supplied password nor a password hash is retained or returned.
         commit = () => {
           // Pending commands must validate the current fixture input, not an acceptance-time snapshot.
+          validateFeaturePolicy(values.features, values.mobile_orders_enabled);
           validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
           settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
         };
