@@ -25,6 +25,8 @@ function setup(id: ProfileId) {
   return { ...fixture, data, profile, authority };
 }
 const forbidden = (e: unknown) => e instanceof ManagementReadError && e.status === 403 && e.body.code === 'FORBIDDEN';
+// Every denied getShop target below is private and outside the current read scope.
+const notFound = (e: unknown) => e instanceof ManagementReadError && e.status === 404 && e.body.code === 'RESOURCE_NOT_FOUND';
 function assignManager(shopId: string) {
   const accountId = profiles.find(p => p.id === 'manager')!.accountId;
   const index = grants.findIndex(g => g.account_id === accountId && g.event_id === eventId);
@@ -37,7 +39,7 @@ test('a former owner list and get agree after current OWNED metadata is replaced
   assert.ok((await allPages(cursor => f.adapter.listEventShops(eventId, { cursor }, signal()), signal())).some(s => s.shop_id === shopB));
   f.profile.ownedEventIds = [];
   assert.equal((await f.adapter.listMyEvents({ scope: 'OWNED' }, signal())).items.length, 0);
-  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), notFound);
   const listed = await allPages(cursor => f.adapter.listEventShops(eventId, { cursor }, signal()), signal());
   assert.deepEqual(listed.map(s => s.shop_id), [shopA]); // Remaining CASHIER scope, never inferred ownership.
   for (const shop of listed) assert.deepEqual(await f.adapter.getShop(eventId, shop.shop_id, signal()), shop);
@@ -49,7 +51,7 @@ test('a list awaiting its response uses the new manager grant and returns only p
   assignManager(shopB);
   const response = await pending;
   assert.deepEqual(response.items.map(s => s.shop_id), [shopB]);
-  await assert.rejects(f.adapter.getShop(eventId, shopA, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopA, signal()), notFound);
   assert.deepEqual(await f.adapter.getShop(eventId, shopB, signal()), response.items[0]);
 });
 
@@ -57,7 +59,7 @@ test('ownership lost while a list awaits its response cannot expose a formerly o
   const f = setup('owner'), pending = f.adapter.listEventShops(eventId, {}, signal());
   f.profile.ownedEventIds = [];
   assert.deepEqual((await pending).items.map(s => s.shop_id), [shopA]);
-  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), notFound);
 });
 
 test('every page rechecks current ownership before filtering and paginating its response', async () => {
@@ -67,14 +69,14 @@ test('every page rechecks current ownership before filtering and paginating its 
   f.profile.ownedEventIds = [];
   const response = await next;
   assert.deepEqual(response.items, []); assert.equal(response.next_cursor, null);
-  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), notFound);
 });
 
 test('revoking all current event access while a list is waiting refuses the response', async () => {
   const f = setup('manager'), pending = f.adapter.listEventShops(eventId, {}, signal());
   const grant = grants.find(g => g.account_id === f.profile.accountId && g.event_id === eventId)!; grant.active = false;
   await assert.rejects(pending, forbidden);
-  await assert.rejects(f.adapter.getShop(eventId, shopA, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopA, signal()), notFound);
 });
 
 test('the existing visible-shop read scope is preserved and never includes another event or private shop', async () => {
@@ -83,7 +85,7 @@ test('the existing visible-shop read scope is preserved and never includes anoth
   assert.deepEqual(listed.map(s => s.shop_id), [shopA]);
   assert.ok(listed.every(s => s.visible && s.event_id === eventId));
   assert.deepEqual(await f.adapter.getShop(eventId, shopA, signal()), listed[0]);
-  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), forbidden);
+  await assert.rejects(f.adapter.getShop(eventId, shopB, signal()), notFound);
   await assert.rejects(f.adapter.getShop(eventId, shopIds[3], signal()), (e: unknown) => e instanceof ManagementReadError && e.status === 404);
 });
 

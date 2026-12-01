@@ -73,7 +73,7 @@ test('manager has M03 before shop selection but cannot create or edit another sh
   assert.ok(managementNavigation(f.authority, eventId, null).some(n => n.id === 'M03' && n.available));
   await assert.rejects(f.adapter.createShop(eventId, { name: '禁止', description: '' }, key(), signal()), apiError(403));
   await assert.rejects(f.adapter.updateShop(eventId, shopIds[1], body(shops[1]), key(), signal()), apiError(403));
-  await assert.rejects(f.adapter.getShop(eventId, shopIds[2], signal()), apiError(403));
+  await assert.rejects(f.adapter.getShop(eventId, shopIds[2], signal()), apiError(404, 'RESOURCE_NOT_FOUND')); // Private, unassigned shop.
   assert.deepEqual((await f.adapter.listEventShops(eventId, {}, signal())).items.map(s => s.shop_id), [shopId]);
   f.creator.edit({ name: '禁止', description: '' }); await f.creator.save(); assert.equal(f.creator.getSnapshot().status, 'error');
 });

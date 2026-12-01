@@ -35,13 +35,22 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
   // Commands belong to this fixture's actor; role/ownership changes do not change the actor.
   const records = new Map<string, CommandRecord>();
   const commandIdentity = (eventId: string, operation: ShopOperation, key: string) => `${accountId}:${eventId}:${operation}:${key}`;
+  const notFound = () => failure(404, 'RESOURCE_NOT_FOUND', '選択イベント内の店舗を確認できません。');
   const find = (eventId: string, shopId: string) => {
     const shop = shopRecords.find(s => s.event_id === eventId && s.shop_id === shopId);
-    if (!shop) throw failure(404, 'RESOURCE_NOT_FOUND', '選択イベント内の店舗を確認できません。');
+    if (!shop) throw notFound();
+    return shop;
+  };
+  const readableShop = (eventId: string, shopId: string) => {
+    const shop = find(eventId, shopId), currentAuthority = authority();
+    if (!ownsEvent(currentAuthority, eventId) && !currentGrants(currentAuthority, eventId).some(g => g.scope.role === 'EVENT_OPERATOR' ? shop.visible : g.scope.shop_id === shopId)) {
+      if (!shop.visible) throw notFound();
+      throw failure(403, 'FORBIDDEN', '対象店舗の表示資格がありません。');
+    }
     return shop;
   };
   const authorize = (eventId: string, operation: ShopOperation, shopId?: string) => {
-    if (operation === 'updateShop') find(eventId, shopId!);
+    if (operation === 'updateShop') readableShop(eventId, shopId!);
     if (!(operation === 'createShop' ? ownsEvent(authority(), eventId) : canDisplayShopManagement(authority(), eventId, shopId!))) throw failure(403, 'FORBIDDEN', 'この店舗操作の資格がありません。');
   };
   function business(eventId: string, shop: Pick<Shop, 'status' | 'features'>) {
@@ -78,13 +87,15 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
   }
   async function write(eventId: string, operation: ShopOperation, shopId: string | undefined, input: CreateShop | UpdateShop, key: string, signal: AbortSignal): Promise<ManagementCommandResponse<Shop>> {
     signal.throwIfAborted();
-    validateInput(input, operation);
+    if (operation === 'createShop') validateInput(input, operation);
     const body = structuredClone(input), identity = commandIdentity(eventId, operation, key), prior = records.get(identity);
     // Successes and final update refusals use current read authority on the original shop.
     // New/pending commands and refused creates (with no created shop) retain write authorization.
     const recovered = prior && (prior.committed || (operation === 'updateShop' && prior.rejection))
       ? await adapter.getShop(eventId, prior.shopId, signal) : undefined;
     if (!recovered) authorize(eventId, operation, shopId);
+    // Conceal an inaccessible private update target before returning input errors.
+    if (operation === 'updateShop') validateInput(input, operation);
     if (prior && (prior.fingerprint !== fingerprint(body) || (operation === 'updateShop' && prior.shopId !== shopId))) throw failure(409, 'IDEMPOTENCY_CONFLICT', '元の要求と送信内容が異なります。');
     if (prior) {
       if (prior.rejection) throw new ManagementReadError(prior.rejection.status, prior.rejection.body);
@@ -133,9 +144,7 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
   }
   const adapter: ShopAdapter = { ...base,
     async getShop(eventId, shopId, signal) {
-      signal.throwIfAborted(); const shop = find(eventId, shopId);
-      const currentAuthority = authority();
-      if (!ownsEvent(currentAuthority, eventId) && !currentGrants(currentAuthority, eventId).some(g => g.scope.role === 'EVENT_OPERATOR' ? shop.visible : g.scope.shop_id === shopId)) throw failure(403, 'FORBIDDEN', '対象店舗の表示資格がありません。');
+      signal.throwIfAborted(); const shop = readableShop(eventId, shopId);
       if (mode === 'load-error') throw failure(503, 'DEPENDENCY_UNAVAILABLE', '店舗を取得できません。');
       return structuredClone(shop);
     },

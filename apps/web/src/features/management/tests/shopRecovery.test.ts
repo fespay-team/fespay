@@ -204,11 +204,12 @@ test('past ownership alone cannot authorize replay or recovery of a committed cr
   const f = setup('owner'), key = crypto.randomUUID(), original = { name: '現在は照会不可', description: '' };
   const created = await f.adapter.createShop(eventId, original, key, signal());
   if (created.status !== 201) assert.fail('expected created shop');
+  assert.equal(created.data.visible, false); // Losing ownership conceals this private shop.
   profiles.find(p => p.id === 'owner')!.ownedEventIds = [];
   const saved = structuredClone(f.data);
-  await assert.rejects(f.adapter.getShop(eventId, created.data.shop_id, signal()), error(403, 'FORBIDDEN'));
-  await assert.rejects(f.adapter.createShop(eventId, original, key, signal()), error(403, 'FORBIDDEN'));
-  await assert.rejects(f.adapter.recoverShop(eventId, 'createShop', key), error(403, 'FORBIDDEN'));
+  await assert.rejects(f.adapter.getShop(eventId, created.data.shop_id, signal()), error(404, 'RESOURCE_NOT_FOUND'));
+  await assert.rejects(f.adapter.createShop(eventId, original, key, signal()), error(404, 'RESOURCE_NOT_FOUND'));
+  await assert.rejects(f.adapter.recoverShop(eventId, 'createShop', key), error(404, 'RESOURCE_NOT_FOUND'));
   assert.deepEqual(f.data, saved);
 });
 
