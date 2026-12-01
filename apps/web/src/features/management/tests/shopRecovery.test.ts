@@ -17,8 +17,9 @@ afterEach(() => {
 });
 function setup(profile: ProfileId = 'manager', mode: ShopScenario = 'success') {
   const data = structuredClone(shops), settings = createSettingsFixture('owner', data);
-  const fixture = createShopFixture(profile, 'normal', data, settings.getShopPolicy); fixture.setScenario(mode);
-  return { ...fixture, data, settings };
+  let policyReads = 0;
+  const fixture = createShopFixture(profile, 'normal', data, id => { policyReads++; return settings.getShopPolicy(id); }); fixture.setScenario(mode);
+  return { ...fixture, data, settings, policyReads: () => policyReads };
 }
 const body = (shop: Shop, changes: Partial<UpdateShop> = {}) =>
   updateShopBody({ ...shopDraft(shop), ...changes, reason: '元の店舗更新要求' }, shop.version);
@@ -30,6 +31,99 @@ function cashier(profile: ProfileId, targetShop = shopId) {
   if (scope.role !== 'CASHIER') assert.fail('expected cashier fixture');
   grant.scope = { ...structuredClone(scope), shop_id: targetShop };
 }
+
+async function rejectedUpdate(code: 'FEATURE_DEPENDENCY' | 'VERSION_CONFLICT') {
+  const f = setup('manager', 'pending'), key = crypto.randomUUID();
+  const original = body(f.data[0], { features: { ...f.data[0].features, fixed_qr: true } });
+  assert.equal((await f.adapter.updateShop(eventId, shopId, original, key, signal())).status, 202);
+  if (code === 'FEATURE_DEPENDENCY') {
+    const current = await f.settings.adapter.getEventSettings(eventId, signal());
+    await f.settings.adapter.updateEventSettings(eventId, updateSettingsBody({ ...settingsDraft(current),
+      features: { ...current.features, fixed_qr: 'PROHIBITED' }, reason: '保留中に固定QRを禁止' }, current), crypto.randomUUID(), signal());
+  } else {
+    const owner = createShopFixture('owner', 'normal', f.data, f.settings.getShopPolicy);
+    await owner.adapter.updateShop(eventId, shopId, body(f.data[0], { description: '先に成立した店舗更新' }), crypto.randomUUID(), signal());
+  }
+  assert.equal((await f.adapter.recoverShop(eventId, 'updateShop', key)).status, 'PENDING');
+  const result = await f.adapter.recoverShop(eventId, 'updateShop', key);
+  assert.equal(result.status, 'REJECTED'); if (result.status !== 'REJECTED') assert.fail('expected final rejection');
+  assert.equal(result.rejection.code, code);
+  return { ...f, key, original, rejection: structuredClone(result.rejection) };
+}
+
+for (const code of ['FEATURE_DEPENDENCY', 'VERSION_CONFLICT'] as const) test(`a final ${code} update uses current read authority for recovery and exact replay, preserving the original error and resource`, async () => {
+  const f = await rejectedUpdate(code);
+  // A later compatible policy must not cause the rejected command to execute again.
+  if (code === 'FEATURE_DEPENDENCY') {
+    const current = await f.settings.adapter.getEventSettings(eventId, signal());
+    await f.settings.adapter.updateEventSettings(eventId, updateSettingsBody({ ...settingsDraft(current),
+      features: { ...current.features, fixed_qr: 'OPTIONAL' }, reason: '固定QRを再び許可' }, current), crypto.randomUUID(), signal());
+  }
+  f.setScenario('success'); cashier('manager');
+  const before = structuredClone(f.data), reads = f.policyReads();
+  assert.equal((await f.adapter.getShop(eventId, shopId, signal())).shop_id, shopId);
+  for (let i = 0; i < 2; i++) {
+    const result = await f.adapter.recoverShop(eventId, 'updateShop', f.key);
+    assert.equal(result.status, 'REJECTED'); if (result.status !== 'REJECTED') assert.fail('expected original rejection');
+    assert.deepEqual(result.rejection, f.rejection);
+    await assert.rejects(f.adapter.updateShop(eventId, shopId, f.original, f.key, signal()), (e: unknown) => {
+      assert.ok(e instanceof ManagementReadError); assert.equal(e.status, code === 'FEATURE_DEPENDENCY' ? 422 : 409);
+      assert.deepEqual(e.body, f.rejection); return true;
+    });
+  }
+  assert.equal(f.policyReads(), reads); assert.deepEqual(f.data, before);
+  await assert.rejects(f.adapter.updateShop(eventId, shopId, body(f.data[0]), crypto.randomUUID(), signal()), error(403, 'FORBIDDEN'));
+  const grant = grants.find(g => g.account_id === profiles.find(p => p.id === 'manager')!.accountId && g.event_id === eventId)!;
+  grant.active = false;
+  await assert.rejects(f.adapter.getShop(eventId, shopId, signal()), error(403, 'FORBIDDEN'));
+  await assert.rejects(f.adapter.recoverShop(eventId, 'updateShop', f.key), error(403, 'FORBIDDEN'));
+  await assert.rejects(f.adapter.updateShop(eventId, shopId, f.original, f.key, signal()), error(403, 'FORBIDDEN'));
+  assert.equal(f.policyReads(), reads); assert.deepEqual(f.data, before);
+});
+
+test('read-authorized rejected update recovery remains bound to actor, event, operation, original shop, body and key', async () => {
+  const f = await rejectedUpdate('FEATURE_DEPENDENCY'); cashier('manager');
+  const before = structuredClone(f.data), reads = f.policyReads();
+  for (const changes of [{ reason: '異なる本文' }, { features: { ...f.original.features, fixed_qr: false } }]) {
+    await assert.rejects(f.adapter.updateShop(eventId, shopId, { ...f.original, ...changes }, f.key, signal()), error(409, 'IDEMPOTENCY_CONFLICT'));
+  }
+  await assert.rejects(f.adapter.updateShop(eventId, shopIds[1], f.original, f.key, signal()), error(409, 'IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(f.adapter.updateShop(eventIds[1], shopId, f.original, f.key, signal()), error(404, 'RESOURCE_NOT_FOUND'));
+  await assert.rejects(f.adapter.updateShop(eventId, shopId, f.original, crypto.randomUUID(), signal()), error(403, 'FORBIDDEN'));
+  for (const [id, op, key] of [
+    [eventIds[1], 'updateShop', f.key], [eventId, 'createShop', f.key], [eventId, 'updateShop', crypto.randomUUID()],
+  ] as const) assert.equal((await f.adapter.recoverShop(id, op, key)).status, 'UNKNOWN');
+  for (const actor of ['cashier', 'owner'] as const) {
+    const other = createShopFixture(actor, 'normal', f.data, f.settings.getShopPolicy);
+    assert.equal((await other.adapter.getShop(eventId, shopId, signal())).shop_id, shopId);
+    assert.equal((await other.adapter.recoverShop(eventId, 'updateShop', f.key)).status, 'UNKNOWN');
+    if (actor === 'cashier') await assert.rejects(other.adapter.updateShop(eventId, shopId, f.original, f.key, signal()), error(403, 'FORBIDDEN'));
+  }
+  assert.equal(f.policyReads(), reads); assert.deepEqual(f.data, before);
+});
+
+test('a rejected create retains owner authorization without reading its nonexistent target', async () => {
+  const f = setup('owner', 'pending'), id = eventIds[2], key = crypto.randomUUID(), original = { name: '拒否された作成', description: '' };
+  assert.equal((await f.adapter.createShop(id, original, key, signal())).status, 202);
+  const current = await f.settings.adapter.getEventSettings(id, signal());
+  await f.settings.adapter.updateEventSettings(id, updateSettingsBody({ ...settingsDraft(current),
+    features: { ...current.features, fixed_qr: 'REQUIRED' }, reason: '保留中に固定QRを必須化' }, current), crypto.randomUUID(), signal());
+  await f.adapter.recoverShop(id, 'createShop', key);
+  const result = await f.adapter.recoverShop(id, 'createShop', key);
+  assert.equal(result.status, 'REJECTED'); if (result.status !== 'REJECTED') assert.fail('expected final rejection');
+  const rejection = structuredClone(result.rejection), before = structuredClone(f.data), reads = f.policyReads();
+  const owner = profiles.find(p => p.id === 'owner')!; owner.ownedEventIds = [];
+  await assert.rejects(f.adapter.recoverShop(id, 'createShop', key), error(403, 'FORBIDDEN'));
+  await assert.rejects(f.adapter.createShop(id, original, key, signal()), error(403, 'FORBIDDEN'));
+  owner.ownedEventIds = initialOwnership[profiles.indexOf(owner)];
+  const recovered = await f.adapter.recoverShop(id, 'createShop', key);
+  assert.equal(recovered.status, 'REJECTED'); if (recovered.status !== 'REJECTED') assert.fail('expected original rejection');
+  assert.deepEqual(recovered.rejection, rejection);
+  await assert.rejects(f.adapter.createShop(id, original, key, signal()), (e: unknown) => {
+    assert.ok(e instanceof ManagementReadError); assert.equal(e.status, 422); assert.deepEqual(e.body, rejection); return true;
+  });
+  assert.equal(f.policyReads(), reads); assert.deepEqual(f.data, before);
+});
 
 test('a former shop manager can replay and recover its committed update as a current cashier but cannot submit a new update', async () => {
   const f = setup(), key = crypto.randomUUID(), original = body(f.data[0], { name: '成立済みの更新' });

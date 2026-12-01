@@ -80,10 +80,11 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
     signal.throwIfAborted();
     validateInput(input, operation);
     const body = structuredClone(input), identity = commandIdentity(eventId, operation, key), prior = records.get(identity);
-    // A committed replay reads the original target with current read authorization.
-    // New and uncommitted commands still require current write authorization.
-    const recovered = prior?.committed ? await adapter.getShop(eventId, prior.shopId, signal) : undefined;
-    if (!prior?.committed) authorize(eventId, operation, shopId);
+    // Successes and final update refusals use current read authority on the original shop.
+    // New/pending commands and refused creates (with no created shop) retain write authorization.
+    const recovered = prior && (prior.committed || (operation === 'updateShop' && prior.rejection))
+      ? await adapter.getShop(eventId, prior.shopId, signal) : undefined;
+    if (!recovered) authorize(eventId, operation, shopId);
     if (prior && (prior.fingerprint !== fingerprint(body) || (operation === 'updateShop' && prior.shopId !== shopId))) throw failure(409, 'IDEMPOTENCY_CONFLICT', '元の要求と送信内容が異なります。');
     if (prior) {
       if (prior.rejection) throw new ManagementReadError(prior.rejection.status, prior.rejection.body);
@@ -143,7 +144,8 @@ export function createShopFixture(profileId: ProfileId, scenario: ScenarioId, sh
     async recoverShop(eventId, operation, key) {
       const record = records.get(commandIdentity(eventId, operation, key)), checked_at = new Date().toISOString();
       if (!record) return { status: 'UNKNOWN', checked_at };
-      if (!record.committed) authorize(eventId, operation, operation === 'updateShop' ? record.shopId : undefined);
+      if (record.rejection && operation === 'updateShop') await adapter.getShop(eventId, record.shopId, new AbortController().signal);
+      else if (!record.committed) authorize(eventId, operation, operation === 'updateShop' ? record.shopId : undefined);
       if (!record.committed && !record.rejection && ++record.polls > 1) {
         try { record.commit(); record.committed = true; } catch (error) {
           if (!(error instanceof ManagementReadError)) throw error;
