@@ -75,6 +75,9 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
     if (features.products === 'PROHIBITED' && features.inventory === 'REQUIRED') {
       throw settingsFailure(422, 'FEATURE_DEPENDENCY', '商品機能の禁止と在庫機能の必須は同時に指定できません。在庫機能には商品機能が必要です。', '/features/inventory');
     }
+    if (features.mobile_orders === 'REQUIRED' && !mobileOrdersEnabled) {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文を必須にするには、主催者のモバイル注文許可をONにしてください。許可をOFFにする場合は、モバイル注文の必須指定を解除してください。', '/features/mobile_orders');
+    }
     if (mobileOrdersEnabled && (features.products === 'PROHIBITED' || features.orders === 'PROHIBITED' || features.mobile_orders === 'PROHIBITED')) {
       throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
     }
