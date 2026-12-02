@@ -34,10 +34,11 @@ for (const operation of ['guide', 'settings', 'create', 'update'] as const) test
   else if (operation === 'create') creator.edit({ name: '保持する新店舗', description: '元の説明' });
   else update.edit({ ...update.getSnapshot().draft!, description: '保持する店舗の説明', reason: '店舗の変更理由' });
   settingsWorkspace.fixture.setScenario('rate-limited'); shopFixture.setScenario('rate-limited');
-  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  let elapsed = 10000;
+  t.mock.method(performance, 'now', () => elapsed);
   const before = structuredClone(data); await controller.save();
   const original = structuredClone(writes[0]), state = controller.getSnapshot();
-  assert.equal(state.status, 'rate-limited'); assert.equal(state.retryAt, Date.now() + 3000); assert.deepEqual(data, before);
+  assert.equal(state.status, 'rate-limited'); assert.equal(state.retryAt, performance.now() + 3000); assert.deepEqual(data, before);
   await Promise.all([controller.save(), controller.save()]); assert.equal(writes.length, 1);
   // Navigation/tab changes use cached sections; other targets and actors receive distinct controllers.
   assert.equal(settingsWorkspace.editor(eventId, () => true), settings);
@@ -64,8 +65,8 @@ for (const operation of ['guide', 'settings', 'create', 'update'] as const) test
       : renderToStaticMarkup(createElement(SaveStatus, { state: settings.settings.getSnapshot(), controller: settings.settings }));
     assert.match(html, /再試行待機/); assert.match(html, /保持した元の本文とキー/);
   }
-  t.mock.timers.tick(2999); await controller.save(); assert.equal(writes.length, 1);
-  t.mock.timers.tick(1); assert.equal(writes.length, 1);
+  elapsed += 2999; await controller.save(); assert.equal(writes.length, 1);
+  elapsed += 1; assert.equal(writes.length, 1);
   await Promise.all([controller.save(), controller.save()]);
   assert.deepEqual(writes, [original, original]); assert.equal(controller.getSnapshot().status, 'saved');
   assert.equal(data.length, before.length + (operation === 'create' ? 1 : 0));

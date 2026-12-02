@@ -10,6 +10,7 @@ export interface SettingsSectionState<R, D> {
   resource?: R;
   draft?: D;
   status: 'idle' | 'saving' | 'saved' | 'pending' | 'rate-limited' | 'conflict' | 'error';
+  /** Deadline on the performance.now() timeline, not a wall-clock timestamp. */
   retryAt?: number;
   checking: boolean;
   message: string;
@@ -32,7 +33,7 @@ export function createManagementSection<R extends { version: string; event_id: s
   const errorMessage = options.errorMessage ?? settingsErrorMessage;
   const publish = (patch: Partial<typeof state>) => { state = { ...state, ...patch }; for (const listener of listeners) listener(); };
   const clearRetryTimer = () => { clearTimeout(retryTimer); retryTimer = undefined; };
-  const waiting = () => state.retryAt !== undefined && Date.now() < state.retryAt;
+  const waiting = () => state.retryAt !== undefined && performance.now() < state.retryAt;
   const scheduleRetry = () => {
     clearRetryTimer();
     if (state.retryAt === undefined) return;
@@ -42,13 +43,14 @@ export function createManagementSection<R extends { version: string; event_id: s
         : '待機時間が終了しました。保持した元の本文とキーで再試行できます。' });
     } else if (listeners.size && Number.isFinite(state.retryAt)) {
       // Long waits are split to avoid setTimeout's signed 32-bit overflow. Never auto-send.
-      retryTimer = setTimeout(scheduleRetry, Math.min(state.retryAt - Date.now(), 2147483647));
+      retryTimer = setTimeout(scheduleRetry, Math.min(state.retryAt - performance.now(), 2147483647));
     }
   };
   const rateLimited = (error: ManagementReadError, status: 'pending' | 'rate-limited') => {
     const raw = error.retryAfter;
     const seconds = typeof raw === 'string' && raw.length > 0 && !/[^0-9]/.test(raw) ? Number(raw) : 5;
-    const now = Date.now();
+    // If this clock pauses during system sleep, keep the longer wait; never add wall-clock deltas.
+    const now = performance.now();
     // An unrepresentably large valid delay stays blocked instead of wrapping or rounding down.
     const retryAt = seconds <= Math.floor((Number.MAX_SAFE_INTEGER - now) / 1000) ? now + seconds * 1000 : Infinity;
     publish({ status, retryAt, message: status === 'pending'
