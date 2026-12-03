@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { readConfig } from './config.js';
 import { createAuth } from './auth.js';
 import { createSessionApi } from './session-api.js';
+import { createPrivateEventAccess } from './event-auth.js';
 
 const config = readConfig();
 const pool = new Pool({
@@ -16,11 +17,15 @@ pool.on('error', () => {
   console.error('Database idle connection failed');
 });
 const auth = createAuth(config, pool);
+const sessionApi = createSessionApi(config, auth, pool);
 const app = createApp(
   async () => {
     await pool.query('SELECT id FROM public.accounts LIMIT 0; SELECT id FROM auth."user" LIMIT 0;');
   },
-  createSessionApi(config, auth, pool),
+  sessionApi,
+  pool,
+  createPrivateEventAccess(sessionApi),
+  config.secret,
 );
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port });
 console.log(`FesPay API listening on port ${config.port}`);

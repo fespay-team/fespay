@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { guardDevelopmentDatabase, guardDockerDatabase } from '../src/migrations.js';
 import { readConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
+import { ApiError } from '../src/http-input.js';
+import { createPrivateEventAccess } from '../src/event-auth.js';
+import type { SessionApi } from '../src/session-api.js';
 
 test('development migration refuses nonlocal, unintended, production and implicit targets', () => {
   const okay = 'postgresql://owner@127.0.0.1/fespay_dev';
@@ -52,4 +55,39 @@ test('raw authentication and unimplemented business routes are not exposed', asy
   for (const path of ['/api/auth/sign-up/email', '/v1/auth/sign-up/email', '/v1/events']) {
     assert.equal((await app.request(path, { method: 'POST' })).status, 404);
   }
+});
+
+test('private event access hides only authentication failures and keeps authorized validation and dependency errors', async () => {
+  const accessFor = (run: (afterAuthorization: () => void) => Promise<string | null>) =>
+    createPrivateEventAccess({
+      authorizeOwnerEvent: async (_headers: Headers, _eventId: string, afterAuthorization: () => void) => run(afterAuthorization),
+    } as unknown as SessionApi);
+  const headers = new Headers();
+  const afterAuthorization = () => {};
+
+  for (const error of [
+    new ApiError('AUTH_REQUIRED', 401),
+    new ApiError('FORBIDDEN', 403),
+    new ApiError('VALIDATION_ERROR', 422),
+  ]) {
+    const access = accessFor(async () => { throw error; });
+    assert.equal(await access(headers, '00000000-0000-4000-8000-000000000001', afterAuthorization), false);
+  }
+
+  const unavailable = new ApiError('DB_UNAVAILABLE', 503, true);
+  const dependencyFailure = accessFor(async () => { throw unavailable; });
+  await assert.rejects(
+    dependencyFailure(headers, '00000000-0000-4000-8000-000000000001', afterAuthorization),
+    error => error === unavailable,
+  );
+
+  const queryFailure = new ApiError('VALIDATION_ERROR', 422);
+  const authorizedQueryFailure = accessFor(async callback => {
+    callback();
+    throw queryFailure;
+  });
+  await assert.rejects(
+    authorizedQueryFailure(headers, '00000000-0000-4000-8000-000000000001', () => { throw queryFailure; }),
+    error => error === queryFailure,
+  );
 });

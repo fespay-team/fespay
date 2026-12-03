@@ -31,7 +31,7 @@ scope省略時はMINE。SHOPはshop_id必須、MINE/EVENTではshop_id拒否。S
 
 残高3区分は同じ正本時点から取得する。available_amountだけが支払い・譲渡に使え、held_amountとrefund_only_amountを加算して使用可能額にしない。checked_atはサーバーがその応答の正本状態を確認した時刻。wallet versionはbigintの精度を失わない正の整数文字列とする案。
 
-公開IDはUUID案を維持するが、生成方式とDB内部IDとの一致はDB担当と確認する。IDは認可に使う秘密ではない。サーバー応答日時はRFC3339のUTC（Z）、UIはAsia/Tokyo。端末時刻を受付・QR・承認・予約の期限判定に使わない。期限は必要なロック取得後のサーバー実時刻で`checked_at < expires_at`、等しい時刻は拒否する。
+公開IDはUUIDとする。イベントは設計担当承認により`events.id`を不変の公開ResourceIdとして使用する。他のリソースは各DB設計の公開ID定義に従う。IDは認可に使う秘密ではない。サーバー応答日時はRFC3339のUTC（Z）、UIはAsia/Tokyo。端末時刻を受付・QR・承認・予約の期限判定に使わない。期限は必要なロック取得後のサーバー実時刻で`checked_at < expires_at`、等しい時刻は拒否する。
 
 ## 冪等性・結果照会
 
