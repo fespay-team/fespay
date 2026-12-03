@@ -36,7 +36,8 @@ export function createChargeWorkspace(storage: RecoveryStorage) {
         let controller = controllers.get(eventId);
         if (!controller) {
           const lease = browserChargeLease(profile.accountId); leases.add(lease);
-          controller = createChargeController({ actorId: profile.accountId, eventId, adapter: fixture.adapter, access, recovery, lease, changed: notify });
+          const controllerRecovery = createChargeRecovery(profile.accountId, storage, lease.held);
+          controller = createChargeController({ actorId: profile.accountId, eventId, adapter: fixture.adapter, access, recovery: controllerRecovery, lease, changed: notify });
           controllers.set(eventId, controller); notify();
         }
         return controller;

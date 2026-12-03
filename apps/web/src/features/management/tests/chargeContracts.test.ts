@@ -48,7 +48,7 @@ test('CURRENT is blocked by revision while received-cash completion and successf
 });
 
 test('recovery is isolated by actor and rejects corrupt/foreign/secret-bearing records without deleting them', () => {
-  const storage = memoryStorage(), a = createChargeRecovery('actor-a', storage), b = createChargeRecovery('actor-b', storage);
+  const storage = memoryStorage(), a = createChargeRecovery('actor-a', storage, () => true), b = createChargeRecovery('actor-b', storage);
   a.put({ id: 'record', actorId: 'actor-a', eventId: eventIds[0], operation: 'completeCharge', key: 'original-key', chargeId: 'charge', phase: 'pending' });
   assert.equal(a.records().length, 1); assert.deepEqual(b.records(), []);
   const original = storage.getItem('fespay:m04:v1:actor-a')!;
@@ -58,7 +58,7 @@ test('recovery is isolated by actor and rejects corrupt/foreign/secret-bearing r
 });
 
 test('storage failures prevent POST before any physical cash workflow is begun', async t => {
-  const f = chargeSetup(t); const broken = f.build(eventIds[0], { getItem() { return null; }, setItem() { throw new Error('quota'); } });
+  const f = chargeSetup(t); const broken = f.build(eventIds[0], { ...memoryStorage(), getItem() { return null; }, setItem() { throw new Error('quota'); } });
   const token = await f.fixture.issueFixtureToken(eventIds[0]); broken.edit(token, '1000'); await broken.resolve(); await broken.prepare();
   assert.equal(f.fixture.inspect().writes, 0); assert.ok(broken.getSnapshot().storageError); assert.equal(broken.getSnapshot().locked, true);
 });

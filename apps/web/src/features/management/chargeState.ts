@@ -1,7 +1,7 @@
 import { ManagementReadError } from './adapter';
 import type { Charge, ChargeAdapter, ChargeBody, ChargeOperation, ChargeTransaction, ParticipantPreview } from './chargeContracts';
 import { chargeAccessMessage, chargeDeadline, hasCashPermission, retrySeconds, validChargeAmount, verifyCharge, verifyChargeResult, type ChargeAccess } from './chargeModel';
-import type { ChargeLease, ChargeRecovery, ChargeRecoveryRecord } from './chargeRecovery';
+import type { ChargeLease, ChargeRecovery, ChargeRecoveryRecord, ChargeWait } from './chargeRecovery';
 
 type Attempt = { record: ChargeRecoveryRecord; body?: ChargeBody; outcome: 'uncertain' | 'rate-limited' | 'rejected'; rejectionRead?: boolean };
 export interface ChargeState {
@@ -24,7 +24,7 @@ export function createChargeController(options: {
   let record: ChargeRecoveryRecord | undefined, attempt: Attempt | undefined;
   let writeFlight: Attempt | undefined, reading = false, timedOut = false, initialized = false, sequence = 0;
   let firstUncertainAt = performance.now();
-  let waitId: string | undefined;
+  const waitReceipts = new Map<string, { receipt: ChargeWait; deadline: number }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clearTimer = () => { clearTimeout(timer); timer = undefined; };
   const waiting = () => state.retryAt !== undefined && performance.now() < state.retryAt;
@@ -40,16 +40,19 @@ export function createChargeController(options: {
     try { change(); state = { ...state, records: recovery.records(), storageError: undefined }; return true; }
     catch { publish({ storageError: '復帰情報を保存・読取できません。新しい現金操作を停止しています。', message: '復帰記録を確認できません。未確認の要求を消去せず、管理者へ確認してください。' }); return false; }
   };
-  const put = (next: ChargeRecoveryRecord) => { if (!stored(() => recovery.put(next))) return false; record = next; return true; };
-  const forget = () => { if (record && !stored(() => recovery.remove(record!.id))) return false; record = undefined; return true; };
+  const put = (next: ChargeRecoveryRecord) => { if (!stored(() => recovery.put(next, record))) return false; record = next; return true; };
+  const forget = () => { if (record && !stored(() => recovery.remove(record!))) return false; record = undefined; return true; };
+  const mergeWaits = () => {
+    for (const receipt of recovery.waits(eventId)) {
+      if (!waitReceipts.has(receipt.id)) waitReceipts.set(receipt.id, { receipt, deadline: chargeDeadline(receipt.seconds, performance.now()) });
+    }
+    let retryAt = state.retryAt ?? 0;
+    for (const wait of waitReceipts.values()) retryAt = Math.max(retryAt, wait.deadline);
+    if (retryAt > performance.now()) state = { ...state, retryAt };
+  };
   const syncRecovery = () => {
     let current: ChargeRecoveryRecord | undefined;
-    if (!stored(() => { current = recovery.records().find(r => r.eventId === eventId); })) return false;
-    const sharedWaitId = recovery.waitId(eventId);
-    if (sharedWaitId && sharedWaitId !== waitId) {
-      waitId = sharedWaitId;
-      publish({ retryAt: Math.max(state.retryAt ?? 0, chargeDeadline(recovery.wait(eventId)!, performance.now())), message: '別タブで受信したRetry-Afterも保持しています。期限後に手動で確認できます。' });
-    }
+    if (!stored(() => { current = recovery.records().find(r => r.eventId === eventId); mergeWaits(); })) return false;
     // Removal by another tab is not proof of a cash outcome: keep our unresolved request for GET.
     if (!current || JSON.stringify(current) === JSON.stringify(record)) return !waiting();
     record = current; attempt = current.phase === 'pending' ? { record: current, outcome: 'uncertain' } : undefined;
@@ -73,8 +76,10 @@ export function createChargeController(options: {
   const expireWait = () => {
     if (state.retryAt !== undefined && !waiting()) {
       if (!syncRecovery()) return;
-      stored(() => recovery.setWait(eventId));
-      waitId = undefined;
+      if (!stored(() => {
+        for (const { receipt, deadline } of waitReceipts.values()) if (performance.now() >= deadline) recovery.clearWait(eventId, receipt);
+      })) return;
+      // Keep seen IDs in memory: observing/removing a receipt never restarts or shortens another deadline.
       publish({ retryAt: undefined, message: '待機時間が終了しました。結果照会または元の要求の手動再試行ができます。' });
     }
   };
@@ -91,9 +96,13 @@ export function createChargeController(options: {
   const failed = (error: unknown) => {
     if (error instanceof ManagementReadError && error.status === 429) {
       const seconds = retrySeconds(error.retryAfter);
-      stored(() => recovery.setWait(eventId, seconds));
-      if (!state.storageError) waitId = recovery.waitId(eventId);
-      publish({ retryAt: chargeDeadline(seconds, performance.now()), message: '要求が集中しています。取得・送信は待機中です。現金と元の要求を保持しています。', requestId: error.body.request_id });
+      const deadline = chargeDeadline(seconds, performance.now());
+      // Preserve the local maximum even if persistence fails; other tabs merge all immutable receipts.
+      publish({ retryAt: Math.max(state.retryAt ?? 0, deadline), message: '要求が集中しています。取得・送信は待機中です。現金と元の要求を保持しています。', requestId: error.body.request_id });
+      stored(() => {
+        const receipt = recovery.addWait(eventId, seconds);
+        waitReceipts.set(receipt.id, { receipt, deadline }); mergeWaits();
+      });
     } else {
       publish({ message: error instanceof ManagementReadError ? `${error.body.code}：${error.body.message} 元の要求と現金の状態を保持しています。` : '通信結果を確認できません。元の要求を照会してください。現金の再受領・返却はしないでください。',
         requestId: error instanceof ManagementReadError ? error.body.request_id : undefined });
@@ -154,13 +163,20 @@ export function createChargeController(options: {
       if (record && !(await claim())) return;
       if (!syncRecovery() || ticket !== sequence || !preflight()) return;
       await action(ticket); if (!chargeAccessMessage(options.access(), actorId, eventId)) publish({ accessBlocked: false });
-    } catch (error) { if (ticket === sequence) { failed(error); if (failurePrefix) publish({ message: `${failurePrefix} ${state.message}` }); } }
+    } catch (error) {
+      // A stale financial response cannot replace data, but its actor/event Retry-After still applies.
+      if (ticket === sequence || (error instanceof ManagementReadError && error.status === 429)) {
+        failed(error); if (ticket === sequence && failurePrefix) publish({ message: `${failurePrefix} ${state.message}` });
+      }
+    }
     finally { reading = false; if (!record) lease.release(); publish({}); schedule(); }
   };
   const send = async (original: Attempt) => {
     if (!original.body || waiting() || state.busy || state.storageError || !preflight(true, original.record.operation === 'prepareCharge')) return;
     expireWait();
-    if (state.storageError) return;
+    syncRecovery();
+    if (waiting() && attempt === original) { original.outcome = 'rate-limited'; publish({ message: '共有された待機期限まで送信を止めています。期限後に保持した元の本文・キーで手動再試行してください。' }); }
+    if (state.storageError || waiting() || attempt !== original) return;
     if (original.record.operation === 'completeCharge' && state.charge?.assigned_operator_account_id !== actorId) return;
     if (!mutationAllowed(original.record.operation)) return;
     writeFlight = original; timedOut = false; clearTimer(); publish({ status: 'checking', requestId: undefined });
@@ -180,7 +196,7 @@ export function createChargeController(options: {
       if (attempt === original) {
         original.outcome = error instanceof ManagementReadError && error.status === 429 ? 'rate-limited' : 'uncertain';
         firstUncertainAt = performance.now(); failed(error);
-      }
+      } else if (error instanceof ManagementReadError && error.status === 429) failed(error);
     } finally {
       clearTimeout(timeout); if (writeFlight === original) writeFlight = undefined;
       publish({}); schedule();
@@ -206,9 +222,7 @@ export function createChargeController(options: {
   };
   stored(() => {
     record = recovery.records().find(r => r.eventId === eventId);
-    const seconds = recovery.wait(eventId);
-    waitId = recovery.waitId(eventId);
-    if (seconds !== undefined) state.retryAt = chargeDeadline(seconds, performance.now());
+    mergeWaits();
   });
   if (record) {
     if (record.phase === 'pending') attempt = { record, outcome: 'uncertain' };

@@ -43,7 +43,7 @@ async function connect(target) {
     await click('受付QRを照合'); await wait(`document.body.innerText.includes('DEMO-1042')`, 'target preview');
     await click('チャージを準備'); await wait(`!!document.querySelector('#charge-resource-title') || !!document.querySelector('#charge-recovery-title') ${expectLocked ? "|| document.body.innerText.includes('別タブで受付操作中')" : ''}`, 'prepared/uncertain');
   };
-  const screenshot = async name => { await writeFile(resolve(out, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })).data, 'base64')); };
+  const screenshot = async name => { console.log(`Screenshot: ${name}`); await send('Page.bringToFront'); await writeFile(resolve(out, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })).data, 'base64')); };
   const width = async () => { const v = await evaluate(`({viewport:innerWidth,document:document.documentElement.scrollWidth})`); assert.ok(v.document <= v.viewport, JSON.stringify(v)); return v; };
   const journal = () => evaluate(`JSON.parse(localStorage.getItem('fespay:m04:v1:00000004-0000-4000-8000-000000000001')||'null')`);
   // QA cleanup only, after assertions: unresolved records are never cleared by the product.
@@ -56,7 +56,7 @@ async function page(width = 1280) {
   const p = await connect(target); await p.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
   await p.send('Page.navigate', { url: appUrl });
   await p.wait(`${p.button('受付')} && !${p.button('受付')}.disabled`, 'M04 navigation'); await p.click('受付'); await p.wait(`!!document.querySelector('#charge-input-title') || !!document.querySelector('#charge-recovery-title')`, 'M04 loaded');
-  await p.evaluate(`(() => { window.qaKeys=new Set(); const set=Storage.prototype.setItem; Storage.prototype.setItem=function(k,v) { if(k.startsWith('fespay:m04:')) for(const r of JSON.parse(v).records) if(r.key)window.qaKeys.add(r.key); return set.call(this,k,v); }; })()`);
+  await p.evaluate(`(() => { window.qaKeys=new Set(); window.qaWaits=[]; const set=Storage.prototype.setItem; Storage.prototype.setItem=function(k,v) { if(k.startsWith('fespay:m04:')) { const data=JSON.parse(v); for(const r of data.records??[]) if(r.key)window.qaKeys.add(r.key); if(k.includes(':wait:'))window.qaWaits.push({seconds:data.seconds,observed:performance.now()}); } return set.call(this,k,v); }; })()`);
   return p;
 }
 try {
@@ -183,6 +183,36 @@ try {
     await p.wait(`!!document.querySelector('#charge-input-title')`, 'explicit rejected acknowledgement');
     assert.equal((await p.journal()).records.length, 0); assert.equal(await p.evaluate('window.qaKeys.size'), 1);
     evidence.push({case:'rejected-unreceived-acknowledgement', explicitOnly:true, noReplacementPost:true}); await p.close();
+  }
+  {
+    const short = await page(320), long = await page();
+    await short.scenario('read-short-rate-limited'); await long.scenario('read-rate-limited');
+    await Promise.all([short.click('担当分の一覧を再取得'), long.click('担当分の一覧を再取得')]);
+    const values = await short.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).map(k=>JSON.parse(localStorage.getItem(k)).seconds).sort()`);
+    assert.deepEqual(values, ['30','5']); assert.equal((await short.journal())?.records.length??0, 0);
+    await delay(5200);
+    for (const p of [short,long]) assert.equal(await p.evaluate(`${p.button('担当分の一覧を再取得')}.disabled`), true);
+    assert.equal(await short.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).some(k=>JSON.parse(localStorage.getItem(k)).seconds==='30')`), true);
+    await short.screenshot('parallel-read-429-320.png');
+    evidence.push({case:'parallel-recordless-tabs-429', waitsPreserved:['5','30'], noCashLockOrRecord:true, stillBlockedAfterShortWait:true});
+    await short.close(); await long.close();
+  }
+  {
+    const p = await page(320); await p.prepare(); await p.receipt(); await p.scenario('late-rate-limited');
+    const started = Date.now(); await p.click('同額のチャージを確定');
+    await p.wait(`window.qaWaits.some(w=>w.seconds==='30')&&window.qaWaits.some(w=>w.seconds==='5')`, 'timeout GET 30 then late POST 5', 20000);
+    const observations = await p.evaluate('window.qaWaits'); assert.deepEqual(observations.map(w=>w.seconds), ['30','5']);
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`), true);
+    await delay(5200); assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`), true);
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    assert.deepEqual(await p.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).map(k=>JSON.parse(localStorage.getItem(k)).seconds).sort()`), ['30','5']);
+    await p.screenshot('overlapping-429-320.png');
+    await p.wait(`!${p.button('保持した同じ本文・キーで再試行')}.disabled`, 'longest native deadline', 35000);
+    const getWaitElapsed = await p.evaluate(`performance.now()-window.qaWaits[0].observed`);
+    assert.ok(getWaitElapsed>=30000); assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    await p.click('保持した同じ本文・キーで再試行'); await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'original key after maximum wait');
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    evidence.push({case:'native-timeout-GET30-late-POST5', totalMs:Date.now()-started, getWaitMs:getWaitElapsed, responseOrder:['GET30','POST5'], blockedBeyondPost5:true, sameOriginalKey:true, noAutomaticPost:true}); await p.close();
   }
   await writeFile(resolve(out, 'results.json'), JSON.stringify({ evidence }, null, 2)); console.log(JSON.stringify(evidence, null, 2));
 } finally {

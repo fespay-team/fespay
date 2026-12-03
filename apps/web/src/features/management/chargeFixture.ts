@@ -7,6 +7,7 @@ import type { TimeWindow } from './contracts';
 export const chargeScenarios = [
   ['normal', '通常の成立'], ['pending', '202 → fixture内の遅延成立'], ['lost-response', 'COMMIT後の応答切断'],
   ['unknown', '送信前切断 → UNKNOWN'], ['rate-limited', '送信429 / 30秒'], ['read-rate-limited', '読取429 / 30秒'],
+  ['read-short-rate-limited', '読取429 / 5秒'], ['late-rate-limited', '10秒未応答 → 照会429/30秒 → 遅延POST429/5秒'],
   ['conflict', '確定前の版競合'], ['closed', '受付期間外'], ['forbidden', '現在権限の拒否'],
   ['mfa-required', '業務MFA不足'], ['update-required', '新規操作の画面更新要求'], ['read-error', '照会503'],
   ['offline', 'オフライン'], ['auth-required', 'session失効'],
@@ -64,7 +65,11 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
   };
   const once = (identity: string) => { if (usedFaults.has(identity)) return false; usedFaults.add(identity); return true; };
   const readFault = (identity: string) => {
-    if (scenario === 'read-rate-limited' && once(identity)) throw fail(429, 'RATE_LIMITED', '取得は30秒待機してください。', '30');
+    if (['read-rate-limited', 'read-short-rate-limited'].includes(scenario) && once(identity)) {
+      const seconds = scenario === 'read-short-rate-limited' ? '5' : '30';
+      throw fail(429, 'RATE_LIMITED', `取得は${seconds}秒待機してください。`, seconds);
+    }
+    if (scenario === 'late-rate-limited' && identity.startsWith('result:') && once(identity)) throw fail(429, 'RATE_LIMITED', '結果照会は30秒待機してください。', '30');
     if (scenario === 'read-error') throw fail(503, 'DEPENDENCY_UNAVAILABLE', '正本に接続できません。');
   };
   const settle = (request: RequestRecord) => {
@@ -100,6 +105,10 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
       : hasCashPermission(authority, eventId, 'CHARGE');
     if (!permitted) throw fail(403, 'FORBIDDEN', '操作権限がありません。');
     if (scenario === 'rate-limited' && once(identity)) throw fail(429, 'RATE_LIMITED', '送信は30秒待機してください。', '30');
+    if (scenario === 'late-rate-limited' && operation === 'completeCharge' && once(`late:${identity}`)) {
+      await new Promise<void>(resolve => { const worker = setTimeout(() => { workers.delete(worker); resolve(); }, 13000); workers.add(worker); });
+      throw fail(429, 'RATE_LIMITED', '遅れて返る元POSTの待機は5秒です。既存の長い待機は維持してください。', '5');
+    }
     if (scenario === 'unknown') throw new TypeError('fixture request did not reach the server');
     const request: RequestRecord = { hash: fingerprint, eventId, operation, status: 'PENDING', chargeId };
     // Install the identity before awaiting token/period checks: concurrent replays share it.

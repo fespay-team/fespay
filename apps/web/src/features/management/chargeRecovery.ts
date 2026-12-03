@@ -6,10 +6,11 @@ export interface ChargeRecoveryRecord {
   phase: 'pending' | 'prepared';
 }
 interface Journal { records: ChargeRecoveryRecord[]; waits: Record<string, { seconds: string; id: string }> }
-export type RecoveryStorage = Pick<Storage, 'getItem' | 'setItem'>;
+export interface ChargeWait { id: string; seconds: string; legacy?: true }
+export type RecoveryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & { keys(): string[] };
 const operations: string[] = ['prepareCharge', 'completeCharge', 'cancelUnreceivedCharge'];
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128;
-export function createChargeRecovery(actorId: string, storage: RecoveryStorage) {
+export function createChargeRecovery(actorId: string, storage: RecoveryStorage, canWriteRecord: () => boolean = () => false) {
   const storageKey = `fespay:m04:v1:${actorId}`;
   const read = (): Journal => {
     const raw = storage.getItem(storageKey); if (raw === null) return { records: [], waits: {} };
@@ -27,20 +28,57 @@ export function createChargeRecovery(actorId: string, storage: RecoveryStorage) 
     for (const [eventId, wait] of Object.entries(journal.waits)) if (!id(eventId) || !wait || Object.keys(wait).some(k => !['seconds', 'id'].includes(k)) || !id(wait.id) || typeof wait.seconds !== 'string' || !/^[0-9]+$/.test(wait.seconds)) throw new Error('Invalid wait');
     return journal;
   };
-  const write = (change: (journal: Journal) => void) => { const journal = read(); change(journal); storage.setItem(storageKey, JSON.stringify(journal)); };
+  const same = (a: ChargeRecoveryRecord | undefined, b: ChargeRecoveryRecord | undefined) =>
+    a === b || (!!a && !!b && (['id', 'actorId', 'eventId', 'operation', 'key', 'chargeId', 'phase'] as const).every(k => a[k] === b[k]));
+  const write = (change: (journal: Journal) => void) => {
+    if (!canWriteRecord()) throw new Error('Cash lease required for recovery record writes');
+    const journal = read(); change(journal); storage.setItem(storageKey, JSON.stringify(journal));
+  };
+  const waitPrefix = (eventId: string) => `${storageKey}:wait:${encodeURIComponent(eventId)}:`;
+  const retiredLegacy = (eventId: string, receiptId: string) => `${storageKey}:retired:${encodeURIComponent(eventId)}:${receiptId}`;
+  const waits = (eventId: string): ChargeWait[] => {
+    const journal = read(), result: ChargeWait[] = [], legacy = journal.waits[eventId];
+    if (legacy && storage.getItem(retiredLegacy(eventId, legacy.id)) === null) result.push({ ...legacy, legacy: true });
+    // One key-list snapshot avoids skipping a receipt as another tab removes an earlier Storage index.
+    const prefix = waitPrefix(eventId), keys = storage.keys().filter(key => key.startsWith(prefix));
+    for (const key of keys) {
+      const raw = storage.getItem(key); if (raw === null) continue;
+      const wait: ChargeWait = JSON.parse(raw);
+      if (!wait || Object.keys(wait).some(k => !['id', 'seconds'].includes(k)) || !id(wait.id) || key !== prefix + wait.id || typeof wait.seconds !== 'string' || !/^[0-9]+$/.test(wait.seconds)) throw new Error('Invalid wait receipt');
+      result.push(wait);
+    }
+    return result;
+  };
   return {
-    records: () => structuredClone(read().records), wait: (eventId: string) => read().waits[eventId]?.seconds,
-    waitId: (eventId: string) => read().waits[eventId]?.id,
-    put(record: ChargeRecoveryRecord) {
+    records: () => structuredClone(read().records), waits,
+    put(record: ChargeRecoveryRecord, expected?: ChargeRecoveryRecord) {
       if (record.actorId !== actorId) throw new Error('Actor mismatch');
-      write(j => { j.records = [...j.records.filter(r => r.id !== record.id), structuredClone(record)]; });
+      write(j => {
+        const current = j.records.find(r => r.id === record.id);
+        if (!same(current, expected) || j.records.some(r => r.id !== record.id)) throw new Error('Recovery request changed');
+        j.records = [structuredClone(record)];
+      });
     },
-    remove(recordId: string) { write(j => { j.records = j.records.filter(r => r.id !== recordId); }); },
-    setWait(eventId: string, seconds?: string) { write(j => { if (seconds === undefined) delete j.waits[eventId]; else j.waits[eventId] = { seconds, id: crypto.randomUUID() }; }); },
+    remove(expected: ChargeRecoveryRecord) { write(j => {
+      const current = j.records.find(r => r.id === expected.id);
+      if (current && !same(current, expected)) throw new Error('Recovery request changed');
+      j.records = j.records.filter(r => r.id !== expected.id);
+    }); },
+    /** Each 429 gets its own immutable key: no journal read/modify/write and no lost concurrent receipt. */
+    addWait(eventId: string, seconds: string): ChargeWait {
+      if (!id(eventId) || !/^[0-9]+$/.test(seconds)) throw new Error('Invalid wait');
+      const receipt = { id: crypto.randomUUID(), seconds };
+      storage.setItem(waitPrefix(eventId) + receipt.id, JSON.stringify(receipt)); return receipt;
+    },
+    clearWait(eventId: string, receipt: ChargeWait) {
+      // Never clear an entire event or rewrite the journal from an old timer snapshot.
+      if (receipt.legacy) storage.setItem(retiredLegacy(eventId, receipt.id), '1');
+      else storage.removeItem(waitPrefix(eventId) + receipt.id);
+    },
   };
 }
 export type ChargeRecovery = ReturnType<typeof createChargeRecovery>;
-export interface ChargeLease { claim(): Promise<boolean>; release(): void }
+export interface ChargeLease { claim(): Promise<boolean>; release(): void; held(): boolean }
 /** Web Locks are origin-wide. Durable metadata survives tab closure; storage alone is not a mutex. */
 export function browserChargeLease(actorId: string): ChargeLease {
   let release: (() => void) | undefined;
@@ -53,12 +91,14 @@ export function browserChargeLease(actorId: string): ChargeLease {
       claiming = new Promise<boolean>(resolve => {
         void navigator.locks.request(`fespay:m04:${actorId}`, { ifAvailable: true }, async lock => {
           if (!lock) { resolve(false); return; }
-          await new Promise<void>(done => { release = done; resolve(true); });
-          release = undefined;
+          let ownRelease: (() => void) | undefined;
+          await new Promise<void>(done => { ownRelease = done; release = done; resolve(true); });
+          if (release === ownRelease) release = undefined;
         }).catch(() => resolve(false));
       }).finally(() => { claiming = undefined; });
       return claiming;
     },
     release() { release?.(); release = undefined; },
+    held: () => !!release,
   };
 }

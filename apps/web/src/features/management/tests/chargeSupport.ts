@@ -6,13 +6,14 @@ import type { ChargeAccess } from '../chargeModel';
 import { checkedAt, eventIds, grants, profiles } from '../fixtures';
 export function memoryStorage() {
   const data = new Map<string, string>();
-  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); },
+    removeItem: (key: string) => { data.delete(key); }, keys: () => [...data.keys()] };
 }
 export function leasePool() {
   const held = new Set<string>();
   return (actor: string): ChargeLease => {
     let mine = false;
-    return { async claim() { if (mine) return true; if (held.has(actor)) return false; held.add(actor); mine = true; return true; }, release() { if (mine) held.delete(actor); mine = false; } };
+    return { async claim() { if (mine) return true; if (held.has(actor)) return false; held.add(actor); mine = true; return true; }, release() { if (mine) held.delete(actor); mine = false; }, held: () => mine };
   };
 }
 export function chargeSetup(t: TestContext, subscribe = true) {
@@ -28,7 +29,7 @@ export function chargeSetup(t: TestContext, subscribe = true) {
   const build = (e = eventIds[0], targetStorage: RecoveryStorage = storage, foreground?: () => boolean) => {
     const lease = pool(profile.accountId); leases.push(lease);
     return createChargeController({ actorId: profile.accountId, eventId: e, adapter: fixture.adapter, access: () => access,
-      recovery: createChargeRecovery(profile.accountId, targetStorage), lease, foreground });
+      recovery: createChargeRecovery(profile.accountId, targetStorage, lease.held), lease, foreground });
   };
   const controller = build();
   if (subscribe) t.after(controller.subscribe(() => {}));

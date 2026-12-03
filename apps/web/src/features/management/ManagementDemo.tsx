@@ -28,13 +28,15 @@ export function ManagementDemo() {
   const [chargeScenario, setChargeScenario] = useState<ChargeScenario>('normal');
   const chargeWorkspace = useMemo(() => createChargeWorkspace({
     getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value),
+    removeItem: key => window.localStorage.removeItem(key), keys: () => Object.keys(window.localStorage),
   }), []);
   const chargeActor = chargeWorkspace.actor(profile);
   const chargeState = useSyncExternalStore(chargeActor.subscribe, chargeActor.getSnapshot, chargeActor.getSnapshot);
   useEffect(() => {
     const preventReload = (e: BeforeUnloadEvent) => { if (chargeActor.getSnapshot().locked) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', preventReload);
-    const recoveryChanged = (e: StorageEvent) => { if (e.key === null || e.key === `fespay:m04:v1:${chargeActor.access().authority.accountId}`) chargeActor.revalidate(); };
+    const recoveryChanged = (e: StorageEvent) => { const prefix = `fespay:m04:v1:${chargeActor.access().authority.accountId}`;
+      if (e.key === null || e.key === prefix || e.key.startsWith(`${prefix}:`)) chargeActor.revalidate(); };
     window.addEventListener('storage', recoveryChanged);
     return () => { window.removeEventListener('beforeunload', preventReload); window.removeEventListener('storage', recoveryChanged); };
   }, [chargeActor]);
