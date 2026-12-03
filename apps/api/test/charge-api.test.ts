@@ -47,16 +47,20 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
     requestId: (request) => requestIds.get(request) ?? 'charge-test-request',
   }));
   const csrfToken = csrf(codec, 'session:' + sessionId, Date.now() + 3600000);
-  const call = async (method: string, path: string, body?: object, extra: Record<string, string> = {}) => {
+  const call = async (method: string, path: string, body?: object, extra: Record<string, string | undefined> = {}) => {
+    const headers: Record<string, string> = {
+      origin: config.origin,
+      'content-type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+      ...(body ? { 'Idempotency-Key': 'charge-key-0001' } : {}),
+      ...(body && !Object.prototype.hasOwnProperty.call(extra, 'X-FesPay-Client-Revision')
+        ? { 'X-FesPay-Client-Revision': '1' }
+        : {}),
+      ...Object.fromEntries(Object.entries(extra).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+    };
     const request = new Request(config.origin + path, {
       method,
-      headers: {
-        origin: config.origin,
-        'content-type': 'application/json',
-        'X-CSRF-Token': csrfToken,
-        ...(body ? { 'Idempotency-Key': 'charge-key-0001', 'X-FesPay-Client-Revision': '1' } : {}),
-        ...extra,
-      },
+      headers,
       body: body ? JSON.stringify(body) : undefined,
     });
     requestIds.set(request, randomUUID());
@@ -132,6 +136,103 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.ok(!JSON.stringify(first.data).includes(raw));
     });
 
+    await t.test('INVESTIGATING charge list items include their cash case id', async () => {
+      const raw = await seedToken();
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '600' }, {
+        'Idempotency-Key': `investigating-charge-${randomUUID()}`,
+      });
+      assert.equal(prepared.response.status, 201);
+      const chargeId = prepared.data.charge_id as string;
+      const caseId = randomUUID();
+      await owner.query(
+        "UPDATE public.cash_operations SET status='INVESTIGATING',reason='Integration test investigation' WHERE id=$1",
+        [chargeId],
+      );
+      await owner.query(
+        `INSERT INTO public.cash_cases(id,event_id,source_type,cash_operation_id,status,cash_fact,db_outcome,reason)
+         VALUES($1,$2,'CHARGE',$3,'INVESTIGATING','UNKNOWN','UNKNOWN','Integration test investigation')`,
+        [caseId, eventId, chargeId],
+      );
+
+      const listed = await call('GET', `/v1/events/${eventId}/charges?scope=EVENT&status=INVESTIGATING`);
+      assert.equal(listed.response.status, 200);
+      const item = listed.data.items.find((candidate: Record<string, any>) => candidate.charge_id === chargeId);
+      assert.ok(item);
+      assert.equal(item.case_id, caseId);
+    });
+
+    await t.test('same-key successful replay bypasses minimum revision for an older revision', async () => {
+      const raw = await seedToken();
+      const body = { identity_token: raw, amount: '375' };
+      const key = `replay-old-${randomUUID()}`;
+      const first = await call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': '1',
+      });
+      assert.equal(first.response.status, 201);
+
+      const retry = await call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': '0',
+      });
+      assert.equal(retry.response.status, 201);
+      assert.equal(retry.data.charge_id, first.data.charge_id);
+      assert.equal(retry.data.status, first.data.status);
+    });
+
+    await t.test('same-key successful replay bypasses minimum revision when the header is absent', async () => {
+      const raw = await seedToken();
+      const body = { identity_token: raw, amount: '425' };
+      const key = `replay-no-revision-${randomUUID()}`;
+      const first = await call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': '1',
+      });
+      assert.equal(first.response.status, 201);
+
+      const retry = await call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': undefined,
+      });
+      assert.equal(retry.response.status, 201);
+      assert.equal(retry.data.charge_id, first.data.charge_id);
+      assert.equal(retry.data.status, first.data.status);
+    });
+
+    await t.test('new charge with an old client revision still requires an update', async () => {
+      const key = `new-charge-old-revision-${randomUUID()}`;
+      const result = await call('POST', `/v1/events/${eventId}/charges`, {
+        identity_token: randomBytes(32).toString('base64url'),
+        amount: '500',
+      }, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': '0',
+      });
+      assert.equal(result.response.status, 409);
+      assert.equal(result.data.code, 'CLIENT_UPDATE_REQUIRED');
+      assert.equal(Number((await owner.query(
+        "SELECT count(*) FROM public.idempotency_keys WHERE event_id=$1 AND operation='prepareCharge' AND key=$2",
+        [eventId, key],
+      )).rows[0].count), 0);
+    });
+
+    await t.test('new charge without a client revision still requires an update', async () => {
+      const key = `new-charge-no-revision-${randomUUID()}`;
+      const result = await call('POST', `/v1/events/${eventId}/charges`, {
+        identity_token: randomBytes(32).toString('base64url'),
+        amount: '500',
+      }, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': undefined,
+      });
+      assert.equal(result.response.status, 409);
+      assert.equal(result.data.code, 'CLIENT_UPDATE_REQUIRED');
+      assert.equal(Number((await owner.query(
+        "SELECT count(*) FROM public.idempotency_keys WHERE event_id=$1 AND operation='prepareCharge' AND key=$2",
+        [eventId, key],
+      )).rows[0].count), 0);
+    });
+
     await t.test('complete posts wallet, transaction, ledger, audit and outbox atomically and replays without a second credit', async () => {
       const raw = await seedToken();
       const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '900' }, { 'Idempotency-Key': 'prepare-key-0002' });
@@ -190,13 +291,21 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
 
     await t.test('expired identity tokens and missing current grant fail without creating a charge', async () => {
       const expired = await seedToken(new Date(Date.now() - 1000));
+      const chargesBefore = Number((await owner.query(
+        "SELECT count(*) FROM public.cash_operations WHERE event_id=$1 AND type='CHARGE'",
+        [eventId],
+      )).rows[0].count);
       const result = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: expired, amount: '500' }, { 'Idempotency-Key': 'expired-key-0004' });
       assert.equal(result.response.status, 409);
       assert.equal(result.data.code, 'TOKEN_EXPIRED');
+      const chargesAfter = Number((await owner.query(
+        "SELECT count(*) FROM public.cash_operations WHERE event_id=$1 AND type='CHARGE'",
+        [eventId],
+      )).rows[0].count);
+      assert.equal(chargesAfter, chargesBefore);
       await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [grantId]);
       const unauthorized = await call('GET', `/v1/events/${eventId}/charges?scope=EVENT`);
       assert.equal(unauthorized.response.status, 403);
-      assert.equal(Number((await owner.query("SELECT count(*) FROM public.cash_operations WHERE event_id=$1 AND type='CHARGE'", [eventId])).rows[0].count), 4);
     });
   } finally {
     await pool.end();

@@ -247,7 +247,6 @@ export function createChargeApi(options: {
     assertBody(body, ['identity_token', 'amount']);
     if (typeof body.identity_token !== 'string' || body.identity_token.length < 1 || body.identity_token.length > 1024 ||
         typeof body.amount !== 'string' || !MONEY.test(body.amount)) throw badInput();
-    revision(c.req.raw, 'CURRENT');
     const idempotencyKey = key(c.req.raw);
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
@@ -255,6 +254,7 @@ export function createChargeApi(options: {
       const canonicalBody = { identity_token: body.identity_token, amount };
       const saved = await accessKey(client, eventId, actor, 'prepareCharge', idempotencyKey,
         hashRequest('POST', eventId, 'prepareCharge', [], canonicalBody));
+      if (saved.status !== 'SUCCEEDED') revision(c.req.raw, 'CURRENT');
       if (saved.result_resource_id) {
         const prior = await loadCharge(client, eventId, saved.result_resource_id);
         await currentReadPermission(client, eventId, actor, prior);
@@ -383,13 +383,14 @@ export function createChargeApi(options: {
       const rows = (await client.query(
         `SELECT co.id,co.event_id,co.account_id,co.operator_account_id,co.shop_id,co.amount::text,co.status,co.version::text,
                 co.transaction_id,co.cash_received_confirmed,co.cash_returned_confirmed,co.created_at,ap.display_name,
+                (SELECT cc.id FROM public.cash_cases cc WHERE cc.event_id=co.event_id AND cc.cash_operation_id=co.id ORDER BY cc.created_at DESC LIMIT 1) AS case_id,
                 to_char(co.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created
            FROM public.cash_operations co JOIN public.account_profiles ap ON ap.account_id=co.account_id
           WHERE co.event_id=$1 AND co.type='CHARGE' AND ${filter} AND ($${values.length - 3}::text IS NULL OR co.status=$${values.length - 3})
             AND ($${values.length - 2}::timestamptz IS NULL OR (co.created_at,co.id)<($${values.length - 2},$${values.length - 1}::uuid))
           ORDER BY co.created_at DESC,co.id DESC LIMIT $${values.length}`,
         values,
-      )).rows as (ChargeRow & { cursor_created: string })[];
+      )).rows as (ChargeRow & { case_id?: string; cursor_created: string })[];
       const page = rows.slice(0, Number(limitText));
       const last = page.at(-1);
       const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;

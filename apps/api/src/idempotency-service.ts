@@ -150,7 +150,7 @@ export async function markSucceeded(
     await client.query(
         `UPDATE public.idempotency_keys
          SET status = 'SUCCEEDED', result_kind = $2, result_resource_id = $3, updated_at = $4
-         WHERE id = $1`,
+         WHERE id = $1 AND status = 'PENDING'`,
         [
             input.id,
             input.resultKind,
@@ -171,7 +171,7 @@ export async function markRejected(
     await client.query(
         `UPDATE public.idempotency_keys
          SET status = 'REJECTED', rejection_code = $2, updated_at = $3
-         WHERE id = $1`,
+         WHERE id = $1 AND status = 'PENDING'`,
         [
             input.id,
             input.rejectionCode,

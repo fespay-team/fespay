@@ -40,6 +40,20 @@ async function claimAndCommit(pool: Pool, input: ClaimInput) {
   }
 }
 
+async function applyStateChange(pool: Pool, action: (client: PoolClient) => Promise<void>) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await action(client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 test('idempotency service validates and persists scoped claims and state changes', { timeout: 120000 }, async (t) => {
   const db = await startDatabase();
   const owner = new Pool({ connectionString: db.adminUrl });
@@ -212,6 +226,101 @@ test('idempotency service validates and persists scoped claims and state changes
       assert.equal(stored.status, 'REJECTED');
       assert.equal(stored.rejection_code, 'TOKEN_EXPIRED');
       assert.equal(stored.updated_at.getTime(), updatedAt.getTime());
+    });
+
+    await t.test('markSucceeded does not overwrite a different succeeded result', async () => {
+      const pending = await claimAndCommit(pool, makeInput({ actorAccountId, eventId }));
+      const originalResourceId = randomUUID();
+      await applyStateChange(pool, (client) => markSucceeded(client, {
+        id: pending.id,
+        resultKind: 'CHARGE',
+        resultResourceId: originalResourceId,
+        updatedAt: new Date('2031-04-05T06:07:08.000Z'),
+      }));
+      await applyStateChange(pool, (client) => markSucceeded(client, {
+        id: pending.id,
+        resultKind: 'TRANSFER',
+        resultResourceId: randomUUID(),
+        updatedAt: new Date('2031-04-06T06:07:08.000Z'),
+      }));
+
+      const stored = (await owner.query(
+        'SELECT status,result_kind,result_resource_id FROM public.idempotency_keys WHERE id=$1',
+        [pending.id],
+      )).rows[0];
+      assert.equal(stored.status, 'SUCCEEDED');
+      assert.equal(stored.result_kind, 'CHARGE');
+      assert.equal(stored.result_resource_id, originalResourceId);
+    });
+
+    await t.test('markRejected does not overwrite a succeeded result', async () => {
+      const pending = await claimAndCommit(pool, makeInput({ actorAccountId, eventId }));
+      const resultResourceId = randomUUID();
+      await applyStateChange(pool, (client) => markSucceeded(client, {
+        id: pending.id,
+        resultKind: 'CHARGE',
+        resultResourceId,
+        updatedAt: new Date('2031-04-07T06:07:08.000Z'),
+      }));
+      await applyStateChange(pool, (client) => markRejected(client, {
+        id: pending.id,
+        rejectionCode: 'TOKEN_EXPIRED',
+        updatedAt: new Date('2031-04-08T06:07:08.000Z'),
+      }));
+
+      const stored = (await owner.query(
+        'SELECT status,result_kind,result_resource_id,rejection_code FROM public.idempotency_keys WHERE id=$1',
+        [pending.id],
+      )).rows[0];
+      assert.equal(stored.status, 'SUCCEEDED');
+      assert.equal(stored.result_kind, 'CHARGE');
+      assert.equal(stored.result_resource_id, resultResourceId);
+      assert.equal(stored.rejection_code, null);
+    });
+
+    await t.test('markSucceeded does not overwrite a rejected record', async () => {
+      const pending = await claimAndCommit(pool, makeInput({ actorAccountId, eventId }));
+      await applyStateChange(pool, (client) => markRejected(client, {
+        id: pending.id,
+        rejectionCode: 'TOKEN_EXPIRED',
+        updatedAt: new Date('2031-04-09T06:07:08.000Z'),
+      }));
+      await applyStateChange(pool, (client) => markSucceeded(client, {
+        id: pending.id,
+        resultKind: 'CHARGE',
+        resultResourceId: randomUUID(),
+        updatedAt: new Date('2031-04-10T06:07:08.000Z'),
+      }));
+
+      const stored = (await owner.query(
+        'SELECT status,result_kind,result_resource_id,rejection_code FROM public.idempotency_keys WHERE id=$1',
+        [pending.id],
+      )).rows[0];
+      assert.equal(stored.status, 'REJECTED');
+      assert.equal(stored.result_kind, null);
+      assert.equal(stored.result_resource_id, null);
+      assert.equal(stored.rejection_code, 'TOKEN_EXPIRED');
+    });
+
+    await t.test('markRejected does not overwrite a different rejection code', async () => {
+      const pending = await claimAndCommit(pool, makeInput({ actorAccountId, eventId }));
+      await applyStateChange(pool, (client) => markRejected(client, {
+        id: pending.id,
+        rejectionCode: 'TOKEN_EXPIRED',
+        updatedAt: new Date('2031-04-11T06:07:08.000Z'),
+      }));
+      await applyStateChange(pool, (client) => markRejected(client, {
+        id: pending.id,
+        rejectionCode: 'INVALID_STATE',
+        updatedAt: new Date('2031-04-12T06:07:08.000Z'),
+      }));
+
+      const stored = (await owner.query(
+        'SELECT status,rejection_code FROM public.idempotency_keys WHERE id=$1',
+        [pending.id],
+      )).rows[0];
+      assert.equal(stored.status, 'REJECTED');
+      assert.equal(stored.rejection_code, 'TOKEN_EXPIRED');
     });
 
     await t.test('query rejection propagates and an empty SELECT result maps to DB_UNAVAILABLE', async () => {
