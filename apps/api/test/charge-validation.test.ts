@@ -36,7 +36,30 @@ test('charge HTTP validation reuses the shared request, CSRF and revision contra
     codec,
     withActor: async <T>(_headers: Headers, action: (client: PoolClient, current: typeof actor) => Promise<T>) => {
       actorCalls++;
-      const client = { query: async () => { throw new ApiError('DB_UNAVAILABLE', 503, true); } } as unknown as PoolClient;
+      let idempotencyId = '';
+      let requestHash: Buffer | undefined;
+      const client = {
+        query: async (sql: string, values: unknown[] = []) => {
+          if (sql.includes('INSERT INTO public.idempotency_keys')) {
+            idempotencyId = String(values[0]);
+            requestHash = values[5] as Buffer;
+            return { rows: [], rowCount: 1 };
+          }
+          if (sql.includes('FROM public.idempotency_keys')) {
+            return {
+              rows: [{
+                id: idempotencyId,
+                request_hash: requestHash,
+                status: 'PENDING',
+                result_resource_id: null,
+                rejection_code: null,
+              }],
+              rowCount: 1,
+            };
+          }
+          throw new ApiError('DB_UNAVAILABLE', 503, true);
+        },
+      } as unknown as PoolClient;
       return action(client, actor);
     },
     sessionCookie: () => 'fespay_session=test',
@@ -82,7 +105,10 @@ test('charge HTTP validation reuses the shared request, CSRF and revision contra
   const extra = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1', debug: true });
   assert.equal(extra.response.status, 422);
   assert.equal(extra.data.code, 'VALIDATION_ERROR');
-  const oldClient = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1' }, { 'X-FesPay-Client-Revision': '0' });
+  const oldClient = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1' }, {
+    'X-FesPay-Client-Revision': '0',
+    'X-CSRF-Token': validCsrf,
+  });
   assert.equal(oldClient.response.status, 409);
   assert.equal(oldClient.data.code, 'CLIENT_UPDATE_REQUIRED');
   const noKey = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1' }, { 'Idempotency-Key': '' });
