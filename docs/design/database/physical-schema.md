@@ -108,6 +108,8 @@ updated_at timestamptz NOT NULL DEFAULT now(),
 created_at timestamptz NOT NULL DEFAULT now()
 ```
 
+`id`はUUID主キーであり、設計担当承認の例外として公開APIの不変なイベントResourceIdにも使用する。公開IDを認可秘密として扱わず、非公開イベントの認可は別途行う。
+
 ### event_policies
 
 ```sql

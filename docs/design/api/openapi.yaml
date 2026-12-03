@@ -3715,7 +3715,7 @@ paths:
       tags:
       - Events
       summary: イベント公開案内を取得
-      description: 非掲載はnoindex=true。参加PASSWORDは案内アクセス認証として扱わない。既参加者の本人履歴は非公開後も別経路で維持。
+      description: DRAFTまたは非掲載はnoindex=true。参加PASSWORDは案内アクセス認証として扱わない。既参加者の本人履歴は非公開後も別経路で維持。
       x-api-ids:
       - E02
       x-requirement-ids:
@@ -3725,7 +3725,7 @@ paths:
       x-acceptance-test-ids:
       - AT-017
       - AT-019
-      x-authorization: 公開案内は公開。DRAFT/非公開は現在の主催者/設定閲覧grant
+      x-authorization: 公開案内は公開。DRAFT/非公開は現在のownerのみ
       responses:
         '200':
           description: 正本の現在状態。更新時はCOMMIT後に返す
@@ -12489,7 +12489,7 @@ components:
     ResourceId:
       type: string
       format: uuid
-      description: 推測困難で不変の公開UUID案。認可は毎回別途検証する
+      description: 不変の公開UUID。イベントではevents.idを使用する。認可は毎回別途検証する
     UtcDateTime:
       type: string
       format: date-time

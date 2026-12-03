@@ -1,6 +1,13 @@
+import { createEventApi } from './event-api.js';
 import { Hono } from 'hono';
+import type { Pool } from 'pg';
 
-export function createApp(checkDatabase: () => Promise<void>, sessionApi?: Hono) {
+export function createApp(
+  checkDatabase: () => Promise<void>,
+  sessionApi?: Hono,
+  pool?: Pool,
+  privateEventAccess?: (headers: Headers, eventId: string) => Promise<boolean>,
+) {
   const app = new Hono();
   app.get('/health/live', (c) => c.json({ status: 'ok' }));
   app.get('/health/ready', async (c) => {
@@ -14,6 +21,7 @@ export function createApp(checkDatabase: () => Promise<void>, sessionApi?: Hono)
   });
   if (sessionApi) app.route('/', sessionApi);
   // Raw Better Auth routes and unimplemented business routes stay private.
+  app.route('/', createEventApi(pool, privateEventAccess));
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
   return app;
 }
