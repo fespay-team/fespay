@@ -42,7 +42,11 @@ type Actor = {
 const unauthorized = () => new ApiError('AUTH_REQUIRED', 401);
 const unavailable = () => new ApiError('DB_UNAVAILABLE', 503, true);
 
-export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool) {
+export type SessionApi = Hono & {
+  authorizeOwnerEvent(headers: Headers, eventId: string, afterAuthorization: () => void): Promise<string | null>;
+};
+
+export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool): SessionApi {
   const router = new Hono();
   const codec = tokenCodec(config.secret);
   const requestIds = new WeakMap<Request, string>();
@@ -466,5 +470,18 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     sessionCookie,
     requestId: (request) => requestIds.get(request) ?? randomUUID(),
   }));
-  return router;
+  const authorizeOwnerEvent = (headers: Headers, eventId: string, afterAuthorization: () => void) =>
+    withActor(headers, async (client, actor) => {
+      const owner = await client.query(
+        `SELECT 1
+           FROM public.events e
+           JOIN public.accounts a ON a.id=e.owner_account_id
+          WHERE e.id=$1::uuid AND e.owner_account_id=$2 AND a.status='ACTIVE'`,
+        [eventId, actor.accountId],
+      );
+      if (owner.rowCount !== 1) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      afterAuthorization();
+      return sessionCookie(headers, actor);
+    });
+  return Object.assign(router, { authorizeOwnerEvent });
 }

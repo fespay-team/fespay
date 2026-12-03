@@ -30,7 +30,7 @@
 | 項目 | 規約 |
 |---|---|
 | 技術 | React + Vite、Hono + Node.js、Better Auth、PostgreSQL、SSE + Outbox、オブジェクトストレージ（基本設計確定） |
-| ID | 内部主キーはUUID。外部公開識別子・短い表示番号・認証秘密を分離（UUID方式自体は補完、形式は未決） |
+| ID | 内部主キーはUUID。通常は外部公開識別子・短い表示番号・認証秘密を分離する。イベントは設計担当承認の例外として`events.id`を不変の公開ResourceIdにも用いる。ID自体を認可秘密として扱わない |
 | 名前 | DBはsnake_case、TypeScriptはcamelCase、型・コンポーネントはPascalCase。要件IDは変更しない（補完） |
 | 時刻 | DB timestamptz UTC、API UTC ISO 8601、UI Asia/Tokyo。受付期間は開始含み終了含まず |
 | 金額 | APIは10進数字文字列、DB NUMERIC(30,0)、演算は任意精度整数。1～30桁の正数入力、途中オーバーフローは全体拒否 |

@@ -12,7 +12,8 @@ export interface ManagementAdapter {
   getReconciliation(eventId: string, signal: AbortSignal): Promise<Reconciliation>;
 }
 export class ManagementReadError extends Error {
-  constructor(readonly status: number, readonly body: ApiError) { super(body.message); }
+  // Retry-After is transport metadata, never a field on the Error DTO.
+  constructor(readonly status: number, readonly body: ApiError, readonly retryAfter?: string | null) { super(body.message); }
 }
 const failure = (status: number, code: string, message: string) => new ManagementReadError(status, {
   code, message, request_id: 'management-fixture', retryable: status === 503,
@@ -28,9 +29,13 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 /** In-memory only. No fetch, cookies, API authorization, MFA, or money commands.
  * Access filtering below keeps demo responses scoped; it is NOT server authorization.
  */
-export function createFixtureAdapter(profileId: ProfileId, scenario: ScenarioId): ManagementAdapter {
+export function createFixtureAdapter(profileId: ProfileId, scenario: ScenarioId, shopRecords: Shop[] = scenario === 'empty-shops' ? [] : shops): ManagementAdapter {
   const profile = profiles.find(p => p.id === profileId)!;
-  const authority: DisplayAuthority = { accountId: profile.accountId, ownedEventIds: profile.ownedEventIds, grants };
+  const authority: DisplayAuthority = {
+    accountId: profile.accountId,
+    get ownedEventIds() { return profile.ownedEventIds; },
+    grants,
+  };
   const accessible = (eventId: string) => ownsEvent(authority, eventId) || currentGrants(authority, eventId).length > 0;
   async function read<T>(value: T, signal: AbortSignal, eventId?: string): Promise<T> {
     await wait(scenario === 'slow' && eventId ? (eventId.endsWith('1') ? 1400 : 160) : 100, signal);
@@ -54,12 +59,13 @@ export function createFixtureAdapter(profileId: ProfileId, scenario: ScenarioId)
       return read(paginate(grants.filter(g => g.account_id === profile.accountId && g.event_id === eventId), query), signal, eventId);
     },
     async listEventShops(eventId, query, signal) {
+      // Recheck event access, then evaluate current per-shop scope after the wait.
+      await read(undefined, signal, eventId);
       const eligible = currentGrants(authority, eventId);
-      const values = scenario === 'empty-shops' ? [] : shops.filter(shop => shop.event_id === eventId &&
+      const values = shopRecords.filter(shop => shop.event_id === eventId &&
         (ownsEvent(authority, eventId) || eligible.some(g => g.scope.role === 'EVENT_OPERATOR' ? shop.visible : g.scope.shop_id === shop.shop_id)));
-      const result = await read(paginate(values, query), signal, eventId);
       if (scenario === 'error') throw failure(503, 'DEPENDENCY_UNAVAILABLE', '店舗情報を取得できませんでした。');
-      return result;
+      return structuredClone(paginate(values, query));
     },
     listEventSuspensions(eventId, query, signal) {
       if (!canDisplaySuspensions(authority, eventId)) return Promise.reject(failure(403, 'FORBIDDEN', '緊急停止の表示資格がありません。'));

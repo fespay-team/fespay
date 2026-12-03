@@ -1,8 +1,8 @@
-import { useCallback, useMemo, useState } from 'react';
-import { createFixtureAdapter, type ManagementAdapter } from './adapter';
-import type { EventGuide } from './contracts';
-import { profiles, scenarios, type ProfileId, type ScenarioId } from './fixtures';
-import { changeEvent, currentGrants, managementNavigation, ownsEvent, validShopId, type ManagementSelection } from './model';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ManagementAdapter } from './adapter';
+import type { EventGuide, Shop } from './contracts';
+import { profiles, scenarios, shops as initialShops, type ProfileId, type ScenarioId } from './fixtures';
+import { changeEvent, currentGrants, managementNavigation, mergeShopResources, ownsEvent, validShopId, type ManagementSelection } from './model';
 import { loadBootstrap, loadEventContext, useManagementRead, type EventContext } from './useManagement';
 import { ManagementLayout } from './components/ManagementLayout';
 import { ContextSelectors } from './components/ContextSelectors';
@@ -12,18 +12,33 @@ import { OrganizerHome } from './pages/OrganizerHome';
 import { EventSettingsPage } from './pages/EventSettings';
 import { settingsScenarios, type SettingsScenario } from './settingsAdapter';
 import { createSettingsWorkspace, type SettingsWorkspace } from './settingsState';
+import { createShopFixture, shopScenarios, type ShopScenario } from './shopAdapter';
+import { createShopWorkspace, type ShopWorkspace } from './shopState';
+import { ShopManagementPage } from './pages/ShopManagement';
 import './management.css';
 
 export function ManagementDemo() {
   const [profile, setProfile] = useState<ProfileId>('owner');
   const [scenario, setScenario] = useState<ScenarioId>('normal');
   const [settingsScenario, setSettingsScenario] = useState<SettingsScenario>('success');
+  const [shopScenario, setShopScenario] = useState<ShopScenario>('success');
+  const shopRecords = useMemo(() => structuredClone(scenario === 'empty-shops' ? [] : initialShops), [profile, scenario]);
   const settingsWorkspace = useMemo(() => {
-    const workspace = createSettingsWorkspace(profile);
+    const workspace = createSettingsWorkspace(profile, shopRecords);
     workspace.fixture.setScenario(settingsScenario);
     return workspace;
   }, [profile]);
-  const adapter = useMemo(() => createFixtureAdapter(profile, scenario), [profile, scenario]);
+  // Display scenarios replace fixture data, not the actor's M02 editing session.
+  useEffect(() => {
+    settingsWorkspace.fixture.setShopRecords(shopRecords);
+  }, [settingsWorkspace, shopRecords]);
+  const shopFixture = useMemo(() => {
+    const fixture = createShopFixture(profile, scenario, shopRecords, settingsWorkspace.fixture.getShopPolicy);
+    fixture.setScenario(shopScenario);
+    return fixture;
+  }, [profile, scenario, shopRecords, settingsWorkspace]);
+  const adapter = shopFixture.adapter;
+  const shopWorkspace = useMemo(() => createShopWorkspace(adapter), [adapter]);
   const account = profiles.find(p => p.id === profile)!;
   return <div className="management-demo">
     <div className="mg-demo-banner"><strong>DEMO / fixture</strong><span>管理画面の実装確認用 · 架空データのみ · API通信なし</span></div>
@@ -38,12 +53,16 @@ export function ManagementDemo() {
         const value = e.target.value as SettingsScenario;
         settingsWorkspace.fixture.setScenario(value); setSettingsScenario(value);
       }}>{settingsScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
+      <div className="mg-field"><label htmlFor="management-shop-scenario">M03 店舗操作のfixture</label><select id="management-shop-scenario" value={shopScenario} onChange={e => {
+        const value = e.target.value as ShopScenario;
+        shopFixture.setScenario(value); setShopScenario(value);
+      }}>{shopScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
       <p className="mg-muted">実ログイン・権限変更は行いません。未実装の管理画面はナビに明記しています。</p>
     </div></details>
-    <ManagementWorkspace key={`${profile}:${scenario}`} adapter={adapter} accountId={account.accountId} settingsWorkspace={settingsWorkspace} />
+    <ManagementWorkspace key={`${profile}:${scenario}`} adapter={adapter} accountId={account.accountId} settingsWorkspace={settingsWorkspace} shopWorkspace={shopWorkspace} />
   </div>;
 }
-function ManagementWorkspace({ adapter, accountId, settingsWorkspace }: { adapter: ManagementAdapter; accountId: string; settingsWorkspace: SettingsWorkspace }) {
+function ManagementWorkspace({ adapter, accountId, settingsWorkspace, shopWorkspace }: { adapter: ManagementAdapter; accountId: string; settingsWorkspace: SettingsWorkspace; shopWorkspace: ShopWorkspace }) {
   const [retry, setRetry] = useState(0);
   const [guideOverrides, setGuideOverrides] = useState<Record<string, EventGuide>>({});
   const onGuideSaved = useCallback((guide: EventGuide) => setGuideOverrides(previous => previous[guide.event_id]?.version === guide.version ? previous : { ...previous, [guide.event_id]: guide }), []);
@@ -58,31 +77,51 @@ function ManagementWorkspace({ adapter, accountId, settingsWorkspace }: { adapte
     {bootstrap.status === 'loading' ? <LoadingState /> : bootstrap.status === 'error' ? <ErrorState error={bootstrap.error} onRetry={() => setRetry(n => n + 1)} /> :
       <EmptyState title="管理できるイベントがありません">現在の所有・active grantに対応するイベントがありません。主催者ホームや業務集計は表示しません。</EmptyState>}
   </ManagementLayout>;
-  return <SelectedEventWorkspace adapter={adapter} accountId={accountId} events={events} event={event} ownedEvents={bootstrap.data.ownedEvents} settingsWorkspace={settingsWorkspace} onGuideSaved={onGuideSaved}
+  return <SelectedEventWorkspace adapter={adapter} accountId={accountId} events={events} event={event} ownedEvents={bootstrap.data.ownedEvents} settingsWorkspace={settingsWorkspace} shopWorkspace={shopWorkspace} onGuideSaved={onGuideSaved}
     shopId={selection.shopId} onEventChange={selectEvent} onShopChange={shopId => setSelection({ eventId: event.event_id, shopId })} />;
 }
-function SelectedEventWorkspace({ adapter, accountId, events, event, ownedEvents, shopId, onEventChange, onShopChange, settingsWorkspace, onGuideSaved }: {
+function SelectedEventWorkspace({ adapter, accountId, events, event, ownedEvents, shopId, onEventChange, onShopChange, settingsWorkspace, shopWorkspace, onGuideSaved }: {
   adapter: ManagementAdapter; accountId: string; events: EventGuide[]; event: EventGuide; ownedEvents: EventGuide[];
   shopId: string | null; onEventChange: (id: string) => void; onShopChange: (id: string | null) => void;
   settingsWorkspace: SettingsWorkspace; onGuideSaved: (guide: EventGuide) => void;
+  shopWorkspace: ShopWorkspace;
 }) {
   const [retry, setRetry] = useState(0);
   const [page, setPage] = useState('M01');
+  const [shopOverrides, setShopOverrides] = useState<Record<string, Shop>>({});
+  const appliedShopSaves = useRef(new Map<string, string>());
   const load = useCallback((signal: AbortSignal) => loadEventContext(adapter, accountId, ownedEvents, event.event_id, signal), [adapter, accountId, ownedEvents, event.event_id]);
   const result = useManagementRead(`event:${event.event_id}:${retry}`, load);
   const context = result.status === 'ready' ? result.data : null;
-  const shops = context?.shops ?? [];
+  const shops = context ? mergeShopResources(event.event_id, context.shops, Object.values(shopOverrides)) : [];
   const selectedShopId = validShopId(event.event_id, shopId, shops);
-  const owner = context ? ownsEvent(context.authority, event.event_id) : false;
-  const activeId = owner && (page === 'M01' || page === 'M02') ? page : 'context';
+  useEffect(() => {
+    // Hide immediately via selectedShopId, then clear the stored selection so a
+    // later scope expansion cannot silently reselect a previously hidden shop.
+    if (context && shopId !== selectedShopId) onShopChange(null);
+  }, [context, shopId, selectedShopId, onShopChange]);
+  const onShopSaved = useCallback((shop: Shop) => {
+    if (!context || shop.event_id !== event.event_id) return;
+    const listed = context.shops.some(s => s.event_id === event.event_id && s.shop_id === shop.shop_id);
+    if (!listed && !ownsEvent(context.authority, event.event_id)) return;
+    const identity = `${shop.event_id}:${shop.shop_id}`;
+    const appliedVersion = appliedShopSaves.current.get(identity);
+    if (appliedVersion && BigInt(appliedVersion) >= BigInt(shop.version)) return;
+    appliedShopSaves.current.set(identity, shop.version);
+    setShopOverrides(previous => ({ ...previous, [shop.shop_id]: shop }));
+    // A create response does not expand the viewable set. Confirm membership
+    // using the current list; deduplicate the saved effect after its remount.
+    if (!listed) setRetry(n => n + 1);
+  }, [context, event.event_id]);
   const navigation = context ? managementNavigation(context.authority, event.event_id, selectedShopId) : [];
+  const activeId = navigation.some(item => item.id === page && item.available) ? page : 'context';
   return <ManagementLayout navigation={navigation} activeId={activeId} onNavigate={setPage} selectors={
     <ContextSelectors events={events} ownedEventIds={ownedEvents.map(e => e.event_id)} eventId={event.event_id} shops={shops} shopId={selectedShopId} loading={result.status === 'loading'}
       onEventChange={onEventChange} onShopChange={id => onShopChange(validShopId(event.event_id, id, shops))} />
   }>
     {result.status === 'loading' ? <LoadingState /> : result.status === 'error' ? <ErrorState error={result.error} onRetry={() => setRetry(n => n + 1)} /> : <>
       <AuthoritySummary eventId={event.event_id} context={result.data} />
-      {activeId === 'M02' ? <EventSettingsPage key={event.event_id} event={event} authority={result.data.authority} workspace={settingsWorkspace} onGuideSaved={onGuideSaved} /> : activeId === 'M01' ? <OrganizerHome event={event} context={result.data} shopId={selectedShopId} /> : <>
+      {activeId === 'M03' ? <ShopManagementPage key={event.event_id} eventId={event.event_id} shops={shops} shopId={selectedShopId} authority={result.data.authority} workspace={shopWorkspace} onSelect={onShopChange} onSaved={onShopSaved} /> : activeId === 'M02' ? <EventSettingsPage key={event.event_id} event={event} authority={result.data.authority} workspace={settingsWorkspace} onGuideSaved={onGuideSaved} /> : activeId === 'M01' ? <OrganizerHome event={event} context={{ ...result.data, shops }} shopId={selectedShopId} /> : <>
         <div className="mg-page-heading"><div><p className="mg-eyebrow">MANAGEMENT CONTEXT</p><h1>選択中の管理対象</h1><p className="mg-event-name">{event.name}</p></div></div>
         <section className="mg-panel"><h2>現在の表示資格に対応するナビゲーション</h2><p>権限外の管理導線と主催者用の主要指標は表示しません。業務画面は後続の実装で追加します。</p></section>
         <ShopStatusList shops={shops} suspensions={result.data.suspensions} shopId={selectedShopId} />
