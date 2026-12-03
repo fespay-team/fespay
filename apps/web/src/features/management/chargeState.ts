@@ -302,6 +302,7 @@ export function createChargeController(options: {
           if (original) { original.outcome = 'rejected'; original.rejectionRead = !current.chargeId; }
           publish({ message: `元の要求の最終拒否：${result.rejection.code} ${result.rejection.message} 現金の受領事実は変更していません。` });
           if (current.chargeId) {
+            if (!syncRecovery() || ticket !== sequence || !preflight()) return;
             const charge = checkResource(await adapter.getCharge(eventId, current.chargeId));
             if (ticket !== sequence || !preflight()) return;
             if (original) original.rejectionRead = true;
@@ -316,6 +317,7 @@ export function createChargeController(options: {
             if (!chargeId || result.transaction.type !== 'CHARGE' || result.transaction.event_id !== eventId || !validChargeAmount(result.transaction.amount)) throw new Error('取引結果の対象が一致しません。');
           }
           if (!chargeId || !put({ ...current, chargeId })) return;
+          if (!syncRecovery() || ticket !== sequence || !preflight()) return;
           const charge = checkResource(await adapter.getCharge(eventId, chargeId));
           if (ticket !== sequence || !preflight()) return;
           if (result.transaction && (charge.status !== 'SUCCEEDED' || charge.transaction_id !== result.transaction.transaction_id || charge.amount !== result.transaction.amount)) throw new Error('取引とチャージが一致しません。');
@@ -350,6 +352,7 @@ export function createChargeController(options: {
       await readTask(async ticket => {
         const items: Charge[] = [], seen = new Set<string>(); let cursor: string | undefined;
         do {
+          if (!syncRecovery() || ticket !== sequence || !preflight()) return;
           const page = await adapter.listCharges(eventId, { scope: 'ASSIGNED', cursor, limit: 50 });
           if (ticket !== sequence || !preflight()) return;
           for (const item of page.items) {
