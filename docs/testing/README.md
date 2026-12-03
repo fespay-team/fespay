@@ -7,6 +7,8 @@
 | [開発基盤](development-foundation.md) | PR #15時点の基盤・内部認証・開発migration・CI。検証時の件数を保持 |
 | [本人セッション](auth-session-adapter.md) | PR #19、CSRF/Origin/本人分離/失効/期限/監査Tx。認証全体は未完了 |
 | [認証手段一覧](auth-identity-list.md) | PR #23、公開UUID/本人分離/旧DBからの補完。実Googleの合格を含まない |
+| [M04チャージfixture](reports/2026-12-03-management-charge-fixture.md) | FEの状態遷移・実Chrome・タブ終了復帰の部分確認。実API・実現金・正式ATの合格を含まない |
+| [M04の429・保存競合](reports/2026-12-03-management-charge-concurrency.md) | PR #51追加指摘の修正前再現、並行応答・別タブ保存・実時間待機。正式ATは未実施 |
 
 現在の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
 

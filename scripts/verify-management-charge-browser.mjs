@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+const out = resolve('outputs/m04-browser'); await mkdir(out, { recursive: true });
+const profile = await mkdtemp(resolve(out, 'profile-'));
+const chromePath = process.env.FESPAY_CHROME_PATH ?? (process.platform === 'win32' ? resolve(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe') : process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
+const appUrl = process.env.FESPAY_DEMO_URL ?? 'http://127.0.0.1:5182/management-demo.html';
+if (!['127.0.0.1','localhost','[::1]'].includes(new URL(appUrl).hostname)) throw new Error('Only a local fixture server may be tested');
+let debugPort;
+const chrome = spawn(chromePath, [
+  '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank',
+], { windowsHide: true, stdio: 'ignore' });
+let launchError; chrome.on('error', error => { launchError = error; });
+const delay = ms => new Promise(r => setTimeout(r, ms));
+const connections = [], evidence = [];
+let admin;
+async function connect(target) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
+  let seq = 0; const pending = new Map(), errors = [], apiRequests = [];
+  ws.addEventListener('message', event => {
+    const v = JSON.parse(event.data);
+    if (v.method === 'Runtime.exceptionThrown') errors.push(v.params.exceptionDetails);
+    if (v.method === 'Runtime.consoleAPICalled' && v.params.type === 'error') errors.push(v.params.args);
+    if (v.method === 'Network.requestWillBeSent' && new URL(v.params.request.url).pathname.startsWith('/v1/')) apiRequests.push(v.params.request.url);
+    if (v.method === 'Page.javascriptDialogOpening') void send('Page.handleJavaScriptDialog', { accept: true });
+    const p = pending.get(v.id); if (!p) return; pending.delete(v.id); clearTimeout(p.timer); if (v.error) p.reject(new Error(JSON.stringify(v.error))); else p.resolve(v.result);
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq, timer = setTimeout(() => reject(new Error(`CDP timeout ${method}`)), 15000); pending.set(id, { resolve, reject, timer }); ws.send(JSON.stringify({ id, method, params })); });
+  const evaluate = async expression => { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; };
+  const wait = async (expression, label, timeout = 10000) => { const start = Date.now(); while (Date.now() - start < timeout) { if (await evaluate(expression)) return; await delay(80); } throw new Error(`Timeout: ${label}; ${await evaluate('document.body.innerText')}`); };
+  const button = label => `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
+  const click = async label => { await evaluate(`(() => {const b=${button(label)}; if(!b || b.matches(':disabled')) throw new Error('Missing/disabled button: '+${JSON.stringify(label)}); b.click();})()`); await delay(70); };
+  const reload = async () => { await evaluate('window.qaReloadMarker=true'); await send('Page.reload', { ignoreCache: true }); await wait('!window.qaReloadMarker', 'new document after reload'); };
+  const fill = async (selector, value) => { await evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); })()`); await delay(40); };
+  const scenario = async value => { await evaluate(`(() => {const s=document.querySelector('#management-charge-scenario');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`); await delay(50); };
+  const key = async (key, code, text) => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, ...(text ? { text } : {}) }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code }); await delay(70); };
+  const review = async () => { await evaluate(`document.querySelector('#charge-reviewed').focus()`); await key(' ', 'Space', ' '); await wait(`document.querySelector('#charge-reviewed').checked`, 'review checked'); };
+  const receipt = async () => { await review(); await click('現金を受領したことを確認'); await wait(`document.body.innerText.includes('受領確認済み')`, 'cash received'); };
+  const prepare = async (amount = '1000', expectLocked = false) => {
+    await evaluate(`document.querySelector('.mg-reception details').open=true`); await click('DEMO用受付tokenを生成');
+    await wait(`document.querySelector('#charge-token')?.value`, 'fixture token'); if (amount !== '1000') await fill('#charge-amount', amount);
+    await click('受付QRを照合'); await wait(`document.body.innerText.includes('DEMO-1042')`, 'target preview');
+    await click('チャージを準備'); await wait(`!!document.querySelector('#charge-resource-title') || !!document.querySelector('#charge-recovery-title') ${expectLocked ? "|| document.body.innerText.includes('別タブで受付操作中')" : ''}`, 'prepared/uncertain');
+  };
+  const screenshot = async name => { console.log(`Screenshot: ${name}`); await send('Page.bringToFront'); await writeFile(resolve(out, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })).data, 'base64')); };
+  const width = async () => { const v = await evaluate(`({viewport:innerWidth,document:document.documentElement.scrollWidth})`); assert.ok(v.document <= v.viewport, JSON.stringify(v)); return v; };
+  const journal = () => evaluate(`JSON.parse(localStorage.getItem('fespay:m04:v1:00000004-0000-4000-8000-000000000001')||'null')`);
+  // QA cleanup only, after assertions: unresolved records are never cleared by the product.
+  const close = async () => { assert.deepEqual(errors, []); assert.deepEqual(apiRequests, []); await evaluate(`Object.keys(localStorage).filter(k=>k.startsWith('fespay:m04:')).forEach(k=>localStorage.removeItem(k))`); await admin.send('Target.closeTarget', { targetId: target.id }); ws.close(); };
+  await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
+  const p = { send, evaluate, wait, button, click, reload, fill, scenario, key, review, receipt, prepare, screenshot, width, journal, close, errors, apiRequests, ws, id: target.id }; connections.push(p); return p;
+}
+async function page(width = 1280) {
+  const target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })).json();
+  const p = await connect(target); await p.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await p.send('Page.navigate', { url: appUrl });
+  await p.wait(`${p.button('受付')} && !${p.button('受付')}.disabled`, 'M04 navigation'); await p.click('受付'); await p.wait(`!!document.querySelector('#charge-input-title') || !!document.querySelector('#charge-recovery-title')`, 'M04 loaded');
+  await p.evaluate(`(() => { window.qaKeys=new Set(); window.qaWaits=[]; const set=Storage.prototype.setItem; Storage.prototype.setItem=function(k,v) { if(k.startsWith('fespay:m04:')) { const data=JSON.parse(v); for(const r of data.records??[]) if(r.key)window.qaKeys.add(r.key); if(k.includes(':wait:'))window.qaWaits.push({seconds:data.seconds,observed:performance.now()}); } return set.call(this,k,v); }; })()`);
+  return p;
+}
+try {
+  for (let i=0; i<100; i++) { try { debugPort=Number((await readFile(resolve(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]); } catch {} if (debugPort) break; await delay(100); }
+  assert.ifError(launchError); assert.ok(debugPort, 'Chrome debugging endpoint');
+  let target; for (let i = 0; i < 100; i++) { try { target = (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(t => t.type === 'page'); } catch {} if (target) break; await delay(100); }
+  assert.ok(target); admin = await connect(target);
+  {
+    const p = await page(); await p.prepare();
+    assert.equal(await p.evaluate(`document.querySelector('#management-event').disabled && document.querySelector('#management-profile').disabled`), true);
+    await p.receipt(); assert.equal(await p.evaluate(`${p.button('未受領の準備を取り消す')}.matches(':disabled')`), true);
+    await p.evaluate(`${p.button('同額のチャージを確定')}.focus()`); await p.key('Enter', 'Enter', '\r');
+    await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'normal success');
+    assert.equal((await p.journal()).records.length, 0); await p.click('成立時刻を取得'); await p.wait(`document.body.innerText.includes('成立時刻：')`, 'transaction occurred_at');
+    await p.screenshot('normal-1280.png'); await p.width();
+    await p.click('イベント設定'); await p.wait(`!!document.querySelector('#guide-name')`, 'M02 regression');
+    await p.click('店舗・運営管理'); await p.wait(`!!document.querySelector('#shop-create-name')`, 'M03 regression');
+    evidence.push({ case: 'normal-1280', keyboard: true, navigationLocked: true, noApiHttp: true, m02m03Navigation: true }); await p.close();
+  }
+  {
+    const p = await page(320); await p.prepare('9007199254740993'); await p.receipt(); await p.scenario('lost-response'); await p.click('同額のチャージを確定');
+    const pending = await p.journal(); assert.equal(pending.records[0].operation, 'completeCharge');
+    assert.equal(await p.evaluate(`${p.button('未受領の準備を取り消す')}.matches(':disabled')`), true);
+    await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'lost response recovery');
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2); assert.equal((await p.journal()).records.length, 0);
+    assert.equal(await p.evaluate(`document.querySelector('.mg-charge-amount').textContent`), '9,007,199,254,740,993円');
+    const w = await p.width(); await p.screenshot('lost-response-320.png');
+    await p.evaluate(`document.documentElement.style.fontSize='200%'`); await p.width(); await p.screenshot('large-amount-320-200percent.png');
+    evidence.push({ case: 'lost-response-320', noNewKeyOnRecovery: true, exactLargeAmount: true, width: w, text200percent: true }); await p.close();
+  }
+  {
+    const p = await page(320); await p.prepare(); await p.receipt(); await p.scenario('rate-limited'); const start = Date.now(); await p.click('同額のチャージを確定');
+    await p.wait(`!!${p.button('保持した同じ本文・キーで再試行')}`, '429 retry button');
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.matches(':disabled')`), true);
+    await p.screenshot('rate-limit-320.png');
+    while (Date.now() - start < 29500) await delay(100);
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.matches(':disabled')`), true);
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    await p.wait(`!${p.button('保持した同じ本文・キーで再試行')}.matches(':disabled')`, 'native 30s expiry', 5000);
+    assert.equal(await p.evaluate(`document.querySelector('.mg-charge-summary .mg-badge').textContent`), '元要求を確認中');
+    await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.focus()`); await p.key('Enter', 'Enter', '\r');
+    await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'manual retry success');
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    evidence.push({ case: 'native-429-30seconds', waitedMs: Date.now() - start, noAutomaticPost: true, originalKey: true }); await p.close();
+  }
+  {
+    const p = await page(); await p.scenario('lost-response'); await p.prepare();
+    await p.wait(`document.body.innerText.includes('準備ID未受信')`, 'prepare id lost'); const before = await p.journal();
+    await p.reload();
+    await p.wait(`document.body.innerText.includes('元の要求は結果不明です') && document.querySelector('#management-event')?.disabled`, 'reload safe UNKNOWN');
+    const after = await p.journal(); assert.equal(after.records[0].key, before.records[0].key);
+    assert.equal(await p.evaluate(`!!document.querySelector('#charge-input-title')`), false);
+    assert.equal(await p.evaluate(`document.querySelector('#management-event').disabled`), true);
+    assert.ok(!JSON.stringify(after).includes('identity_token')); await p.screenshot('reload-unknown-1280.png');
+    evidence.push({ case: 'hard-reload', originalKeyRetained: true, noAutomaticPost: true, fixtureServerResetGivesUnknown: true }); await p.close();
+  }
+  {
+    const first = await page(), second = await page(); await first.prepare();
+    await second.wait(`!!document.querySelector('#charge-recovery-title')`, 'other tab stops new input');
+    await second.click('元の要求の結果を照会');
+    await second.wait(`document.body.innerText.includes('別タブで受付操作中')`, 'native Web Lock');
+    assert.equal((await second.journal()).records[0].chargeId, (await first.journal()).records[0].chargeId);
+    await first.fill('#charge-reason', '現金未受領'); await first.click('未受領の準備を取り消す'); await first.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='取消'`, 'first cancelled');
+    // The fixture servers are separate memories; an old UNKNOWN/404 is never cleared as success.
+    await second.reload();
+    await second.wait(`!!${second.button('受付')} && !${second.button('受付')}.disabled`, 'navigation after resolved reload'); await second.click('受付');
+    await second.wait(`!!document.querySelector('#charge-input-title')`, 'resolved journal absent on explicit reload');
+    await second.prepare(); await second.wait(`!!document.querySelector('#charge-resource-title')`, 'second lock acquired after release');
+    await second.fill('#charge-reason', '現金未受領'); await second.click('未受領の準備を取り消す');
+    evidence.push({ case: 'two-native-tabs', secondMutationBlocked: true, lockReleasedOnlyAfterResolution: true }); await first.close(); await second.close();
+  }
+  {
+    const first = await page(), second = await page(); await first.scenario('unknown'); await first.prepare();
+    const original = (await first.journal()).records[0];
+    await second.wait(`!!document.querySelector('#charge-recovery-title')`, 'other tab imports original journal');
+    await admin.send('Target.closeTarget', { targetId: first.id }); first.ws.close();
+    await second.click('元の要求の結果を照会'); await second.wait(`document.body.innerText.includes('元の要求は結果不明です')`, 'lock release is not noncommit');
+    assert.equal((await second.journal()).records[0].key, original.key); assert.equal(await second.evaluate('window.qaKeys.size'), 0);
+    await second.reload(); await second.wait(`document.body.innerText.includes('元の要求は結果不明です')`, 'durable journal after source tab closed');
+    assert.equal((await second.journal()).records[0].key, original.key);
+    assert.equal(await second.evaluate(`!!document.querySelector('#charge-input-title')`), false);
+    await second.screenshot('closed-tab-unknown-1280.png');
+    assert.deepEqual(first.errors, []); assert.deepEqual(first.apiRequests, []);
+    evidence.push({case:'source-tab-closed', originalKeyDurable:true, noReplacementPost:true, releaseNeverMeansNoncommit:true}); await second.close();
+  }
+  {
+    const p = await page(320);
+    assert.equal(await p.evaluate(`document.querySelector('#charge-token').autocomplete`), 'off');
+    assert.equal(await p.evaluate(`document.querySelector('#charge-amount').inputMode`), 'numeric');
+    await p.fill('#charge-token', 'https://example.invalid/not-reception'); await p.click('受付QRを照合');
+    await p.wait(`document.body.innerText.includes('不透明tokenだけを入力')`, 'foreign URL rejected');
+    assert.equal(await p.evaluate('location.hostname'), '127.0.0.1');
+    await p.evaluate(`document.querySelector('.mg-reception details').open=true`); await p.click('DEMO用受付tokenを生成');
+    await p.click('受付QRを照合'); await p.wait(`document.body.innerText.includes('受付QRの表示期限まで約')`, 'QR expiry advisory');
+    await p.fill('#charge-amount', '0'); assert.equal(await p.evaluate(`${p.button('チャージを準備')}.matches(':disabled')`), true);
+    await p.fill('#charge-amount', '01'); assert.equal(await p.evaluate(`${p.button('チャージを準備')}.matches(':disabled')`), true);
+    assert.equal(await p.evaluate('window.qaKeys.size'), 0); await p.width();
+    evidence.push({case:'qr-input-and-amount', urlNeverOpened:true, numericKeyboard:true, noAutocomplete:true, expiryAdvisory:true, invalidAmountNoPost:true}); await p.close();
+  }
+  {
+    const p = await page(); await p.prepare(); await p.receipt(); await p.scenario('pending'); await p.click('同額のチャージを確定');
+    await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='元要求を確認中'`, 'pending state');
+    assert.equal(await p.evaluate(`document.querySelector('#management-event').disabled`), true);
+    await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'independent worker and GET recovery', 10000);
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2); assert.equal((await p.journal()).records.length, 0);
+    evidence.push({case:'202-worker-GET-only-recovery', noAutomaticPost:true, twoOriginalKeysOnly:true}); await p.close();
+  }
+  {
+    const p = await page(320); await p.prepare(); await p.receipt(); await p.scenario('mfa-required');
+    assert.equal(await p.evaluate(`${p.button('同額のチャージを確定')}.matches(':disabled')`), true);
+    await p.click('準備IDで正本を取得'); await p.wait(`document.body.innerText.includes('受領確認済み')`, 'MFA cannot erase cash');
+    await p.scenario('offline'); assert.equal(await p.evaluate(`${p.button('準備IDで正本を取得')}.matches(':disabled')`), true);
+    await p.scenario('forbidden'); await p.wait(`!document.querySelector('#charge-resource-title')`, 'personal data hidden');
+    assert.equal((await p.journal()).records.length, 1); assert.equal(await p.evaluate(`document.querySelector('#management-event').disabled`), true);
+    await p.scenario('normal'); await p.click('準備IDで正本を取得'); await p.wait(`!!document.querySelector('#charge-reviewed')`, 'canonical reread after restored authority');
+    await p.review(); await p.click('同額のチャージを確定'); await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'receipt retained after authority restore');
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2); await p.screenshot('authority-restore-320.png');
+    evidence.push({case:'cash-during-MFA-offline-revocation', mutationsStopped:true, personalDataHidden:true, cashRetained:true, canonicalReadRequired:true}); await p.close();
+  }
+  {
+    const p = await page(); await p.scenario('closed'); await p.prepare();
+    await p.wait(`!!${p.button('最終拒否と未受領を確認して続ける')}`, 'final-rejected request recovery');
+    assert.equal((await p.journal()).records.length, 1); await p.click('最終拒否と未受領を確認して続ける');
+    await p.wait(`!!document.querySelector('#charge-input-title')`, 'explicit rejected acknowledgement');
+    assert.equal((await p.journal()).records.length, 0); assert.equal(await p.evaluate('window.qaKeys.size'), 1);
+    evidence.push({case:'rejected-unreceived-acknowledgement', explicitOnly:true, noReplacementPost:true}); await p.close();
+  }
+  {
+    const short = await page(320), long = await page();
+    await short.scenario('read-short-rate-limited'); await long.scenario('read-rate-limited');
+    await Promise.all([short.click('担当分の一覧を再取得'), long.click('担当分の一覧を再取得')]);
+    const values = await short.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).map(k=>JSON.parse(localStorage.getItem(k)).seconds).sort()`);
+    assert.deepEqual(values, ['30','5']); assert.equal((await short.journal())?.records.length??0, 0);
+    await delay(5200);
+    for (const p of [short,long]) assert.equal(await p.evaluate(`${p.button('担当分の一覧を再取得')}.disabled`), true);
+    assert.equal(await short.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).some(k=>JSON.parse(localStorage.getItem(k)).seconds==='30')`), true);
+    await short.screenshot('parallel-read-429-320.png');
+    evidence.push({case:'parallel-recordless-tabs-429', waitsPreserved:['5','30'], noCashLockOrRecord:true, stillBlockedAfterShortWait:true});
+    await short.close(); await long.close();
+  }
+  {
+    const p = await page(320); await p.prepare(); await p.receipt(); await p.scenario('late-rate-limited');
+    const started = Date.now(); await p.click('同額のチャージを確定');
+    await p.wait(`window.qaWaits.some(w=>w.seconds==='30')&&window.qaWaits.some(w=>w.seconds==='5')`, 'timeout GET 30 then late POST 5', 20000);
+    const observations = await p.evaluate('window.qaWaits'); assert.deepEqual(observations.map(w=>w.seconds), ['30','5']);
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`), true);
+    await delay(5200); assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`), true);
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    assert.deepEqual(await p.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).map(k=>JSON.parse(localStorage.getItem(k)).seconds).sort()`), ['30','5']);
+    await p.screenshot('overlapping-429-320.png');
+    await p.wait(`!${p.button('保持した同じ本文・キーで再試行')}.disabled`, 'longest native deadline', 35000);
+    const getWaitElapsed = await p.evaluate(`performance.now()-window.qaWaits[0].observed`);
+    assert.ok(getWaitElapsed>=30000); assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    await p.click('保持した同じ本文・キーで再試行'); await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'original key after maximum wait');
+    assert.equal(await p.evaluate('window.qaKeys.size'), 2);
+    evidence.push({case:'native-timeout-GET30-late-POST5', totalMs:Date.now()-started, getWaitMs:getWaitElapsed, responseOrder:['GET30','POST5'], blockedBeyondPost5:true, sameOriginalKey:true, noAutomaticPost:true}); await p.close();
+  }
+  await writeFile(resolve(out, 'results.json'), JSON.stringify({ evidence }, null, 2)); console.log(JSON.stringify(evidence, null, 2));
+} finally {
+  if (admin?.ws.readyState === 1) { try { await admin.send('Browser.close'); } catch {} }
+  for (const p of connections) p.ws.close(); chrome.kill();
+}

@@ -151,6 +151,18 @@
 .mg-settings-conflict dl > div { margin-top: .8rem; }
 .mg-settings-conflict dd { white-space: pre-wrap; }
 .mg-settings .mg-button { max-width: 100%; white-space: normal; }
+.mg-charge-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .8rem 1.5rem; margin: 1rem 0; }
+.mg-charge-facts > div, .mg-charge-facts dd { min-width: 0; overflow-wrap: anywhere; }
+.mg-charge-facts dt { color: var(--mg-muted); font-size: .8rem; }
+.mg-charge-amount { font-size: clamp(1.5rem, 4vw, 2.4rem); font-weight: 750; line-height: 1.4; overflow-wrap: anywhere; }
+.mg-charge-id { overflow-wrap: anywhere; font-size: .85rem; }
+.mg-charge-summary { border: 1px solid #bdcadf; border-radius: 10px; background: #edf3ff; padding: 1rem; }
+.mg-charge-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.mg-charge-notice { border-left: 4px solid #2457ae; }
+.mg-reception .mg-settings-protection { margin-top: .8rem; overflow-wrap: anywhere; }
+.mg-reception .mg-settings-toggle { display: flex; align-items: flex-start; gap: .7rem; }
+.mg-reception .mg-settings-toggle input { flex-shrink: 0; }
+.mg-reception [role='alert'] { color: #953e31; }
 @media (prefers-reduced-motion: reduce) { .mg-spinner { animation: none; } }
 @media (max-width: 1200px) {
   .mg-shell { grid-template-columns: 13.125rem minmax(0, 1fr); }
