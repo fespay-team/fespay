@@ -11,15 +11,15 @@ type EventRow = {
   listed: boolean;
   guide_public: boolean;
   participation_mode: string;
-  starts_at: Date;
-  ends_at: Date;
+  starts_at: string;
+  ends_at: string;
   version: string;
   guide: Record<string, unknown>;
   settings_version: string;
   settings: Record<string, unknown>;
   terms_version: string;
   terms: Record<string, unknown>;
-  checked_at: Date;
+  checked_at: string;
   cursor_start: string;
 };
 
@@ -44,31 +44,58 @@ function requiredString(value: unknown, min: number, max: number): string {
   return value;
 }
 
-function utcDateTime(value: unknown): string {
+type ParsedUtcDateTime = { value: string; epochSeconds: number; fraction: string };
+
+function utcDateTime(value: unknown): ParsedUtcDateTime {
   if (typeof value !== 'string') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
   const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
   if (!match) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText, , offset] = match;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fractionText, offset] = match;
   const year = Number(yearText);
   const month = Number(monthText);
   const day = Number(dayText);
   const hour = Number(hourText);
   const minute = Number(minuteText);
   const second = Number(secondText);
-  const maxDay = month >= 1 && month <= 12
-    ? new Date(Date.UTC(year, month, 0)).getUTCDate()
-    : 0;
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const monthDays = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const maxDay = monthDays[month - 1] ?? 0;
   if (year === 0 || day < 1 || day > maxDay || hour > 23 || minute > 59 || second > 59)
     throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  let offsetMinutes = 0;
   if (offset !== 'Z' && offset !== 'z') {
     const offsetHour = Number(offset.slice(1, 3));
     const offsetMinute = Number(offset.slice(4, 6));
     if (offsetHour > 23 || offsetMinute > 59) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+    const sign = offset[0] === '+' ? 1 : -1;
+    offsetMinutes = sign * (offsetHour * 60 + offsetMinute);
   }
-  const normalized = value.replace(/[tT]/, 'T').replace(/[zZ]$/, 'Z');
-  const milliseconds = Date.parse(normalized);
-  if (!Number.isFinite(milliseconds)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  return new Date(milliseconds).toISOString();
+  const local = new Date(0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second, 0);
+  const utcMilliseconds = local.getTime() - offsetMinutes * 60_000;
+  const utcDate = new Date(utcMilliseconds);
+  const utcYear = utcDate.getUTCFullYear();
+  if (!Number.isFinite(utcMilliseconds) || Number.isNaN(utcDate.getTime()) || utcYear < 1 || utcYear > 9999)
+    throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  const fraction = fractionText ?? '';
+  return {
+    value: `${utcDate.toISOString().slice(0, 19)}${fraction ? `.${fraction}` : ''}Z`,
+    epochSeconds: Math.floor(utcMilliseconds / 1000),
+    fraction: fraction.replace(/0+$/, ''),
+  };
+}
+
+function compareFractions(left: string, right: string): number {
+  const width = Math.max(left.length, right.length);
+  const a = left.padEnd(width, '0');
+  const b = right.padEnd(width, '0');
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function atOrAfter(left: ParsedUtcDateTime, right: ParsedUtcDateTime): boolean {
+  return left.epochSeconds > right.epochSeconds ||
+    (left.epochSeconds === right.epochSeconds && compareFractions(left.fraction, right.fraction) >= 0);
 }
 
 function requiredBoolean(value: unknown): boolean {
@@ -82,8 +109,8 @@ function timeWindow(settings: Record<string, unknown>, key: string) {
     throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
   const startsAt = utcDateTime(value.starts_at);
   const endsAt = utcDateTime(value.ends_at);
-  if (Date.parse(startsAt) >= Date.parse(endsAt)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  return { starts_at: startsAt, ends_at: endsAt };
+  if (atOrAfter(startsAt, endsAt)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  return { starts_at: startsAt.value, ends_at: endsAt.value };
 }
 
 function publicContact(value: unknown) {
@@ -113,7 +140,7 @@ function toGuide(row: EventRow, noindex: boolean) {
     cash_refund_window: timeWindow(settings, 'cash_refund_window'),
     cash_refund_location: requiredString(settings.cash_refund_location, 1, 200),
     cash_refund_contact: publicContact(settings.cash_refund_contact),
-    expiration_at: settings.expiration_at === null ? null : utcDateTime(settings.expiration_at),
+    expiration_at: settings.expiration_at === null ? null : utcDateTime(settings.expiration_at).value,
     expiration_terms: requiredString(settings.expiration_terms, 0, 4000),
     mobile_orders_enabled: requiredBoolean(settings.mobile_orders_enabled),
     settlement_cash_refund_window: timeWindow(settings, 'settlement_cash_refund_window'),
@@ -129,8 +156,8 @@ function toGuide(row: EventRow, noindex: boolean) {
     venue: requiredString(guide.venue, 1, 200),
     contact: publicContact(guide.contact),
     hosting_window: {
-      starts_at: row.starts_at.toISOString(),
-      ends_at: row.ends_at.toISOString(),
+      starts_at: utcDateTime(row.starts_at).value,
+      ends_at: utcDateTime(row.ends_at).value,
     },
     listed: row.listed,
     guide_public: row.guide_public,
@@ -140,7 +167,7 @@ function toGuide(row: EventRow, noindex: boolean) {
     terms_version: row.terms_version,
     participation_terms: requiredString(terms.participation_terms, 1, 4000),
     noindex,
-    checked_at: row.checked_at.toISOString(),
+    checked_at: utcDateTime(row.checked_at).value,
     public_policy: policy,
   };
 }
@@ -252,10 +279,13 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
     try {
       result = await pool.query<EventRow>(
       `SELECT e.id::text, e.name, e.lifecycle, e.listed, e.guide_public,
-              e.participation_mode, e.starts_at, e.ends_at, e.version::text,
+              e.participation_mode,
+              to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_at,
+              to_char(e.ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_at,
+              e.version::text,
               e.guide, es.version::text AS settings_version, es.settings,
               ep.policy_version::text AS terms_version, ep.terms,
-              clock_timestamp() AS checked_at,
+              to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS checked_at,
               to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_start
          FROM public.events e
          JOIN public.event_settings es ON es.event_id=e.id
@@ -279,7 +309,7 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
       next_cursor: result.rows.length > input.limit && last
         ? encodeCursor(codec, last.cursor_start, last.id, input.filters)
         : null,
-      checked_at: (result.rows[0]?.checked_at ?? new Date()).toISOString(),
+      checked_at: result.rows[0]?.checked_at ?? new Date().toISOString(),
     });
   });
 
@@ -295,10 +325,13 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
     try {
       result = await pool.query<EventRow & { owner_account_id: string }>(
       `SELECT e.id::text, e.owner_account_id::text, e.name, e.lifecycle, e.listed, e.guide_public,
-              e.participation_mode, e.starts_at, e.ends_at, e.version::text,
+              e.participation_mode,
+              to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_at,
+              to_char(e.ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_at,
+              e.version::text,
               e.guide, es.version::text AS settings_version, es.settings,
               ep.policy_version::text AS terms_version, ep.terms,
-              clock_timestamp() AS checked_at,
+              to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS checked_at,
               to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_start
          FROM public.events e
          JOIN public.event_settings es ON es.event_id=e.id

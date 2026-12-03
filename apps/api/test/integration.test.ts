@@ -122,15 +122,15 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       const draftId = '00000000-0000-4000-8000-000000000039';
       const window = (start: string, end: string) => ({ starts_at: start, ends_at: end });
       const settings = {
-        charge_window: window('2027-05-01T09:00:00+09:00', '2027-05-03T00:00:00Z'),
-        payment_window: window('2027-05-01T00:00:00Z', '2027-05-03T00:00:00Z'),
+        charge_window: window('2027-05-01T00:00:00.123100+09:00', '2027-05-01T00:00:00.123900+09:00'),
+        payment_window: window('2027-05-01T00:00:00.1Z', '2027-05-01T09:00:00.1000001+09:00'),
         transfer_window: window('2027-05-01T00:00:00Z', '2027-05-03T00:00:00Z'),
         transfer_enabled: false,
         cash_refund_enabled: true,
         cash_refund_window: window('2027-05-03T00:00:00Z', '2027-05-03T02:00:00Z'),
         cash_refund_location: '受付',
         cash_refund_contact: { https_url: 'https://example.test/refund' },
-        expiration_at: '2027-05-02T09:00:00+09:00',
+        expiration_at: '2027-05-02T00:00:00.123456Z',
         expiration_terms: '',
         mobile_orders_enabled: false,
         settlement_cash_refund_window: window('2027-05-03T00:00:00Z', '2027-05-03T02:00:00Z'),
@@ -144,15 +144,15 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         day: number,
         mode: 'PUBLIC' | 'PASSWORD' = 'PASSWORD',
         lifecycle = 'PUBLISHED',
+        startsAt = `2027-05-0${day}T01:00:00Z`,
+        endsAt = `2027-05-0${day}T09:00:00Z`,
       ) => {
-        const start = `2027-05-0${day}T01:00:00Z`;
-        const end = `2027-05-0${day}T09:00:00Z`;
         await owner.query(
           `INSERT INTO public.events(id,owner_account_id,name,lifecycle,listed,guide_public,guide,
                                     participation_mode,starts_at,ends_at)
            VALUES($1,$2,$3,$10,$4,$5,$6,$7,$8,$9)`,
           [id, ownerId, `学園祭${day}`, listed, guidePublic,
-            JSON.stringify({ description: '案内文', organizer_name: '実行委員会', venue: '中央広場', contact: { verified_email: 'public@example.test' } }), mode, start, end, lifecycle],
+            JSON.stringify({ description: '案内文', organizer_name: '実行委員会', venue: '中央広場', contact: { verified_email: 'public@example.test' } }), mode, startsAt, endsAt, lifecycle],
         );
         await owner.query(
           'INSERT INTO public.event_policies(id,event_id,policy_version,terms,effective_at,created_by) VALUES(gen_random_uuid(),$1,2,$2,now(),$3)',
@@ -163,7 +163,8 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
           [id, JSON.stringify(settings)],
         );
       };
-      await addEvent(publishedId, true, true, 1);
+      await addEvent(publishedId, true, true, 1, 'PASSWORD', 'PUBLISHED',
+        '2027-05-01T00:00:00.123100+09:00', '2027-05-01T00:00:00.123900+09:00');
       await addEvent(unlistedId, false, true, 2);
       await addEvent(privateId, true, false, 3);
       await addEvent(futureId, true, true, 4);
@@ -206,8 +207,14 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(first.items[0]?.owner_account_id, undefined);
       assert.equal((first.items[0]?.public_policy as { version: string }).version, '3');
       assert.equal(first.items[0]?.terms_version, '2');
-      assert.equal((first.items[0]?.public_policy as { charge_window: { starts_at: string } }).charge_window.starts_at, '2027-05-01T00:00:00.000Z');
-      assert.equal((first.items[0]?.public_policy as { expiration_at: string }).expiration_at, '2027-05-02T00:00:00.000Z');
+      assert.equal((first.items[0]?.public_policy as { charge_window: { starts_at: string; ends_at: string } }).charge_window.starts_at, '2027-04-30T15:00:00.123100Z');
+      assert.equal((first.items[0]?.public_policy as { charge_window: { starts_at: string; ends_at: string } }).charge_window.ends_at, '2027-04-30T15:00:00.123900Z');
+      assert.equal((first.items[0]?.public_policy as { payment_window: { starts_at: string; ends_at: string } }).payment_window.starts_at, '2027-05-01T00:00:00.1Z');
+      assert.equal((first.items[0]?.public_policy as { payment_window: { starts_at: string; ends_at: string } }).payment_window.ends_at, '2027-05-01T00:00:00.1000001Z');
+      assert.equal((first.items[0]?.public_policy as { transfer_window: { starts_at: string } }).transfer_window.starts_at, '2027-05-01T00:00:00Z');
+      assert.equal((first.items[0]?.public_policy as { expiration_at: string }).expiration_at, '2027-05-02T00:00:00.123456Z');
+      assert.equal((first.items[0]?.hosting_window as { starts_at: string; ends_at: string }).starts_at, '2027-04-30T15:00:00.123100Z');
+      assert.equal((first.items[0]?.hosting_window as { starts_at: string; ends_at: string }).ends_at, '2027-04-30T15:00:00.123900Z');
       assert.deepEqual(Object.keys(first.items[0]!).sort(), [
         'event_id', 'name', 'description', 'organizer_name', 'venue', 'contact', 'hosting_window',
         'listed', 'guide_public', 'participation_mode', 'lifecycle', 'version', 'terms_version',
@@ -291,6 +298,33 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(publicDetailWithQuery.response.status, 422);
       assert.equal((publicDetailWithQuery.body as { code: string }).code, 'VALIDATION_ERROR');
       assert.equal((await get(api, `/v1/events/${publishedId}`)).response.headers.get('set-cookie'), null);
+      const preciseDetail = await get(api, `/v1/events/${publishedId}`);
+      assert.equal(preciseDetail.response.status, 200);
+      assert.equal((preciseDetail.body as { public_policy: { charge_window: { starts_at: string; ends_at: string } } }).public_policy.charge_window.starts_at, '2027-04-30T15:00:00.123100Z');
+      assert.equal((preciseDetail.body as { public_policy: { charge_window: { starts_at: string; ends_at: string } } }).public_policy.charge_window.ends_at, '2027-04-30T15:00:00.123900Z');
+
+      const privateAnonymous = await get(api, `/v1/events/${privateId}`);
+      const nonexistentAnonymous = await get(api, '/v1/events/00000000-0000-4000-8000-000000000099');
+      const errorSignature = (result: Awaited<ReturnType<typeof get>>) => {
+        const { request_id: _requestId, ...body } = result.body as Record<string, unknown>;
+        return {
+          status: result.response.status,
+          headers: {
+            cacheControl: result.response.headers.get('cache-control'),
+            contractRevision: result.response.headers.get('x-fespay-contract-revision'),
+            minWriteRevision: result.response.headers.get('x-fespay-min-write-revision'),
+            robots: result.response.headers.get('x-robots-tag'),
+            setCookie: result.response.headers.get('set-cookie'),
+            contentType: result.response.headers.get('content-type'),
+          },
+          body,
+        };
+      };
+      assert.deepEqual(errorSignature(privateAnonymous), errorSignature(nonexistentAnonymous));
+      const malformedCookie = await get(api, `/v1/events/${privateId}`, new Headers({
+        cookie: `${SESSION_COOKIE}=first; ${SESSION_COOKIE}=second`,
+      }));
+      assert.deepEqual(errorSignature(malformedCookie), errorSignature(nonexistentAnonymous));
 
       const ownerSessionId = ownerSession.session.id;
       await owner.query(
@@ -336,6 +370,15 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       const absoluteMaxAge = Number(/Max-Age=(\d+)/.exec(absoluteCookie)?.[1]);
       assert.ok(absoluteMaxAge > 0 && absoluteMaxAge < 2 * 86400);
 
+      const ownerSessionBeforeUnverified = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [ownerSessionId])).rows[0].updatedAt as Date;
+      await owner.query('UPDATE auth."user" SET "emailVerified"=false WHERE id=$1', [ownerSession.user.id]);
+      const unverifiedOwner = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: ownerCookie }));
+      assert.deepEqual(errorSignature(unverifiedOwner), errorSignature(nonexistentAnonymous));
+      assert.equal(unverifiedOwner.response.headers.get('set-cookie'), null);
+      await owner.query('UPDATE auth."user" SET "emailVerified"=true WHERE id=$1', [ownerSession.user.id]);
+      const ownerSessionAfterUnverified = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [ownerSessionId])).rows[0].updatedAt as Date;
+      assert.equal(ownerSessionAfterUnverified.getTime(), ownerSessionBeforeUnverified.getTime());
+
       const outsiderEmail = 'outsider@example.test';
       const outsiderPassword = randomBytes(24).toString('hex');
       const outsiderSignup = await auth.handler(new Request(config.origin + '/api/auth/sign-up/email', {
@@ -361,15 +404,21 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         'INSERT INTO public.account_profiles(id,account_id,email,email_verified_at,display_name) VALUES(gen_random_uuid(),$1,$2,clock_timestamp(),$3)',
         [outsiderAccount, outsiderEmail, 'Fixture Outsider'],
       );
+      const outsiderPrivate = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: outsiderCookie }));
+      assert.deepEqual(errorSignature(outsiderPrivate), errorSignature(nonexistentAnonymous));
       const outsiderSessionBefore = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [outsiderSession.session.id])).rows[0].updatedAt as Date;
       await owner.query('UPDATE auth.session SET "updatedAt"=clock_timestamp()-interval \'6 days\' WHERE id=$1', [outsiderSession.session.id]);
       assert.equal((await get(api, `/v1/events/${privateId}`, new Headers({ cookie: outsiderCookie }))).response.status, 404);
       const outsiderSessionAfter = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [outsiderSession.session.id])).rows[0].updatedAt as Date;
       assert.ok(outsiderSessionAfter.getTime() < Date.now() - 5 * 86400000);
       assert.ok(outsiderSessionAfter.getTime() < outsiderSessionBefore.getTime());
+      await owner.query('UPDATE public.accounts SET status=\'DELETED\' WHERE id=$1', [outsiderAccount]);
+      const deletedOwner = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: outsiderCookie }));
+      assert.deepEqual(errorSignature(deletedOwner), errorSignature(nonexistentAnonymous));
 
       await owner.query('UPDATE public.auth_contexts SET revoked_at=clock_timestamp() WHERE auth_session_ref=$1', [ownerSessionId]);
-      assert.equal((await get(api, `/v1/events/${privateId}`, new Headers({ cookie: ownerCookie }))).response.status, 404);
+      const revokedOwner = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: ownerCookie }));
+      assert.deepEqual(errorSignature(revokedOwner), errorSignature(nonexistentAnonymous));
       assert.equal(await owner.query('SELECT 1 FROM auth.session WHERE id=$1', [ownerSessionId]).then(result => result.rowCount), 0);
       const expiredSignin = await call('sign-in/email', { email, password });
       const expiredCookie = expiredSignin.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
@@ -377,13 +426,16 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.ok(expiredSession);
       await owner.query('UPDATE auth.session SET "expiresAt"=clock_timestamp()-interval \'1 second\' WHERE id=$1', [expiredSession.session.id]);
       const expiredAccess = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: expiredCookie }));
-      assert.equal(expiredAccess.response.status, 404);
+      assert.deepEqual(errorSignature(expiredAccess), errorSignature(nonexistentAnonymous));
       assert.equal(expiredAccess.response.headers.get('set-cookie'), null);
 
       const originalSettings = structuredClone(settings);
       const invalidSettings = [
         { ...settings, charge_window: { starts_at: '2027-05-01', ends_at: '2027-05-03T00:00:00Z' } },
         { ...settings, charge_window: { starts_at: '2027-02-30T00:00:00Z', ends_at: '2027-03-01T00:00:00Z' } },
+        { ...settings, charge_window: { starts_at: '2027-05-01T00:00:00+24:00', ends_at: '2027-05-02T00:00:00Z' } },
+        { ...settings, charge_window: { starts_at: '2027-05-01T00:00:00.123900Z', ends_at: '2027-05-01T00:00:00.123100Z' } },
+        { ...settings, charge_window: { starts_at: '2027-05-01T00:00:00.123100Z', ends_at: '2027-05-01T09:00:00.123100+09:00' } },
         { ...settings, charge_window: { starts_at: '2027-05-03T00:00:00Z', ends_at: '2027-05-01T00:00:00Z' } },
         { ...settings, expiration_at: '2027-02-30T00:00:00Z' },
       ];
