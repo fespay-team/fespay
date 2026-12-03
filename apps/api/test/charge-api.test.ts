@@ -309,6 +309,67 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
     });
 
+    await t.test('CORRECT_CASH permission can cancel another operator\'s unreceived charge without changing wallet or ledger', async () => {
+      const raw = await seedToken();
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '425' }, {
+        'Idempotency-Key': `prepare-correction-${randomUUID()}`,
+      });
+      assert.equal(prepared.response.status, 201);
+
+      const correctionAccountId = randomUUID();
+      const correctionGrantId = randomUUID();
+      await owner.query('INSERT INTO public.accounts(id) VALUES($1)', [correctionAccountId]);
+      await owner.query(
+        'INSERT INTO public.grants(id,event_id,account_id,role,active,granted_by) VALUES($1,$2,$3,$4,true,$5)',
+        [correctionGrantId, eventId, correctionAccountId, 'EVENT_OPERATOR', eventOwnerId],
+      );
+      await owner.query(
+        `INSERT INTO public.grant_permissions(id,event_id,grant_id,account_id,permission) VALUES
+         ($1,$2,$3,$4,'CHARGE'),($5,$2,$3,$4,'CORRECT_CASH')`,
+        [randomUUID(), eventId, correctionGrantId, correctionAccountId, randomUUID()],
+      );
+
+      const before = (await owner.query(
+        `SELECT w.available_amount::text AS available_amount,w.version::text AS wallet_version,
+                (SELECT count(*)::text FROM public.ledger_entries le WHERE le.wallet_id=w.id) AS ledger_count,
+                (SELECT count(*)::text FROM public.transactions tx WHERE tx.event_id=w.event_id) AS transaction_count
+           FROM public.wallets w WHERE w.id=$1`,
+        [walletId],
+      )).rows[0];
+      const previousAccountId = operator.accountId;
+      const previousPublicAccountId = operator.account.account_id;
+      let cancelled: Awaited<ReturnType<typeof call>> | undefined;
+      try {
+        operator.accountId = correctionAccountId;
+        operator.account.account_id = correctionAccountId;
+        cancelled = await call('POST', `/v1/events/${eventId}/charges/${prepared.data.charge_id}/cancel`, {
+          expected_version: prepared.data.version,
+          cash_not_received_confirmed: true,
+          reason: '現金未受領を確認',
+        }, { 'Idempotency-Key': `cancel-correction-${randomUUID()}` });
+      } finally {
+        operator.accountId = previousAccountId;
+        operator.account.account_id = previousPublicAccountId;
+      }
+
+      assert.ok(cancelled);
+      assert.equal(cancelled.response.status, 200);
+      assert.equal(cancelled.data.status, 'CANCELLED');
+      const stored = (await owner.query(
+        'SELECT status,cash_not_delivered_confirmed FROM public.cash_operations WHERE id=$1',
+        [prepared.data.charge_id],
+      )).rows[0];
+      assert.deepEqual(stored, { status: 'CANCELLED', cash_not_delivered_confirmed: true });
+      const after = (await owner.query(
+        `SELECT w.available_amount::text AS available_amount,w.version::text AS wallet_version,
+                (SELECT count(*)::text FROM public.ledger_entries le WHERE le.wallet_id=w.id) AS ledger_count,
+                (SELECT count(*)::text FROM public.transactions tx WHERE tx.event_id=w.event_id) AS transaction_count
+           FROM public.wallets w WHERE w.id=$1`,
+        [walletId],
+      )).rows[0];
+      assert.deepEqual(after, before);
+    });
+
     await t.test('a different event operator cannot complete an assigned charge', async () => {
       const raw = await seedToken();
       const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '275' }, {
