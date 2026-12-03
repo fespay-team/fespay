@@ -26,8 +26,8 @@
 | AT-014 | STF-01/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-015 | STF-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-016 | STF-02/ROL-06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-017 | EVT-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-018 | EVT-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-017 | EVT-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)の隔離PostgreSQL統合試験で掲載/非掲載×公開案内/非公開案内のfixture検索、PASSWORD参加方式の掲載、非掲載除外、owner/匿名/owner外の詳細認可を確認。レビュー修正後は同試験で検索条件に束縛したカーソルと30分期限、設定版/参加条件版、UTC日時正規化、実Better Authセッションのowner延長・絶対期限・失効/期限切れ拒否も確認し、イベントAPIを含む実応答40件をOpenAPIで検証。イベント作成API、本人一覧維持、全受入条件は未確認。 [CI #47011047725](https://github.com/fespay-team/fespay/actions/runs/47011047725)はレビュー修正前コミットの証跡。修正後はローカル統合試験35/35成功、PR更新後CIは未実行。 |
+| AT-018 | EVT-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)の隔離PostgreSQL統合試験で掲載状態変更後に一般一覧へ即時反映されること、非掲載イベントが除外されることを確認。修正後も同じローカル統合試験で一覧の掲載条件を再確認。掲載解除API、公開キャッシュ60秒以内、残高・注文不変、全受入条件は未確認。 [CI #47011047725](https://github.com/fespay-team/fespay/actions/runs/47011047725)はレビュー修正前コミットの証跡。修正後ローカル統合試験は35/35成功、PR更新後CIは未実行。 |
 | AT-019 | EVT-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-020 | CFG-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-021 | CFG-03/04 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |

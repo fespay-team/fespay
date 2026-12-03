@@ -3559,7 +3559,7 @@ paths:
       tags:
       - Events
       summary: 掲載中の公開イベントを検索
-      description: 公開案内が有効かつlisted=true。PASSWORD参加方式も掲載可。name/venue部分一致、hosting_dateはAsia/Tokyoで開催期間と交差。開催開始日,event_id昇順。一般一覧から非掲載を即時除外、公開キャッシュ最大60s。
+      description: 公開案内が有効かつlisted=true。PASSWORD参加方式も掲載可。name/venue部分一致、hosting_dateはAsia/Tokyoで開催期間と交差。開催開始日,event_id昇順。不透明cursorはname/venue/hosting_date検索条件とソート位置に署名して束縛し、発行から30分有効。条件変更・改変・期限切れ・用途不一致は422 CURSOR_INVALID。一般一覧から非掲載を即時除外、公開キャッシュ最大60s。
       x-api-ids:
       - E01
       x-requirement-ids:
@@ -3754,7 +3754,9 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-      security: []
+      security:
+      - {}
+      - sessionCookie: []
       x-client-revision-policy: READ
     patch:
       operationId: updateEventGuide

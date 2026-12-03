@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
 import { ApiError } from './http-input.js';
+import { tokenCodec } from './auth-tokens.js';
 
 type EventRow = {
   id: string;
@@ -22,7 +23,15 @@ type EventRow = {
   cursor_start: string;
 };
 
-type PrivateEventAccess = (headers: Headers, eventId: string) => Promise<boolean>;
+type PrivateEventAccess = (headers: Headers, eventId: string, afterAuthorization: () => void) => Promise<string | false>;
+type EventFilters = { name: string | null; venue: string | null; hostingDate: string | null };
+type EventCursor = EventFilters & {
+  startsAt: string;
+  eventId: string;
+  issuedAt: number;
+  expires: number;
+};
+const CURSOR_LIFETIME = 30 * 60 * 1000;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const dateOnly = /^\d{4}-\d\d-\d\d$/;
 const fail = (code: string, status: number, retryable = false) => new ApiError(code, status, retryable);
@@ -35,6 +44,33 @@ function requiredString(value: unknown, min: number, max: number): string {
   return value;
 }
 
+function utcDateTime(value: unknown): string {
+  if (typeof value !== 'string') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, , offset] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const maxDay = month >= 1 && month <= 12
+    ? new Date(Date.UTC(year, month, 0)).getUTCDate()
+    : 0;
+  if (year === 0 || day < 1 || day > maxDay || hour > 23 || minute > 59 || second > 59)
+    throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  if (offset !== 'Z' && offset !== 'z') {
+    const offsetHour = Number(offset.slice(1, 3));
+    const offsetMinute = Number(offset.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  }
+  const normalized = value.replace(/[tT]/, 'T').replace(/[zZ]$/, 'Z');
+  const milliseconds = Date.parse(normalized);
+  if (!Number.isFinite(milliseconds)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  return new Date(milliseconds).toISOString();
+}
+
 function requiredBoolean(value: unknown): boolean {
   if (typeof value !== 'boolean') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
   return value;
@@ -42,9 +78,12 @@ function requiredBoolean(value: unknown): boolean {
 
 function timeWindow(settings: Record<string, unknown>, key: string) {
   const value = settings[key];
-  if (!isRecord(value) || typeof value.starts_at !== 'string' || typeof value.ends_at !== 'string')
+  if (!isRecord(value))
     throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  return { starts_at: value.starts_at, ends_at: value.ends_at };
+  const startsAt = utcDateTime(value.starts_at);
+  const endsAt = utcDateTime(value.ends_at);
+  if (Date.parse(startsAt) >= Date.parse(endsAt)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
+  return { starts_at: startsAt, ends_at: endsAt };
 }
 
 function publicContact(value: unknown) {
@@ -65,7 +104,7 @@ function toGuide(row: EventRow, noindex: boolean) {
   const settings = row.settings;
   const terms = row.terms;
   const policy = {
-    version: row.terms_version,
+    version: row.settings_version,
     charge_window: timeWindow(settings, 'charge_window'),
     payment_window: timeWindow(settings, 'payment_window'),
     transfer_window: timeWindow(settings, 'transfer_window'),
@@ -74,8 +113,7 @@ function toGuide(row: EventRow, noindex: boolean) {
     cash_refund_window: timeWindow(settings, 'cash_refund_window'),
     cash_refund_location: requiredString(settings.cash_refund_location, 1, 200),
     cash_refund_contact: publicContact(settings.cash_refund_contact),
-    expiration_at:
-      settings.expiration_at === null ? null : requiredString(settings.expiration_at, 1, 64),
+    expiration_at: settings.expiration_at === null ? null : utcDateTime(settings.expiration_at),
     expiration_terms: requiredString(settings.expiration_terms, 0, 4000),
     mobile_orders_enabled: requiredBoolean(settings.mobile_orders_enabled),
     settlement_cash_refund_window: timeWindow(settings, 'settlement_cash_refund_window'),
@@ -107,30 +145,42 @@ function toGuide(row: EventRow, noindex: boolean) {
   };
 }
 
-function readCursor(value: string | undefined) {
-  if (!value || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value))
-    throw fail('CURSOR_INVALID', 422);
-  let decoded: string;
-  try {
-    decoded = Buffer.from(value, 'base64url').toString('utf8');
-  } catch {
-    throw fail('CURSOR_INVALID', 422);
-  }
-  const [startsAt, eventId, extra] = decoded.split('|');
+function readCursor(
+  codec: ReturnType<typeof tokenCodec>,
+  value: string | undefined,
+  filters: EventFilters,
+  now: number,
+): EventCursor {
+  const cursor = codec.read('public-events-cursor-v1', value) as EventCursor | undefined;
   if (
-    extra !== undefined ||
-    !startsAt || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(startsAt) ||
-    !uuid.test(eventId ?? '') ||
-    Buffer.from(decoded).toString('base64url') !== value
+    !cursor ||
+    cursor.name !== filters.name ||
+    cursor.venue !== filters.venue ||
+    cursor.hostingDate !== filters.hostingDate ||
+    !Number.isSafeInteger(cursor.issuedAt) ||
+    cursor.issuedAt > now ||
+    !Number.isSafeInteger(cursor.expires) ||
+    cursor.expires <= now ||
+    cursor.expires - cursor.issuedAt !== CURSOR_LIFETIME ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(cursor.startsAt) ||
+    !Number.isFinite(Date.parse(cursor.startsAt)) ||
+    !uuid.test(cursor.eventId)
   ) throw fail('CURSOR_INVALID', 422);
-  return { startsAt, eventId: eventId! };
+  return cursor;
 }
 
-function encodeCursor(start: string, id: string) {
-  return Buffer.from(`${start}|${id}`).toString('base64url');
+function encodeCursor(codec: ReturnType<typeof tokenCodec>, start: string, id: string, filters: EventFilters) {
+  const issuedAt = Date.now();
+  return codec.sign('public-events-cursor-v1', {
+    ...filters,
+    startsAt: start,
+    eventId: id,
+    issuedAt,
+    expires: issuedAt + CURSOR_LIFETIME,
+  });
 }
 
-function queryPart(request: Request) {
+function queryPart(request: Request, codec: ReturnType<typeof tokenCodec>) {
   const params = new URL(request.url).searchParams;
   const allowed = new Set(['name', 'venue', 'hosting_date', 'cursor', 'limit']);
   for (const key of params.keys()) if (!allowed.has(key)) throw fail('VALIDATION_ERROR', 422);
@@ -155,17 +205,26 @@ function queryPart(request: Request) {
   const limitValue = params.get('limit') ?? '20';
   if (!/^[1-9][0-9]*$/.test(limitValue) || Number(limitValue) > 100)
     throw fail('VALIDATION_ERROR', 422);
+  const filters = { name, venue, hostingDate };
   return {
     name,
     venue,
     dateRange,
     limit: Number(limitValue),
-    cursor: params.has('cursor') ? readCursor(params.get('cursor') ?? undefined) : undefined,
+    cursor: params.has('cursor')
+      ? readCursor(codec, params.get('cursor') ?? undefined, filters, Date.now())
+      : undefined,
+    filters,
   };
 }
 
-export function createEventApi(pool?: Pool, privateEventAccess?: PrivateEventAccess) {
+function validateNoQuery(request: Request) {
+  if ([...new URL(request.url).searchParams.keys()].length) throw fail('VALIDATION_ERROR', 422);
+}
+
+export function createEventApi(pool: Pool | undefined, privateEventAccess: PrivateEventAccess | undefined, cursorSecret: string) {
   const app = new Hono();
+  const codec = tokenCodec(cursorSecret);
   const requestIds = new WeakMap<Request, string>();
 
   app.onError((error, c) => {
@@ -187,7 +246,7 @@ export function createEventApi(pool?: Pool, privateEventAccess?: PrivateEventAcc
     c.header('Cache-Control', 'no-store');
     c.header('X-FesPay-Contract-Revision', '1');
     c.header('X-FesPay-Min-Write-Revision', '1');
-    const input = queryPart(c.req.raw);
+    const input = queryPart(c.req.raw, codec);
     if (!pool) throw fail('DB_UNAVAILABLE', 503, true);
     let result;
     try {
@@ -218,7 +277,7 @@ export function createEventApi(pool?: Pool, privateEventAccess?: PrivateEventAcc
     return c.json({
       items: page.map((row) => toGuide(row, false)),
       next_cursor: result.rows.length > input.limit && last
-        ? encodeCursor(last.cursor_start, last.id)
+        ? encodeCursor(codec, last.cursor_start, last.id, input.filters)
         : null,
       checked_at: (result.rows[0]?.checked_at ?? new Date()).toISOString(),
     });
@@ -252,9 +311,12 @@ export function createEventApi(pool?: Pool, privateEventAccess?: PrivateEventAcc
     const row = result.rows[0];
     if (!row) throw fail('RESOURCE_NOT_FOUND', 404);
     let canRead = row.guide_public && row.lifecycle !== 'DRAFT';
+    let sessionCookie: string | undefined;
     if (!canRead && privateEventAccess) {
       try {
-        canRead = await privateEventAccess(c.req.raw.headers, eventId);
+        const access = await privateEventAccess(c.req.raw.headers, eventId, () => validateNoQuery(c.req.raw));
+        canRead = typeof access === 'string';
+        if (typeof access === 'string') sessionCookie = access;
       } catch (error) {
         if (error instanceof ApiError) throw error;
         throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
@@ -263,6 +325,8 @@ export function createEventApi(pool?: Pool, privateEventAccess?: PrivateEventAcc
     if (!canRead) throw fail('RESOURCE_NOT_FOUND', 404);
     const noindex = row.lifecycle === 'DRAFT' || !row.listed || !row.guide_public;
     if (noindex) c.header('X-Robots-Tag', 'noindex');
+    if (!sessionCookie) validateNoQuery(c.req.raw);
+    if (sessionCookie) c.header('Set-Cookie', sessionCookie);
     return c.json(toGuide(row, noindex));
   });
 
