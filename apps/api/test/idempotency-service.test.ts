@@ -191,6 +191,12 @@ test('idempotency service validates and persists scoped claims and state changes
       } finally {
         client.release();
       }
+      await applyStateChange(pool, (client) => markSucceeded(client, {
+        id: pending.id,
+        resultKind: 'CHARGE',
+        resultResourceId,
+        updatedAt,
+      }));
       const stored = (await owner.query(
         'SELECT status,result_kind,result_resource_id,updated_at FROM public.idempotency_keys WHERE id=$1',
         [pending.id],
@@ -219,6 +225,11 @@ test('idempotency service validates and persists scoped claims and state changes
       } finally {
         client.release();
       }
+      await applyStateChange(pool, (client) => markRejected(client, {
+        id: pending.id,
+        rejectionCode: 'TOKEN_EXPIRED',
+        updatedAt,
+      }));
       const stored = (await owner.query(
         'SELECT status,rejection_code,updated_at FROM public.idempotency_keys WHERE id=$1',
         [pending.id],
@@ -237,12 +248,12 @@ test('idempotency service validates and persists scoped claims and state changes
         resultResourceId: originalResourceId,
         updatedAt: new Date('2031-04-05T06:07:08.000Z'),
       }));
-      await applyStateChange(pool, (client) => markSucceeded(client, {
+      await assert.rejects(applyStateChange(pool, (client) => markSucceeded(client, {
         id: pending.id,
         resultKind: 'TRANSFER',
         resultResourceId: randomUUID(),
         updatedAt: new Date('2031-04-06T06:07:08.000Z'),
-      }));
+      })), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
 
       const stored = (await owner.query(
         'SELECT status,result_kind,result_resource_id FROM public.idempotency_keys WHERE id=$1',
@@ -262,11 +273,11 @@ test('idempotency service validates and persists scoped claims and state changes
         resultResourceId,
         updatedAt: new Date('2031-04-07T06:07:08.000Z'),
       }));
-      await applyStateChange(pool, (client) => markRejected(client, {
+      await assert.rejects(applyStateChange(pool, (client) => markRejected(client, {
         id: pending.id,
         rejectionCode: 'TOKEN_EXPIRED',
         updatedAt: new Date('2031-04-08T06:07:08.000Z'),
-      }));
+      })), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
 
       const stored = (await owner.query(
         'SELECT status,result_kind,result_resource_id,rejection_code FROM public.idempotency_keys WHERE id=$1',
@@ -285,12 +296,12 @@ test('idempotency service validates and persists scoped claims and state changes
         rejectionCode: 'TOKEN_EXPIRED',
         updatedAt: new Date('2031-04-09T06:07:08.000Z'),
       }));
-      await applyStateChange(pool, (client) => markSucceeded(client, {
+      await assert.rejects(applyStateChange(pool, (client) => markSucceeded(client, {
         id: pending.id,
         resultKind: 'CHARGE',
         resultResourceId: randomUUID(),
         updatedAt: new Date('2031-04-10T06:07:08.000Z'),
-      }));
+      })), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
 
       const stored = (await owner.query(
         'SELECT status,result_kind,result_resource_id,rejection_code FROM public.idempotency_keys WHERE id=$1',
@@ -309,11 +320,11 @@ test('idempotency service validates and persists scoped claims and state changes
         rejectionCode: 'TOKEN_EXPIRED',
         updatedAt: new Date('2031-04-11T06:07:08.000Z'),
       }));
-      await applyStateChange(pool, (client) => markRejected(client, {
+      await assert.rejects(applyStateChange(pool, (client) => markRejected(client, {
         id: pending.id,
         rejectionCode: 'INVALID_STATE',
         updatedAt: new Date('2031-04-12T06:07:08.000Z'),
-      }));
+      })), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
 
       const stored = (await owner.query(
         'SELECT status,rejection_code FROM public.idempotency_keys WHERE id=$1',
@@ -321,6 +332,23 @@ test('idempotency service validates and persists scoped claims and state changes
       )).rows[0];
       assert.equal(stored.status, 'REJECTED');
       assert.equal(stored.rejection_code, 'TOKEN_EXPIRED');
+    });
+
+    await t.test('zero-row state updates reject missing ids and return an error for mismatched terminal results', async () => {
+      const missingClient = {
+        query: async () => ({ rows: [], rowCount: 0 }),
+      } as unknown as PoolClient;
+      await assert.rejects(markSucceeded(missingClient, {
+        id: randomUUID(),
+        resultKind: 'CHARGE',
+        resultResourceId: randomUUID(),
+        updatedAt: new Date(),
+      }), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
+      await assert.rejects(markRejected(missingClient, {
+        id: randomUUID(),
+        rejectionCode: 'TOKEN_EXPIRED',
+        updatedAt: new Date(),
+      }), (error: unknown) => error instanceof ApiError && error.code === 'INVALID_STATE' && error.status === 409);
     });
 
     await t.test('query rejection propagates and an empty SELECT result maps to DB_UNAVAILABLE', async () => {

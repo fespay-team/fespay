@@ -40,6 +40,9 @@ test('charge HTTP validation reuses the shared request, CSRF and revision contra
       let requestHash: Buffer | undefined;
       const client = {
         query: async (sql: string, values: unknown[] = []) => {
+          if (sql.includes('FROM public.events WHERE id=$1 FOR UPDATE')) {
+            return { rows: [{ id: values[0] }], rowCount: 1 };
+          }
           if (sql.includes('INSERT INTO public.idempotency_keys')) {
             idempotencyId = String(values[0]);
             requestHash = values[5] as Buffer;
@@ -111,6 +114,11 @@ test('charge HTTP validation reuses the shared request, CSRF and revision contra
   });
   assert.equal(oldClient.response.status, 409);
   assert.equal(oldClient.data.code, 'CLIENT_UPDATE_REQUIRED');
+  assert.deepEqual(oldClient.data.update_hint, {
+    minimum_write_revision: 1,
+    current_revision: 1,
+    policy_path: '/v1/client-policy',
+  });
   const noKey = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1' }, { 'Idempotency-Key': '' });
   assert.equal(noKey.response.status, 422);
   const badCsrf = await send('POST', `/v1/events/${eventId}/charges`, { identity_token: 'secret', amount: '1' }, { 'X-CSRF-Token': 'wrong' });

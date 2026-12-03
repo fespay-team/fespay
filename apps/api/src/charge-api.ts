@@ -120,6 +120,9 @@ export function createChargeApi(options: {
       message: '要求を完了できません。認証状態または入力を確認してください。',
       request_id: options.requestId(c.req.raw),
       retryable: failure.retryable,
+      ...(failure.code === 'CLIENT_UPDATE_REQUIRED' ? {
+        update_hint: { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' },
+      } : {}),
     }, failure.status);
   });
   router.use('/v1/*', async (c, next) => {
@@ -141,6 +144,15 @@ export function createChargeApi(options: {
     if (policy === 'CURRENT' && Number(value ?? 0) < 1) throw conflict('CLIENT_UPDATE_REQUIRED');
   }
 
+  function requireActiveActor(actor: Actor) {
+    if (actor.account.status !== 'ACTIVE') throw forbidden();
+  }
+
+  async function lockEvent(client: PoolClient, eventId: string) {
+    const event = (await client.query('SELECT id FROM public.events WHERE id=$1 FOR UPDATE', [eventId])).rows[0];
+    if (!event) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+  }
+
   function key(request: Request) {
     const value = request.headers.get('Idempotency-Key');
     if (!value || !KEY.test(value)) throw badInput();
@@ -160,21 +172,21 @@ export function createChargeApi(options: {
     )) throw new ApiError('CSRF_INVALID', 403);
   }
 
-  async function lockCashPermission(client: PoolClient, eventId: string, actor: Actor, shopId?: string | null, requireMfa = true, requireOperational = true) {
+  async function lockCashPermission(client: PoolClient, eventId: string, actor: Actor, shopId?: string | null, requireMfa = true, requireOperational = true, acceptedPermissions: string[] = ['CHARGE']) {
     const event = (await client.query(
       'SELECT id,owner_account_id,lifecycle,first_charge_at FROM public.events WHERE id=$1 FOR UPDATE',
       [eventId],
     )).rows[0];
     if (!event) throw new ApiError('RESOURCE_NOT_FOUND', 404);
     const permissions = (await client.query(
-      `SELECT g.id,g.shop_id
+      `SELECT g.id,g.shop_id,gp.permission
          FROM public.grants g
          JOIN public.grant_permissions gp ON gp.event_id=g.event_id AND gp.grant_id=g.id AND gp.account_id=g.account_id
-        WHERE g.event_id=$1 AND g.account_id=$2 AND g.active AND gp.permission='CHARGE'
+        WHERE g.event_id=$1 AND g.account_id=$2 AND g.active AND gp.permission=ANY($4::text[])
           AND ($3::uuid IS NULL OR g.shop_id IS NULL OR g.shop_id=$3)
         ORDER BY g.shop_id NULLS FIRST,g.id FOR UPDATE OF g`,
-      [eventId, actor.accountId, shopId ?? null],
-    )).rows as { id: string; shop_id: string | null }[];
+      [eventId, actor.accountId, shopId ?? null, acceptedPermissions],
+    )).rows as { id: string; shop_id: string | null; permission: string }[];
     const isOwner = event.owner_account_id === actor.accountId;
     if (!isOwner && !permissions.length) throw forbidden();
     if (requireOperational) {
@@ -248,10 +260,12 @@ export function createChargeApi(options: {
     if (typeof body.identity_token !== 'string' || body.identity_token.length < 1 || body.identity_token.length > 1024 ||
         typeof body.amount !== 'string' || !MONEY.test(body.amount)) throw badInput();
     const idempotencyKey = key(c.req.raw);
+    revision(c.req.raw, 'READ');
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
       const amount = body.amount as string;
       const canonicalBody = { identity_token: body.identity_token, amount };
+      await lockEvent(client, eventId);
       const saved = await accessKey(client, eventId, actor, 'prepareCharge', idempotencyKey,
         hashRequest('POST', eventId, 'prepareCharge', [], canonicalBody));
       if (saved.status !== 'SUCCEEDED') revision(c.req.raw, 'CURRENT');
@@ -261,6 +275,7 @@ export function createChargeApi(options: {
         if (saved.status === 'SUCCEEDED') return send(dto(prior, eventId, new Date(actor.now)), 201, options.sessionCookie(c.req.raw.headers, actor));
         if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
       }
+      requireActiveActor(actor);
       const hash = createHash('sha256').update(body.identity_token as string, 'utf8').digest();
       const candidate = (await client.query(
         `SELECT id,event_id,purpose,subject_account_id,resource_id,expires_at,consumed_at,revoked_at
@@ -421,6 +436,73 @@ export function createChargeApi(options: {
     return result;
   });
 
+  router.get('/v1/events/:event_id/transaction-results', async (c) => {
+    const eventId = pathId(c.req.param('event_id'));
+    const params = new URL(c.req.url).searchParams;
+    if ([...params.keys()].some((name) => name !== 'operation') || params.getAll('operation').length !== 1) throw badInput();
+    const operation = params.get('operation')!;
+    if (!['prepareCharge', 'completeCharge', 'cancelUnreceivedCharge'].includes(operation)) throw badInput();
+    revision(c.req.raw, 'READ');
+    const idempotencyKey = key(c.req.raw);
+    const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
+      requireActiveActor(actor);
+      const event = (await client.query('SELECT id FROM public.events WHERE id=$1', [eventId])).rows[0];
+      if (!event) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      const saved = (await client.query(
+        `SELECT status,result_resource_id,rejection_code
+           FROM public.idempotency_keys
+          WHERE scope='EVENT' AND event_id=$1 AND actor_account_id=$2 AND operation=$3 AND key=$4`,
+        [eventId, actor.accountId, operation, idempotencyKey],
+      )).rows[0];
+      const checkedAt = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+      if (!saved) return send({ status: 'UNKNOWN', checked_at: checkedAt.toISOString() });
+      if (saved.status === 'PENDING') return send({ status: 'PENDING', checked_at: checkedAt.toISOString() });
+      if (saved.status === 'REJECTED') return send({
+        status: 'REJECTED',
+        rejection: { code: saved.rejection_code ?? 'INVALID_STATE', message: '要求は確定的に拒否されました。' },
+        checked_at: checkedAt.toISOString(),
+      });
+      if (!saved.result_resource_id) throw new ApiError('DB_UNAVAILABLE', 503, true);
+      const charge = await loadCharge(client, eventId, saved.result_resource_id);
+      await currentReadPermission(client, eventId, actor, charge);
+      const current = (await client.query(
+        `SELECT co.id,co.status,co.version::text,co.transaction_id,t.type,t.amount::text,t.status AS transaction_status,
+                to_char(t.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at
+           FROM public.cash_operations co LEFT JOIN public.transactions t ON t.event_id=co.event_id AND t.id=co.transaction_id
+          WHERE co.event_id=$1 AND co.id=$2 AND co.type='CHARGE'`,
+        [eventId, saved.result_resource_id],
+      )).rows[0];
+      if (!current) throw new ApiError('DB_UNAVAILABLE', 503, true);
+      const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+      if (current.transaction_id) return send({
+        status: 'SUCCEEDED',
+        transaction: {
+          transaction_id: current.transaction_id,
+          event_id: eventId,
+          type: current.type,
+          status: current.transaction_status,
+          amount: current.amount,
+          currency: 'JPY',
+          occurred_at: current.occurred_at,
+        },
+        checked_at: now.toISOString(),
+      });
+      return send({
+        status: 'SUCCEEDED',
+        resource: {
+          resource_type: 'charge',
+          resource_id: current.id,
+          query_path: `/v1/events/${eventId}/charges/${current.id}`,
+          version: current.version,
+          status: current.status,
+        },
+        checked_at: now.toISOString(),
+      });
+    });
+    if (!result) throw new ApiError('AUTH_REQUIRED', 401);
+    return result;
+  });
+
   router.post('/v1/events/:event_id/charges/:charge_id/complete', async (c) => {
     const eventId = pathId(c.req.param('event_id'));
     const chargeId = pathId(c.req.param('charge_id'));
@@ -432,14 +514,16 @@ export function createChargeApi(options: {
     const idempotencyKey = key(c.req.raw);
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
+      await lockEvent(client, eventId);
       const saved = await accessKey(client, eventId, actor, 'completeCharge', idempotencyKey,
         hashRequest('POST', eventId, 'completeCharge', [chargeId], body));
       let initial = await loadCharge(client, eventId, chargeId);
       await currentReadPermission(client, eventId, actor, initial);
       if (saved.status === 'SUCCEEDED') return send(dto(initial, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
       if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+      requireActiveActor(actor);
       const auth = await lockCashPermission(client, eventId, actor, initial.shop_id);
-      if (!auth.isOwner && initial.operator_account_id !== actor.accountId && !auth.permissions.some((p) => p.shop_id === null || p.shop_id === initial.shop_id)) throw forbidden();
+      if (initial.operator_account_id !== actor.accountId) throw forbidden();
       const member = (await client.query(
         `SELECT w.id,w.available_amount::text,w.version::text
            FROM public.memberships m JOIN public.wallets w ON w.event_id=m.event_id AND w.account_id=m.account_id
@@ -464,8 +548,63 @@ export function createChargeApi(options: {
         if (!resolution) throw conflict('CASH_FACT_UNRESOLVED');
       }
       if (BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict('INVALID_STATE');
+      const settings = (await client.query(
+        `SELECT settings->'charge_window' AS charge_window
+           FROM public.event_settings WHERE event_id=$1 FOR UPDATE`,
+        [eventId],
+      )).rows[0];
+      const window = settings?.charge_window as { starts_at?: unknown; ends_at?: unknown } | undefined;
+      const start = typeof window?.starts_at === 'string' && /Z$/.test(window.starts_at) ? Date.parse(window.starts_at) : NaN;
+      const end = typeof window?.ends_at === 'string' && /Z$/.test(window.ends_at) ? Date.parse(window.ends_at) : NaN;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
       const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
+      if (now.getTime() < start || now.getTime() >= end) {
+        let state = initial.status;
+        if (initial.status === 'PREPARED') {
+          state = 'INVESTIGATING';
+          const caseId = randomUUID();
+          const reason = '受付期間終了後に現金受領済みのチャージ確定要求を受け付けました。';
+          await client.query(
+            `UPDATE public.cash_operations
+                SET status='INVESTIGATING',cash_received_confirmed=true,reason=$3,version=version+1,updated_at=$4
+              WHERE event_id=$1 AND id=$2 AND status='PREPARED' AND version=$5`,
+            [eventId, chargeId, reason, now, body.expected_version],
+          );
+          await client.query(
+            `INSERT INTO public.cash_cases(id,event_id,source_type,cash_operation_id,status,cash_fact,db_outcome,reason)
+             VALUES($1,$2,'CHARGE',$3,'INVESTIGATING','RECEIVED','NOT_COMMITTED',$4)`,
+            [caseId, eventId, chargeId, reason],
+          );
+          await client.query(
+            `INSERT INTO public.audit(id,event_id,shop_id,actor_account_id,action,target_type,target_id,safe_changes,request_id)
+             VALUES($1,$2,$3,$4,'CHARGE_INVESTIGATING','CASH_OPERATION',$5,$6,$7)`,
+            [randomUUID(), eventId, initial.shop_id, actor.accountId, chargeId, JSON.stringify({ status: state, case_id: caseId, cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }), options.requestId(c.req.raw)],
+          );
+          await client.query(
+            `INSERT INTO public.outbox(id,event_id,aggregate_type,aggregate_id,aggregate_version,event_type,payload)
+             VALUES($1,$2,'CASH_OPERATION',$3,$4,'CHARGE_INVESTIGATING',$5)`,
+            [randomUUID(), eventId, chargeId, String(BigInt(initial.version) + 1n), JSON.stringify({ charge_id: chargeId, case_id: caseId })],
+          );
+        }
+        await client.query(
+          `UPDATE public.idempotency_keys
+              SET status='REJECTED',rejection_code='INVALID_STATE',version=version+1,updated_at=$2
+            WHERE id=$1 AND status='PENDING'`,
+          [saved.id, now],
+        );
+        return send({
+          code: 'INVALID_STATE',
+          message: '受付期間が終了しているためチャージを確定できません。現金調査を確認してください。',
+          request_id: options.requestId(c.req.raw),
+          retryable: false,
+          current_state_or_query: {
+            resource_id: chargeId,
+            status: state,
+            query_path: `/v1/events/${eventId}/charges/${chargeId}`,
+          },
+        }, 409);
+      }
       const transactionId = randomUUID();
       await client.query(
         `INSERT INTO public.transactions(id,event_id,type,amount,actor_account_id,idempotency_id,origin_kind,origin_id,occurred_at)
@@ -514,14 +653,18 @@ export function createChargeApi(options: {
     const idempotencyKey = key(c.req.raw);
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
+      await lockEvent(client, eventId);
       const saved = await accessKey(client, eventId, actor, 'cancelUnreceivedCharge', idempotencyKey,
         hashRequest('POST', eventId, 'cancelUnreceivedCharge', [chargeId], body));
       let row = await loadCharge(client, eventId, chargeId);
       await currentReadPermission(client, eventId, actor, row);
       if (saved.status === 'SUCCEEDED') return send(dto(row, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
       if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
-      const auth = await lockCashPermission(client, eventId, actor, row.shop_id, true, false);
-      if (!auth.isOwner && row.operator_account_id !== actor.accountId && !auth.permissions.some((p) => p.shop_id === null || p.shop_id === row.shop_id)) throw forbidden();
+      requireActiveActor(actor);
+      const auth = await lockCashPermission(client, eventId, actor, row.shop_id, true, false, ['CHARGE', 'CORRECT_CASH']);
+      const assignedWithCharge = row.operator_account_id === actor.accountId && auth.permissions.some((p) => p.permission === 'CHARGE' && (p.shop_id === null || p.shop_id === row.shop_id));
+      const correctionManager = auth.permissions.some((p) => p.permission === 'CORRECT_CASH' && (p.shop_id === null || p.shop_id === row.shop_id));
+      if (!assignedWithCharge && !correctionManager) throw forbidden();
       row = await loadCharge(client, eventId, chargeId, true);
       if (row.status !== 'PREPARED' || row.version !== body.expected_version) throw conflict('VERSION_CONFLICT');
       const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;

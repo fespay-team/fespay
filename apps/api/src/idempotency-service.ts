@@ -147,10 +147,11 @@ export async function markSucceeded(
         updatedAt: Date;
     },
 ): Promise<void> {
-    await client.query(
+    const updated = await client.query(
         `UPDATE public.idempotency_keys
          SET status = 'SUCCEEDED', result_kind = $2, result_resource_id = $3, updated_at = $4
-         WHERE id = $1 AND status = 'PENDING'`,
+         WHERE id = $1 AND status = 'PENDING'
+         RETURNING id`,
         [
             input.id,
             input.resultKind,
@@ -158,6 +159,16 @@ export async function markSucceeded(
             input.updatedAt,
         ],
     );
+    if (updated.rowCount) return;
+
+    const existing = (await client.query(
+        `SELECT status, result_kind, result_resource_id
+           FROM public.idempotency_keys
+          WHERE id = $1`,
+        [input.id],
+    )).rows[0];
+    if (existing?.status === 'SUCCEEDED' && existing.result_kind === input.resultKind && existing.result_resource_id === input.resultResourceId) return;
+    throw new ApiError('INVALID_STATE', 409);
 }
 
 export async function markRejected(
@@ -168,14 +179,25 @@ export async function markRejected(
         updatedAt: Date;
     },
 ): Promise<void> {
-    await client.query(
+    const updated = await client.query(
         `UPDATE public.idempotency_keys
          SET status = 'REJECTED', rejection_code = $2, updated_at = $3
-         WHERE id = $1 AND status = 'PENDING'`,
+         WHERE id = $1 AND status = 'PENDING'
+         RETURNING id`,
         [
             input.id,
             input.rejectionCode,
             input.updatedAt,
         ],
     );
+    if (updated.rowCount) return;
+
+    const existing = (await client.query(
+        `SELECT status, rejection_code
+           FROM public.idempotency_keys
+          WHERE id = $1`,
+        [input.id],
+    )).rows[0];
+    if (existing?.status === 'REJECTED' && existing.rejection_code === input.rejectionCode) return;
+    throw new ApiError('INVALID_STATE', 409);
 }

@@ -136,6 +136,30 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.ok(!JSON.stringify(first.data).includes(raw));
     });
 
+    await t.test('the original idempotency key can recover a prepared charge result', async () => {
+      const raw = await seedToken();
+      const key = `recover-charge-${randomUUID()}`;
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '700' }, {
+        'Idempotency-Key': key,
+      });
+      assert.equal(prepared.response.status, 201);
+
+      const recovered = await call('GET', `/v1/events/${eventId}/transaction-results?operation=prepareCharge`, undefined, {
+        'Idempotency-Key': key,
+      });
+      assert.equal(recovered.response.status, 200);
+      assert.equal(recovered.data.status, 'SUCCEEDED');
+      assert.equal(recovered.data.resource.resource_type, 'charge');
+      assert.equal(recovered.data.resource.resource_id, prepared.data.charge_id);
+      assert.equal(recovered.data.resource.status, 'PREPARED');
+
+      const unknown = await call('GET', `/v1/events/${eventId}/transaction-results?operation=prepareCharge`, undefined, {
+        'Idempotency-Key': `unknown-${randomUUID()}`,
+      });
+      assert.equal(unknown.response.status, 200);
+      assert.equal(unknown.data.status, 'UNKNOWN');
+    });
+
     await t.test('INVESTIGATING charge list items include their cash case id', async () => {
       const raw = await seedToken();
       const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '600' }, {
@@ -178,6 +202,11 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(retry.response.status, 201);
       assert.equal(retry.data.charge_id, first.data.charge_id);
       assert.equal(retry.data.status, first.data.status);
+      const malformedRevision = await call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': 'malformed',
+      });
+      assert.equal(malformedRevision.response.status, 422);
     });
 
     await t.test('same-key successful replay bypasses minimum revision when the header is absent', async () => {
@@ -210,6 +239,11 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       });
       assert.equal(result.response.status, 409);
       assert.equal(result.data.code, 'CLIENT_UPDATE_REQUIRED');
+      assert.deepEqual(result.data.update_hint, {
+        minimum_write_revision: 1,
+        current_revision: 1,
+        policy_path: '/v1/client-policy',
+      });
       assert.equal(Number((await owner.query(
         "SELECT count(*) FROM public.idempotency_keys WHERE event_id=$1 AND operation='prepareCharge' AND key=$2",
         [eventId, key],
@@ -254,6 +288,12 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(retry.response.status, 200);
       assert.equal(retry.data.transaction_id, completed.data.transaction_id);
       assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
+      const recovered = await call('GET', `/v1/events/${eventId}/transaction-results?operation=completeCharge`, undefined, {
+        'Idempotency-Key': 'complete-key-0002',
+      });
+      assert.equal(recovered.response.status, 200);
+      assert.equal(recovered.data.status, 'SUCCEEDED');
+      assert.equal(recovered.data.transaction.transaction_id, completed.data.transaction_id);
     });
 
     await t.test('cancellation requires a PREPARED version and never changes the wallet', async () => {
@@ -267,6 +307,48 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(cancelled.response.status, 200);
       assert.equal(cancelled.data.status, 'CANCELLED');
       assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
+    });
+
+    await t.test('a different event operator cannot complete an assigned charge', async () => {
+      const raw = await seedToken();
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '275' }, {
+        'Idempotency-Key': `assigned-charge-${randomUUID()}`,
+      });
+      assert.equal(prepared.response.status, 201);
+      const previousAccountId = operator.accountId;
+      const previousPublicAccountId = operator.account.account_id;
+      try {
+        operator.accountId = eventOwnerId;
+        operator.account.account_id = eventOwnerId;
+        const denied = await call('POST', `/v1/events/${eventId}/charges/${prepared.data.charge_id}/complete`, {
+          expected_version: prepared.data.version,
+          amount: '275',
+          cash_received_confirmed: true,
+        }, { 'Idempotency-Key': `wrong-operator-${randomUUID()}` });
+        assert.equal(denied.response.status, 403);
+        assert.equal((await owner.query('SELECT status FROM public.cash_operations WHERE id=$1', [prepared.data.charge_id])).rows[0].status, 'PREPARED');
+      } finally {
+        operator.accountId = previousAccountId;
+        operator.account.account_id = previousPublicAccountId;
+      }
+    });
+
+    await t.test('a suspended actor cannot start a new charge', async () => {
+      const raw = await seedToken();
+      const previousStatus = operator.account.status;
+      try {
+        operator.account.status = 'LOCKED';
+        const denied = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '325' }, {
+          'Idempotency-Key': `suspended-operator-${randomUUID()}`,
+        });
+        assert.equal(denied.response.status, 403);
+        assert.equal(Number((await owner.query(
+          "SELECT count(*) FROM public.cash_operations WHERE event_id=$1 AND type='CHARGE' AND amount=325",
+          [eventId],
+        )).rows[0].count), 0);
+      } finally {
+        operator.account.status = previousStatus;
+      }
     });
 
     await t.test('a ledger failure rolls back the cash operation, wallet, transaction and idempotency row', async () => {
@@ -306,6 +388,59 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [grantId]);
       const unauthorized = await call('GET', `/v1/events/${eventId}/charges?scope=EVENT`);
       assert.equal(unauthorized.response.status, 403);
+      await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grantId]);
+    });
+
+    await t.test('completion after the charge window closes records received cash for investigation', async () => {
+      const raw = await seedToken();
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`, { identity_token: raw, amount: '350' }, {
+        'Idempotency-Key': `window-crossing-${randomUUID()}`,
+      });
+      assert.equal(prepared.response.status, 201);
+      const completeKey = `closed-window-complete-${randomUUID()}`;
+      const previousWindow = (await owner.query('SELECT settings->\'charge_window\' AS charge_window FROM public.event_settings WHERE event_id=$1', [eventId])).rows[0].charge_window;
+      await owner.query(
+        `UPDATE public.event_settings
+            SET settings=jsonb_set(settings,'{charge_window,ends_at}',to_jsonb($2::text))
+          WHERE event_id=$1`,
+        [eventId, new Date(Date.now() - 1000).toISOString()],
+      );
+      try {
+        const denied = await call('POST', `/v1/events/${eventId}/charges/${prepared.data.charge_id}/complete`, {
+          expected_version: prepared.data.version,
+          amount: '350',
+          cash_received_confirmed: true,
+        }, { 'Idempotency-Key': completeKey });
+        assert.equal(denied.response.status, 409);
+        assert.equal(denied.data.code, 'INVALID_STATE');
+        assert.equal(denied.data.current_state_or_query.status, 'INVESTIGATING');
+        const operation = (await owner.query('SELECT status,cash_received_confirmed FROM public.cash_operations WHERE id=$1', [prepared.data.charge_id])).rows[0];
+        assert.deepEqual(operation, { status: 'INVESTIGATING', cash_received_confirmed: true });
+        const investigation = (await owner.query(
+          `SELECT status,cash_fact,db_outcome FROM public.cash_cases WHERE cash_operation_id=$1`,
+          [prepared.data.charge_id],
+        )).rows[0];
+        assert.deepEqual(investigation, { status: 'INVESTIGATING', cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' });
+        const savedResult = (await owner.query(
+          `SELECT status,rejection_code FROM public.idempotency_keys WHERE event_id=$1 AND operation='completeCharge' AND key=$2`,
+          [eventId, completeKey],
+        )).rows[0];
+        assert.deepEqual(savedResult, { status: 'REJECTED', rejection_code: 'INVALID_STATE' });
+        const recovered = await call('GET', `/v1/events/${eventId}/transaction-results?operation=completeCharge`, undefined, {
+          'Idempotency-Key': completeKey,
+        });
+        assert.equal(recovered.response.status, 200);
+        assert.deepEqual(recovered.data.rejection, {
+          code: 'INVALID_STATE',
+          message: '要求は確定的に拒否されました。',
+        });
+        assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
+      } finally {
+        await owner.query(
+          `UPDATE public.event_settings SET settings=jsonb_set(settings,'{charge_window}', $2::jsonb) WHERE event_id=$1`,
+          [eventId, JSON.stringify(previousWindow)],
+        );
+      }
     });
   } finally {
     await pool.end();
