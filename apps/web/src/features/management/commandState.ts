@@ -12,6 +12,8 @@ export interface SettingsSectionState<R, D> {
   status: 'idle' | 'saving' | 'saved' | 'pending' | 'rate-limited' | 'conflict' | 'error';
   /** Deadline on the performance.now() timeline, not a wall-clock timestamp. */
   retryAt?: number;
+  /** Kept after expiry until a manual read; remount must not retry a throttled read. */
+  readRetry?: 'load' | 'conflict';
   checking: boolean;
   message: string;
   fields: Record<string, string>;
@@ -38,7 +40,9 @@ export function createManagementSection<R extends { version: string; event_id: s
     clearRetryTimer();
     if (state.retryAt === undefined) return;
     if (!waiting()) {
-      publish({ retryAt: undefined, message: state.status === 'pending'
+      publish({ retryAt: undefined, message: state.readRetry
+        ? state.readRetry === 'load' ? '待機時間が終了しました。再読込ボタンで取得できます。' : '待機時間が終了しました。「最新情報を確認」で再取得できます。競合と編集内容を保持しています。'
+        : state.status === 'pending'
         ? '待機時間が終了しました。元のキーで保存結果を確認してください。'
         : '待機時間が終了しました。保持した元の本文とキーで再試行できます。' });
     } else if (listeners.size && Number.isFinite(state.retryAt)) {
@@ -46,14 +50,17 @@ export function createManagementSection<R extends { version: string; event_id: s
       retryTimer = setTimeout(scheduleRetry, Math.min(state.retryAt - performance.now(), 2147483647));
     }
   };
-  const rateLimited = (error: ManagementReadError, status: 'pending' | 'rate-limited') => {
+  const rateLimited = (error: ManagementReadError, operation: 'pending' | 'rate-limited' | 'load' | 'conflict') => {
     const raw = error.retryAfter;
     const seconds = typeof raw === 'string' && raw.length > 0 && !/[^0-9]/.test(raw) ? Number(raw) : 5;
     // If this clock pauses during system sleep, keep the longer wait; never add wall-clock deltas.
     const now = performance.now();
     // An unrepresentably large valid delay stays blocked instead of wrapping or rounding down.
     const retryAt = seconds <= Math.floor((Number.MAX_SAFE_INTEGER - now) / 1000) ? now + seconds * 1000 : Infinity;
-    publish({ status, retryAt, message: status === 'pending'
+    const readRetry = operation === 'load' || operation === 'conflict' ? operation : undefined;
+    publish({ status: operation === 'load' || operation === 'conflict' ? state.status : operation, readRetry, retryAt, message: readRetry
+      ? `${errorMessage(error.body)} ${readRetry === 'load' ? '再読込は待機中です。待機終了後に再読込ボタンで取得してください。' : '最新情報の取得は待機中です。競合と編集内容を保持しています。待機終了後に「最新情報を確認」で再取得してください。'}`
+      : operation === 'pending'
       ? '結果確認中です。要求が集中しています。待機後、元のキーで結果照会を続けてください。'
       : '再試行待機中です。要求が集中しています。待機後、保持した元の本文とキーで再試行してください。編集内容はロックしています。' });
     scheduleRetry();
@@ -76,14 +83,18 @@ export function createManagementSection<R extends { version: string; event_id: s
       if (options.read || !options.initialDraft || state.status !== 'saved') return;
       publish({ resource: undefined, draft: structuredClone(options.initialDraft), status: 'idle', message: '', fields: {}, latest: undefined });
     },
-    async load() {
+    async load({ automatic = false }: { automatic?: boolean } = {}) {
       if (loadPromise) return loadPromise;
-      if (state.resource || !options.read) return;
+      if (state.resource || !options.read || waiting() || (automatic && state.readRetry === 'load')) return;
       const read = options.read;
-      publish({ loading: true, loadError: undefined });
+      clearRetryTimer();
+      publish({ loading: true, loadError: undefined, retryAt: undefined, readRetry: undefined, message: '' });
       loadPromise = (async () => {
         try { const resource = verify(await read()); publish({ resource, draft: options.draft(resource), loading: false }); }
-        catch (error) { publish({ loading: false, loadError: error instanceof ManagementReadError ? errorMessage(error.body) : '設定を取得できませんでした。再読込してください。' }); }
+        catch (error) {
+          publish({ loading: false, loadError: error instanceof ManagementReadError ? errorMessage(error.body) : '設定を取得できませんでした。再読込してください。' });
+          if (error instanceof ManagementReadError && error.status === 429) rateLimited(error, 'load');
+        }
         finally { loadPromise = undefined; }
       })();
       return loadPromise;
@@ -138,11 +149,16 @@ export function createManagementSection<R extends { version: string; event_id: s
       } finally { publish({ checking: false }); }
     },
     async refreshConflict() {
-      if (state.status !== 'conflict' || state.checking || !options.read) return;
+      if (state.status !== 'conflict' || state.checking || !options.read || waiting()) return;
       const read = options.read;
-      publish({ checking: true });
+      clearRetryTimer();
+      // A previous comparison is no longer a successfully fetched latest resource.
+      publish({ checking: true, latest: undefined, retryAt: undefined, readRetry: undefined });
       try { publish({ latest: verify(await read()), message: '最新の正本を取得しました。編集内容は変更していません。差分を確認してください。' }); }
-      catch (error) { publish({ message: error instanceof ManagementReadError ? errorMessage(error.body) : '最新情報を取得できません。編集内容を保持しています。' }); }
+      catch (error) {
+        if (error instanceof ManagementReadError && error.status === 429) rateLimited(error, 'conflict');
+        else publish({ message: error instanceof ManagementReadError ? errorMessage(error.body) : '最新情報を取得できません。編集内容を保持しています。' });
+      }
       finally { publish({ checking: false }); }
     },
     acceptLatestVersion() {

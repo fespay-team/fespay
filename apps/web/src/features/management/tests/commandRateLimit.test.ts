@@ -21,17 +21,17 @@ function setup(t: TestContext, subscribe = true) {
     resource_type: 'shop', resource_id: resource.id, query_path: '/shop', version: '1',
   }, checked_at: '2026-12-01T00:00:00Z' });
   let read = async () => structuredClone(resource);
-  const writes: { body: Body; key: string }[] = [], queries: string[] = [];
+  const writes: { body: Body; key: string }[] = [], queries: string[] = [], reads: number[] = [];
   const editor = createManagementSection<Resource, Omit<Body, 'expected_version'>, Body>({
     eventId: resource.event_id, resourceType: 'shop', canEdit: () => canEdit, resourceId: r => r.id,
     initialDraft: { reason: '元の理由', features: { products: true } }, draft: () => ({ reason: '', features: { products: true } }),
-    body: d => ({ ...d, expected_version: resource.version }),
+    body: (d, r) => ({ ...d, expected_version: r!.version }),
     write: async (body, key) => { writes.push({ body: structuredClone(body), key }); return write(body); },
-    recover: async key => { queries.push(key); return recover(); }, read: () => read(),
+    recover: async key => { queries.push(key); return recover(); }, read: () => { reads.push(performance.now()); return read(); },
   });
   let updates = 0;
   if (subscribe) t.after(editor.subscribe(() => { updates++; }));
-  return { editor, resource, writes, queries, updates: () => updates,
+  return { editor, resource, writes, queries, reads, updates: () => updates,
     advance: (ms: number) => { elapsed += ms; t.mock.timers.tick(ms); },
     elapse: (ms: number) => { elapsed += ms; },
     tick: (ms: number) => { t.mock.timers.tick(ms); },
@@ -189,4 +189,138 @@ for (const operation of ['save', 'confirm'] as const) test(`${operation}: wall-c
   assert.equal(calls(), 2); assert.equal(f.editor.getSnapshot().status, 'saved');
   if (operation === 'save') assert.deepEqual(f.writes, [original, original]);
   else { assert.equal(f.writes.length, 1); assert.deepEqual(f.queries, [original.key, original.key]); }
+});
+
+async function reading(t: TestContext, phase: 'load' | 'refreshConflict', subscribe = true) {
+  const f = setup(t, subscribe);
+  if (phase === 'refreshConflict') {
+    await f.editor.load();
+    f.editor.edit({ reason: '保持する下書き', features: { products: false } });
+    f.setWrite(async () => { throw new ManagementReadError(409, { code: 'VERSION_CONFLICT', message: '競合', request_id: 'conflict', retryable: false }); });
+    await f.editor.save();
+  }
+  const baseline = f.reads.length, writes = f.writes.length;
+  const original = f.editor.getSnapshot();
+  const uuid = t.mock.method(crypto, 'randomUUID');
+  return { ...f, retry: () => f.editor[phase](), calls: () => f.reads.length - baseline,
+    preserved: () => {
+      const state = f.editor.getSnapshot();
+      assert.equal(state.status, phase === 'load' ? 'idle' : 'conflict');
+      assert.equal(state.resource, original.resource); assert.equal(state.draft, original.draft);
+      assert.deepEqual(state.fields, original.fields);
+      assert.equal(f.writes.length, writes); assert.equal(f.queries.length, 0); assert.equal(uuid.mock.callCount(), 0);
+      if (phase === 'load') { assert.equal(state.loading, false); assert.ok(state.loadError); }
+    } };
+}
+
+for (const phase of ['load', 'refreshConflict'] as const) {
+  test(`${phase}: 30s deadline blocks direct/burst GET, expiry never sends, manual retry coalesces and preserves the base`, async t => {
+    const f = await reading(t, phase);
+    f.setRead(async () => { throw limited('30'); });
+    await f.retry(); f.preserved();
+    assert.equal(f.editor.getSnapshot().retryAt, performance.now() + 30000);
+    assert.match(f.editor.getSnapshot().message, /待機中/);
+    assert.doesNotMatch(f.editor.getSnapshot().message, /元の本文|元のキー/);
+    await Promise.all([f.retry(), f.retry(), f.editor.load(), f.editor.confirm(), f.editor.save()]);
+    assert.equal(f.calls(), 1);
+    f.advance(29999); await f.retry(); assert.equal(f.calls(), 1); f.preserved();
+    f.advance(1); assert.equal(f.calls(), 1); assert.equal(f.editor.getSnapshot().retryAt, undefined);
+    assert.match(f.editor.getSnapshot().message, /待機時間が終了/);
+    await f.editor.load({ automatic: true }); assert.equal(f.calls(), 1);
+    let finish!: () => void; const gate = new Promise<void>(resolve => { finish = resolve; });
+    f.setRead(async () => { await gate; return { ...f.resource, version: '2' }; });
+    const burst = [f.retry(), f.retry(), f.retry()]; assert.equal(f.calls(), 2);
+    finish(); await Promise.all(burst);
+    if (phase === 'refreshConflict') {
+      f.preserved(); assert.equal(f.editor.getSnapshot().latest?.version, '2');
+      const draft = f.editor.getSnapshot().draft;
+      f.editor.acceptLatestVersion();
+      assert.equal(f.editor.getSnapshot().resource?.version, '2'); assert.equal(f.editor.getSnapshot().draft, draft);
+    } else { assert.equal(f.editor.getSnapshot().resource?.version, '2'); assert.equal(f.editor.getSnapshot().loadError, undefined); }
+  });
+
+  test(`${phase}: repeated 429 renews its deadline; invalid/missing headers wait 5s and zero is manual`, async t => {
+    const f = await reading(t, phase);
+    for (const header of ['30', '7', undefined, null, '', '-1', '+1', '1.5', 'NaN', 'Infinity', '1e3', ' 1', '1 ', '1\n', 'Wed, 21 Oct 2026 07:28:00 GMT', '0002', '0']) {
+      f.setRead(async () => { throw limited(header); }); await f.retry();
+      const count = f.calls(), ms = header === '30' ? 30000 : header === '7' ? 7000 : header === '0002' ? 2000 : header === '0' ? 0 : 5000;
+      f.preserved();
+      if (ms) {
+        assert.equal(f.editor.getSnapshot().retryAt, performance.now() + ms);
+        await f.retry(); assert.equal(f.calls(), count);
+        f.advance(ms - 1); await f.retry(); assert.equal(f.calls(), count); f.advance(1);
+      } else assert.equal(f.editor.getSnapshot().retryAt, undefined);
+      assert.equal(f.calls(), count);
+    }
+  });
+
+  test(`${phase}: huge headers cannot overflow the timer or release early`, async t => {
+    const f = await reading(t, phase);
+    f.setRead(async () => { throw limited('2147484'); }); await f.retry();
+    f.advance(2147483647); await f.retry(); assert.equal(f.calls(), 1);
+    f.advance(352); await f.retry(); assert.equal(f.calls(), 1);
+    f.advance(1); assert.equal(f.calls(), 1);
+    f.setRead(async () => { throw limited('9007199254740993'); }); await f.retry();
+    assert.equal(f.editor.getSnapshot().retryAt, Infinity); f.advance(30000); await f.retry(); assert.equal(f.calls(), 2);
+  });
+
+  test(`${phase}: a 400-digit header stays blocked without scheduling an overflowing timer`, async t => {
+    const f = await reading(t, phase);
+    const setTimer = t.mock.method(globalThis, 'setTimeout');
+    f.setRead(async () => { throw limited('9'.repeat(400)); }); await f.retry();
+    assert.equal(f.editor.getSnapshot().retryAt, Infinity); assert.equal(setTimer.mock.callCount(), 0);
+    f.advance(30000); await f.retry(); assert.equal(f.calls(), 1); f.preserved();
+  });
+
+  test(`${phase}: wall-clock changes, early/late timers and subscription restart cannot shorten the wait`, async t => {
+    const f = await reading(t, phase, false);
+    const setTimer = t.mock.method(globalThis, 'setTimeout'), clearTimer = t.mock.method(globalThis, 'clearTimeout');
+    let updates = 0; const off = f.editor.subscribe(() => { updates++; });
+    f.setRead(async () => { throw limited('30'); }); await f.retry();
+    const deadline = f.editor.getSnapshot().retryAt;
+    assert.equal(setTimer.mock.callCount(), 1);
+    f.setWall(Date.now() + 864000000); f.tick(30000);
+    assert.equal(f.editor.getSnapshot().retryAt, deadline); await f.retry(); assert.equal(f.calls(), 1);
+    assert.equal(setTimer.mock.callCount(), 2, 'early callback reschedules remaining monotonic time');
+    off(); const before = updates; assert.ok(clearTimer.mock.callCount() > 0);
+    f.advance(10000); assert.equal(updates, before);
+    const offAgain = f.editor.subscribe(() => { updates++; }); assert.equal(f.editor.getSnapshot().retryAt, deadline);
+    offAgain(); f.setWall(-86400000000); f.elapse(19999);
+    await f.editor.load({ automatic: true }); await f.retry(); assert.equal(f.calls(), 1); f.preserved();
+    f.elapse(1); assert.equal(f.calls(), 1); assert.equal(f.editor.getSnapshot().retryAt, deadline);
+    const offExpired = f.editor.subscribe(() => { updates++; }); offExpired();
+    assert.equal(f.editor.getSnapshot().retryAt, undefined); assert.equal(f.calls(), 1);
+    await f.editor.load({ automatic: true }); assert.equal(f.calls(), 1);
+    // No subscribers: the next 429 expires without a timer, then a direct call must still proceed.
+    await f.retry(); assert.equal(f.calls(), 2); f.elapse(30000);
+    assert.notEqual(f.editor.getSnapshot().retryAt, undefined);
+    f.setRead(async () => ({ ...f.resource, version: '2' })); await Promise.all([f.retry(), f.retry()]);
+    assert.equal(f.calls(), 3);
+  });
+
+  test(`${phase}: 403/404/503 and network read errors retain their existing recovery behavior`, async t => {
+    const f = await reading(t, phase);
+    for (const [status, code] of [[403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [503, 'DEPENDENCY_UNAVAILABLE']] as const) {
+      f.setRead(async () => { throw new ManagementReadError(status, { code, message: code, request_id: 'other-read', retryable: status === 503 }); });
+      const count = f.calls(); await f.retry(); await f.retry(); assert.equal(f.calls(), count + 2);
+      assert.equal(f.editor.getSnapshot().retryAt, undefined); assert.equal(f.editor.getSnapshot().readRetry, undefined); f.preserved();
+    }
+    f.setRead(async () => { throw new TypeError('offline'); }); await f.retry(); f.preserved();
+    if (phase === 'load') {
+      f.setRead(async () => f.resource); await f.editor.load({ automatic: true });
+      assert.equal(f.editor.getSnapshot().resource?.version, '1');
+    }
+  });
+}
+
+test('a throttled conflict refresh invalidates a previously fetched latest without adopting it', async t => {
+  const f = await reading(t, 'refreshConflict');
+  f.setRead(async () => ({ ...f.resource, version: '2' })); await f.retry();
+  assert.equal(f.editor.getSnapshot().latest?.version, '2'); f.preserved();
+  f.setRead(async () => { throw limited('30'); }); await f.retry();
+  assert.equal(f.editor.getSnapshot().latest, undefined); f.editor.acceptLatestVersion(); f.preserved();
+  assert.doesNotMatch(f.editor.getSnapshot().message, /取得しました/);
+  f.advance(30000); f.setRead(async () => ({ ...f.resource, version: '3' })); await f.retry();
+  f.preserved(); assert.equal(f.editor.getSnapshot().latest?.version, '3');
+  f.editor.acceptLatestVersion(); assert.equal(f.editor.getSnapshot().resource?.version, '3');
 });

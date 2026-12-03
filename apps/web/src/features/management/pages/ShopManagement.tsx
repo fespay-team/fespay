@@ -18,7 +18,7 @@ function ShopForm<D extends CreateShop>({ title, prefix, state, controller, edit
 }) {
   const d = state.draft, locked = ['saving', 'pending', 'rate-limited'].includes(state.status) || (creating && state.status === 'saved');
   return <section className="mg-panel" aria-labelledby={`${prefix}-title`}><h2 id={`${prefix}-title`}>{title}</h2>
-    {state.loading ? <p role="status" aria-busy="true">店舗を読み込み中です。</p> : state.loadError ? <div role="alert"><p>{state.loadError}</p><button type="button" className="mg-button" onClick={() => void controller.load()}>再読込</button></div> : d && <>
+    {state.loading ? <p role="status" aria-busy="true">店舗を読み込み中です。</p> : state.loadError ? <div role="alert"><p>{state.loadError}</p>{state.message && <p role="status">{state.message}</p>}<button type="button" className="mg-button" disabled={state.retryAt !== undefined} onClick={() => void controller.load()}>再読込</button></div> : d && <>
       {state.resource && <p className="mg-note">{creating ? '作成した店舗' : '編集の基準版'}：{creating ? state.resource.name : state.resource.version} ／ 正本確認：{formatCheckedAt(state.resource.checked_at)}</p>}
       <form noValidate onSubmit={e => { e.preventDefault(); void controller.save(); }}>
         <fieldset className="mg-settings-fields" disabled={locked}><legend>{title}の入力</legend>
@@ -34,7 +34,7 @@ function ShopForm<D extends CreateShop>({ title, prefix, state, controller, edit
         {state.status === 'pending' && <button type="button" className="mg-button" disabled={state.checking || state.retryAt !== undefined} onClick={() => void controller.confirm()}>元の要求の保存結果を確認</button>}
         {creating && state.status === 'saved' && <button type="button" className="mg-button" onClick={() => controller.startAnother()}>別の店舗を作成する</button>}
         {state.status === 'conflict' && <>
-          <button type="button" className="mg-button" disabled={state.checking} onClick={() => void controller.refreshConflict()}>最新情報を確認</button>
+          <button type="button" className="mg-button" disabled={state.checking || state.retryAt !== undefined} onClick={() => void controller.refreshConflict()}>最新情報を確認</button>
           {state.latest && <div className="mg-settings-conflict"><p>最新の版：{state.latest.version} ／ 編集の基準版：{state.resource?.version}</p>
             <dl>{Object.entries(labels).filter(([key]) => key === 'features'
               ? featureKeys.some(feature => state.latest!.features[feature] !== (d as Partial<ShopDraft>).features?.[feature])
@@ -58,7 +58,7 @@ function ShopCreateForm({ eventId, authority, workspace, onSaved }: { eventId: s
 function ShopEditForm({ eventId, shopId, authority, workspace, onSaved }: { eventId: string; shopId: string; authority: DisplayAuthority; workspace: ShopWorkspace; onSaved(shop: Shop): void }) {
   const controller = workspace.editor(eventId, shopId, authority);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot), d = state.draft;
-  useEffect(() => { void controller.load(); }, [controller]);
+  useEffect(() => { void controller.load({ automatic: true }); }, [controller]);
   useEffect(() => { if (state.status === 'saved' && state.resource) onSaved(state.resource); }, [state.status, state.resource, onSaved]);
   const edit = <K extends keyof ShopDraft>(key: K, value: ShopDraft[K]) => { if (d) controller.edit({ ...d, [key]: value }); };
   return <ShopForm title="店舗編集" prefix="shop-edit" state={state} controller={controller} edit={controller.edit}>{d && <>

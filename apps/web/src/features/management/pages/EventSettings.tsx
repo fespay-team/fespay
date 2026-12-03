@@ -74,7 +74,7 @@ export function SaveStatus<R extends { version: string }, D extends GuideDraft |
     {Object.keys(state.fields).length > 0 && <p className="mg-field-error">入力エラーのある項目を修正してください。</p>}
     {state.status === 'pending' && <button type="button" className="mg-button" disabled={state.checking || state.retryAt !== undefined} onClick={() => void controller.confirm()}>{state.checking ? '保存結果を照会中' : '保存結果を確認'}</button>}
     {state.status === 'conflict' && <>
-      <button type="button" className="mg-button" disabled={state.checking} onClick={() => void controller.refreshConflict()}>{state.checking ? '最新情報を確認中' : '最新情報を確認'}</button>
+      <button type="button" className="mg-button" disabled={state.checking || state.retryAt !== undefined} onClick={() => void controller.refreshConflict()}>{state.checking ? '最新情報を確認中' : '最新情報を確認'}</button>
       {state.latest && <div className="mg-settings-conflict"><p>最新の版：{state.latest.version} ／ 編集の基準版：{state.resource?.version}</p>
         {changes.length ? <dl>{changes.map(key => <div key={key}><dt>{fieldLabels[key]}</dt><dd>最新の正本：{displayConflictValue(key, conflictValue(latestDraft!, key))}</dd><dd>編集中：{displayConflictValue(key, conflictValue(state.draft!, key))}</dd></div>)}</dl> : <p>編集項目の差はありません。版の変更を確認してください。</p>}
         <p className="mg-note">
@@ -91,7 +91,7 @@ function EditorForm<R extends { version: string; checked_at: string }, D extends
   children: ReactNode; latestDraft?: D;
 }) {
   return <section className="mg-panel" aria-labelledby={`${prefix}-title`}><h2 id={`${prefix}-title`}>{title}</h2>
-    {state.loading ? <p role="status" aria-busy="true">{title}を読み込み中です。</p> : state.loadError ? <div role="alert"><p>{state.loadError}</p><button className="mg-button" type="button" onClick={() => void controller.load()}>再読込</button></div> : <>
+    {state.loading ? <p role="status" aria-busy="true">{title}を読み込み中です。</p> : state.loadError ? <div role="alert"><p>{state.loadError}</p>{state.message && <p role="status">{state.message}</p>}<button className="mg-button" type="button" disabled={state.retryAt !== undefined} onClick={() => void controller.load()}>再読込</button></div> : <>
       <dl className="mg-settings-meta"><div><dt>編集の基準版</dt><dd>{state.resource?.version}</dd></div><div><dt>正本確認（日本時間）</dt><dd>{state.resource && formatCheckedAt(state.resource.checked_at)}</dd></div></dl>
       <form noValidate onSubmit={e => { e.preventDefault(); void controller.save(); }}>
         <fieldset className="mg-settings-fields" disabled={['saving', 'pending', 'rate-limited'].includes(state.status)}>{children}</fieldset>
@@ -109,7 +109,7 @@ export function EventSettingsPage({ event, authority, workspace, onGuideSaved }:
   const editor: EventSettingsEditor = workspace.editor(event.event_id, () => ownsEvent(authority, event.event_id));
   const g = useSyncExternalStore(editor.guide.subscribe, editor.guide.getSnapshot);
   const s = useSyncExternalStore(editor.settings.subscribe, editor.settings.getSnapshot);
-  useEffect(() => { if (canEdit) { void editor.guide.load(); void editor.settings.load(); } }, [editor, canEdit]);
+  useEffect(() => { if (canEdit) { void editor.guide.load({ automatic: true }); void editor.settings.load({ automatic: true }); } }, [editor, canEdit]);
   useEffect(() => { if (g.status === 'saved' && g.resource) onGuideSaved(g.resource); }, [g.status, g.resource, onGuideSaved]);
   if (!canEdit) return <section className="mg-panel"><h1>イベント設定</h1><p>現在の主催者だけが編集できます。最終認可はAPI側で行います。</p></section>;
   const guide = g.draft, settings = s.draft;
