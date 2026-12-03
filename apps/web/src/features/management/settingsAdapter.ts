@@ -1,4 +1,4 @@
-import type { ApiError, EventGuide, EventSettings, EventSettingsRequestResult, UpdateEvent, UpdateEventSettings } from './contracts';
+import type { ApiError, EventGuide, EventSettings, EventSettingsRequestResult, Shop, UpdateEvent, UpdateEventSettings } from './contracts';
 import { ManagementReadError } from './adapter';
 import { checkedAt, events, profiles, shops, type ProfileId } from './fixtures';
 import { guideDraft, settingsDraft, SettingsValidationError, updateGuideBody, updateSettingsBody } from './settingsModel';
@@ -19,7 +19,7 @@ export const settingsScenarios = [
   ['protected-policy', '初回チャージ後の保護拒否'], ['pending', '202 → 処理中 → 成功'],
   ['unknown', '結果不明 → UNKNOWN → 成功'], ['query-error', '結果照会の一時障害'],
   ['auth-required', '401 再ログイン'], ['forbidden', '403 権限不足'], ['unavailable', '503 → 元キー照会'],
-  ['load-error', '設定取得エラー'], ['slow', '読み込み・保存の遅延'],
+  ['load-error', '設定取得エラー'], ['slow', '読み込み・保存の遅延'], ['rate-limited', '429 → 3秒待機 → 元の要求を再試行'],
 ] as const;
 export type SettingsScenario = typeof settingsScenarios[number][0];
 export function settingsFailure(status: number, code: string, message: string, field?: string) {
@@ -42,10 +42,11 @@ async function fingerprint(value: unknown): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 /** Synthetic, in-memory server responses only. No real authorization or password storage. */
-export function createSettingsFixture(profileId: ProfileId) {
+export function createSettingsFixture(profileId: ProfileId, shopRecords = shops) {
   let scenario: SettingsScenario = 'success';
   const records = new Map<string, { hash: string; mode: SettingsScenario; polls: number; committed: boolean; commit: () => void; rejection?: { code: string; message: string } }>();
   const conflicted = new Set<string>();
+  const rateLimited = new Set<string>();
   const guides = new Map(events.map(e => [e.event_id, structuredClone(e)]));
   const settings = new Map<string, EventSettings>(events.map((e, i) => [e.event_id, {
     ...structuredClone(e.public_policy), settings_id: `00000008-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, event_id: e.event_id,
@@ -70,6 +71,26 @@ export function createSettingsFixture(profileId: ProfileId) {
       } });
   };
   const nextVersion = (version: string) => (BigInt(version) + 1n).toString();
+  function validateFeaturePolicy(features: EventSettings['features'], mobileOrdersEnabled: boolean) {
+    if (features.products === 'PROHIBITED' && features.inventory === 'REQUIRED') {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', '商品機能の禁止と在庫機能の必須は同時に指定できません。在庫機能には商品機能が必要です。', '/features/inventory');
+    }
+    if (features.mobile_orders === 'REQUIRED' && !mobileOrdersEnabled) {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文を必須にするには、主催者のモバイル注文許可をONにしてください。許可をOFFにする場合は、モバイル注文の必須指定を解除してください。', '/features/mobile_orders');
+    }
+    if (mobileOrdersEnabled && (features.products === 'PROHIBITED' || features.orders === 'PROHIBITED' || features.mobile_orders === 'PROHIBITED')) {
+      throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
+    }
+  }
+  function validateShopFeatures(eventId: string, features: EventSettings['features'], mobileOrdersEnabled: boolean) {
+    for (const shop of shopRecords.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
+      if (shop.features.mobile_orders && !mobileOrdersEnabled) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}がモバイル注文を利用しているため、主催者の許可をOFFにできません。対象店舗の機能設定を確認してから再保存してください。`, '/mobile_orders_enabled');
+      for (const [feature, rule] of Object.entries(features)) {
+        const enabled = shop.features[feature as keyof typeof shop.features];
+        if ((rule === 'PROHIBITED' && enabled) || (rule === 'REQUIRED' && !enabled)) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}の${feature}設定と矛盾しています。対象店舗の機能設定を確認してから再保存してください。`, `/features/${feature}`);
+      }
+    }
+  }
   function protect(eventId: string, body: UpdateEvent | UpdateEventSettings) {
     const current = settings.get(eventId)!;
     if (!current.first_charge_at) return;
@@ -95,6 +116,10 @@ export function createSettingsFixture(profileId: ProfileId) {
     }
     if (scenario === 'auth-required') throw settingsFailure(401, 'AUTH_REQUIRED', 'ログインし直してください。');
     if (scenario === 'forbidden') throw settingsFailure(403, 'FORBIDDEN', '主催者資格を再確認してください。');
+    if (scenario === 'rate-limited' && !rateLimited.has(identity)) {
+      rateLimited.add(identity);
+      throw new ManagementReadError(429, { code: 'RATE_LIMITED', message: '要求が集中しています。3秒後に同じ要求を再試行してください。', request_id: 'management-settings-fixture', retryable: true }, '3');
+    }
     const current = operation === 'updateEventGuide' ? guides.get(eventId)! : settings.get(eventId)!;
     if (scenario === 'conflict' && !conflicted.has(`${eventId}:${operation}`)) {
       conflicted.add(`${eventId}:${operation}`); current.version = nextVersion(current.version);
@@ -122,17 +147,15 @@ export function createSettingsFixture(profileId: ProfileId) {
         const d = settingsDraft({ ...s, ...input }); d.reason = input.reason; d.passwordAction = input.participation_password_change.action;
         d.newPassword = input.participation_password_change.action === 'SET' ? input.participation_password_change.password : '';
         const { expected_version: _, reason: __, participation_password_change: ___, ...values } = updateSettingsBody(d, s);
-        if (values.mobile_orders_enabled && (values.features.products === 'PROHIBITED' || values.features.orders === 'PROHIBITED' || values.features.mobile_orders === 'PROHIBITED')) {
-          throw settingsFailure(422, 'FEATURE_DEPENDENCY', 'モバイル注文には商品・注文機能と主催者のモバイル注文許可が必要です。', '/features/mobile_orders');
-        }
-        for (const shop of shops.filter(s => s.event_id === eventId && s.status !== 'ARCHIVED')) {
-          for (const [feature, rule] of Object.entries(values.features)) {
-            const enabled = shop.features[feature as keyof typeof shop.features];
-            if ((rule === 'PROHIBITED' && enabled) || (rule === 'REQUIRED' && !enabled)) throw settingsFailure(422, 'FEATURE_DEPENDENCY', `${shop.name}の${feature}設定と矛盾しています。対象店舗の機能設定を確認してから再保存してください。`, `/features/${feature}`);
-          }
-        }
+        validateFeaturePolicy(values.features, values.mobile_orders_enabled);
+        validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
         // Neither the supplied password nor a password hash is retained or returned.
-        commit = () => settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
+        commit = () => {
+          // Pending commands must validate the current fixture input, not an acceptance-time snapshot.
+          validateFeaturePolicy(values.features, values.mobile_orders_enabled);
+          validateShopFeatures(eventId, values.features, values.mobile_orders_enabled);
+          settings.set(eventId, { ...settings.get(eventId)!, ...values, version: nextVersion(settings.get(eventId)!.version), terms_version: nextVersion(settings.get(eventId)!.terms_version), checked_at: new Date().toISOString() });
+        };
       }
     } catch (error) {
       if (error instanceof SettingsValidationError) throw new ManagementReadError(422, { code: 'VALIDATION_ERROR', message: '入力形式・組合せを確認してください。', request_id: 'management-settings-fixture', retryable: false,
@@ -175,6 +198,13 @@ export function createSettingsFixture(profileId: ProfileId) {
         query_path: `/v1/events/${eventId}${isGuide ? '' : '/settings'}`, version: isGuide ? g.version : s.version }, checked_at };
     },
   };
-  return { adapter, getScenario: () => scenario, setScenario(value: SettingsScenario) { scenario = value; conflicted.clear(); } };
+  return { adapter,
+    // Replace server fixture input without resetting resources, commands or editors.
+    setShopRecords(value: Shop[]) { shopRecords = value; },
+    getShopPolicy(eventId: string) {
+    const s = settings.get(eventId);
+    if (!s) throw settingsFailure(404, 'RESOURCE_NOT_FOUND', '対象イベントを確認できません。');
+    return structuredClone({ features: s.features, mobile_orders_enabled: s.mobile_orders_enabled });
+  }, getScenario: () => scenario, setScenario(value: SettingsScenario) { scenario = value; conflicted.clear(); } };
 }
 export type SettingsFixture = ReturnType<typeof createSettingsFixture>;

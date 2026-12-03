@@ -39,7 +39,7 @@ export function managementNavigation(authority: DisplayAuthority, eventId: Resou
     { id: 'context', label: '選択中の管理対象', visible: true, available: true },
     { id: 'M01', label: '主催者ホーム', visible: owner, available: true },
     { id: 'M02', label: 'イベント設定', visible: owner, available: true },
-    { id: 'M03', label: '店舗・運営管理', visible: shopManagement, available: false },
+    { id: 'M03', label: '店舗・運営管理', visible: owner || currentGrants(authority, eventId).some(g => g.scope.role === 'SHOP_MANAGER'), available: true },
     { id: 'M04', label: '受付', visible: eventCash, available: false },
     { id: 'M05', label: 'スマホレジ', visible: shopId !== null && permits('CREATE_PAYMENT_REQUEST'), available: false },
     { id: 'M06', label: '商品・在庫', visible: shopId !== null && (permits('MANAGE_PRODUCTS') || permits('MANAGE_INVENTORY')), available: false },
@@ -58,6 +58,19 @@ export function changeEvent(eventId: ResourceId): ManagementSelection {
 }
 export function validShopId(eventId: ResourceId, shopId: ResourceId | null, shops: readonly Shop[]): ResourceId | null {
   return shops.some(shop => shop.event_id === eventId && shop.shop_id === shopId) ? shopId : null;
+}
+/** The current list defines viewable membership. Saved responses may only update
+ * listed shops; even an owner must refetch the list to include a created shop.
+ * This display boundary does not replace API authorization.
+ */
+export function mergeShopResources(eventId: ResourceId, listed: readonly Shop[], saved: readonly Shop[]): Shop[] {
+  const merged = new Map(listed.filter(shop => shop.event_id === eventId).map(shop => [shop.shop_id, shop]));
+  for (const shop of saved) {
+    if (shop.event_id !== eventId) continue;
+    const previous = merged.get(shop.shop_id);
+    if (previous && BigInt(shop.version) > BigInt(previous.version)) merged.set(shop.shop_id, shop);
+  }
+  return [...merged.values()];
 }
 export function requestGeneration() {
   let generation = 0;
