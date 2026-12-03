@@ -314,7 +314,7 @@ export function createChargeApi(options: {
       if (now.getTime() < start || now.getTime() >= end) throw conflict();
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
       const consumed = await client.query(
-        'UPDATE public.tokens SET consumed_at=$2,token_hash=NULL,version=version+1,updated_at=$2 WHERE id=$1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>$2',
+        'UPDATE public.tokens SET consumed_at=$2,version=version+1,updated_at=$2 WHERE id=$1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>$2',
         [candidate.id, now],
       );
       if (!consumed.rowCount) throw conflict('TOKEN_CONSUMED');
@@ -468,7 +468,7 @@ export function createChargeApi(options: {
       const transactionId = randomUUID();
       await client.query(
         `INSERT INTO public.transactions(id,event_id,type,amount,actor_account_id,idempotency_id,origin_kind,origin_id,occurred_at)
-         VALUES($1,$2,'CHARGE',$3,$4,$5,'CASH_OPERATION',$6,$7)`,
+         VALUES($1,$2,'CHARGE',$3,$4,$5,'CHARGE',$6,$7)`,
         [transactionId, eventId, initial.amount, actor.accountId, saved.id, chargeId, now],
       );
       await client.query('UPDATE public.wallets SET available_amount=available_amount+$2,version=version+1,updated_at=$3 WHERE id=$1', [member.id, initial.amount, now]);

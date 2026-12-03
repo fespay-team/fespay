@@ -147,7 +147,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(completed.data.status, 'SUCCEEDED');
       assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
       assert.equal(Number((await owner.query('SELECT count(*) FROM public.ledger_entries WHERE transaction_id=$1', [completed.data.transaction_id])).rows[0].count), 2);
-      assert.equal(Number((await owner.query("SELECT count(*) FROM public.transactions WHERE origin_kind='CASH_OPERATION' AND origin_id=$1", [chargeId])).rows[0].count), 1);
+      assert.equal(Number((await owner.query("SELECT count(*) FROM public.transactions WHERE origin_kind='CHARGE' AND origin_id=$1", [chargeId])).rows[0].count), 1);
       assert.equal(Number((await owner.query("SELECT count(*) FROM public.outbox WHERE aggregate_id=$1 AND event_type='CHARGE_SUCCEEDED'", [chargeId])).rows[0].count), 1);
       const retry = await call('POST', `/v1/events/${eventId}/charges/${chargeId}/complete`, body, { 'Idempotency-Key': 'complete-key-0002' });
       assert.equal(retry.response.status, 200);
