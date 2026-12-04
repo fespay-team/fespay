@@ -1,0 +1,39 @@
+# 利用者認証画面の基盤
+
+[Issue #28](https://github.com/fespay-team/fespay/issues/28)の共通レイアウト、入力・エラー表示、認証文脈管理を担当する。通常入口は[main.tsx](../../main.tsx)から`AuthApp`を表示し、`getAuthContext`だけを呼び出す。
+
+## 構成
+
+- [AuthLayout](components/AuthLayout.tsx)：共通ヘッダー、スマホ対応レイアウト、本文へのスキップリンク。
+- [AuthField](components/AuthField.tsx) / [AuthNotice](components/AuthNotice.tsx)：ラベル・説明・入力エラーの関連付け、通知。
+- [AuthFormPreview](AuthFormPreview.tsx)：入力部品の確認用フォーム。登録/login APIを呼ばず、入力内容確認と未提供の案内のみ行う。
+- [api.ts](api.ts)：同一Origin・Cookie・no-storeの`GET /v1/auth/context`、応答検証、10秒タイムアウト、公開向けエラー変換。
+- [controller.ts](controller.ts) / [useAuth.ts](useAuth.ts)：3段階の認証文脈、要求世代、CSRF文脈期限・challenge期限、前面復帰、429待機。
+- [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。
+
+認証成功・通信障害・未認証を区別する。CSRF文脈期限はセッション期限ではないため、期限到達で文脈を破棄して再取得する。入力中の匿名フォームは再確認中に無効化して保持し、再確認失敗または認証段階変更で破棄する。パスワード・CSRF・challenge情報をStorage、URL、ログへ保存しない。認証状態はUIの表示判断であり、業務APIの認可を代替しない。
+
+## ローカルで見る
+
+リポジトリルートで依存導入後に実行する。
+
+```sh
+npx vite apps/web --host 127.0.0.1 --port 5173
+```
+
+- `/`：実API用入口。APIが起動していなければ確認失敗を表示する。開発APIの準備は[開発手順](../../../../../docs/operations/development.md)を参照。
+- `/auth-demo.html`：API/DBなしで見られる開発用デモ。登録/login/Google/MFAの実処理は行わない。
+
+Viteの通常buildは`index.html`だけを出力し、デモ入口・fixtureを成果物に含めない。デモを実認証の代替に使わない。
+
+```sh
+npm run test:auth --workspace @fespay/web
+npm run typecheck
+npm run build
+```
+
+## 次の実装
+
+登録フォームに規約版・同意と`registerEmail`を接続し、受付応答をログイン成功と区別する。本人情報表示は`getMySession`を別途接続する。メール確認/login、Google、challengeの完了、MFA・回復、認証手段の追加/解除、session失効操作、退会は後続PRで実装する。
+
+型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。変更したAPI契約はない。試験範囲は[検証記録](../../../../../docs/testing/auth-ui-foundation.md)を参照。

@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AuthField } from '../components/AuthField';
+import { AuthNotice } from '../components/AuthNotice';
+import { AuthFormPreview } from '../AuthFormPreview';
+
+test('field labels and instructions remain connected when errors are displayed', () => {
+  const html = renderToStaticMarkup(createElement(AuthField, {
+    id: 'email', label: 'メールアドレス', name: 'email', type: 'email', required: true,
+    hint: '案内を受け取れるアドレス', error: '形式を確認してください。', 'aria-describedby': 'form-help',
+  }));
+  assert.match(html, /<label for="email">メールアドレス/);
+  assert.match(html, /id="email"/);
+  assert.match(html, /aria-describedby="form-help email-hint email-error"/);
+  assert.match(html, /aria-invalid="true"/);
+  assert.match(html, /id="email-hint"/);
+  assert.match(html, /id="email-error"/);
+});
+
+test('a valid field has no dangling error description or false invalid state', () => {
+  const html = renderToStaticMarkup(createElement(AuthField, { id: 'password', label: 'パスワード', type: 'password' }));
+  assert.doesNotMatch(html, /aria-invalid="true"|aria-describedby|password-error/);
+});
+
+test('notices expose errors as alerts and information as non-success statuses', () => {
+  const error = renderToStaticMarkup(createElement(AuthNotice, { title: '確認できません', kind: 'error' }, '再確認してください。'));
+  assert.match(error, /role="alert"/);
+  assert.match(error, /確認できません/);
+  const info = renderToStaticMarkup(createElement(AuthNotice, { title: '入力を確認しました' }, 'ログインは準備中です。'));
+  assert.match(info, /role="status"/);
+  assert.doesNotMatch(info, /auth-notice--success/);
+});
+
+test('the preview clearly identifies unsent input and does not claim registration or login success', () => {
+  const html = renderToStaticMarkup(createElement(AuthFormPreview));
+  assert.match(html, /入力内容は送信されません/);
+  assert.match(html, /入力内容を確認/);
+  assert.match(html, /type="password"/);
+  assert.match(html, /autoComplete="current-password"/);
+  assert.match(html, /aria-pressed="true"/);
+  assert.doesNotMatch(html, /ログイン済みです|登録が完了|ログインが完了|auth-notice--success/);
+  assert.doesNotMatch(html, /maxlength|localStorage|sessionStorage/i);
+});

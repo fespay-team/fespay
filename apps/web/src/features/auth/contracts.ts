@@ -1,0 +1,37 @@
+/** Subset of the adopted getAuthContext contract; never persist this object. */
+export interface LoginChallenge {
+  challenge_id: string;
+  methods: ('TOTP' | 'RECOVERY_CODE')[];
+  expires_at: string;
+}
+
+interface ContextBase {
+  csrf_token: string;
+  expires_at: string;
+  checked_at: string;
+}
+
+export type AuthContext = ContextBase & (
+  | { authentication_stage: 'ANONYMOUS'; authenticated: false }
+  | { authentication_stage: 'AUTHENTICATED'; authenticated: true }
+  | { authentication_stage: 'LOGIN_CHALLENGE'; authenticated: false; login_challenge: LoginChallenge }
+);
+
+export type AuthIssueKind = 'network' | 'timeout' | 'unauthorized' | 'forbidden'
+  | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired';
+
+export interface AuthIssue {
+  kind: AuthIssueKind;
+  title: string;
+  message: string;
+  retryAt?: number;
+}
+
+export type AuthState =
+  | { status: 'loading' }
+  | { status: 'error'; issue: AuthIssue }
+  | { status: 'ready'; context: AuthContext; refreshAt: number; challengeExpiresAt?: number };
+
+export interface AuthAdapter {
+  getContext(signal: AbortSignal): Promise<AuthContext>;
+}
