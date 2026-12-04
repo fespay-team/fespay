@@ -42,6 +42,24 @@ const unavailable = () => new ApiError('DB_UNAVAILABLE', 503, true);
 
 export type SessionApi = Hono & {
   authorizeOwnerEvent(headers: Headers, eventId: string, afterAuthorization: () => void): Promise<string | null>;
+  withVerifiedAccountMutation<T>(
+    headers: Headers,
+    origin: string | undefined,
+    csrfToken: string | undefined,
+    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+  ): Promise<{ value: T; cookie: string } | null>;
+  withOwnerSettingsMutation<T>(
+    headers: Headers,
+    eventId: string,
+    origin: string | undefined,
+    csrfToken: string | undefined,
+    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+  ): Promise<{ value: T; cookie: string } | null>;
+  withEventSettingsAccess<T>(
+    headers: Headers,
+    eventId: string,
+    action: (client: PoolClient, accountId: string) => Promise<T>,
+  ): Promise<{ value: T; cookie: string } | null>;
 };
 
 export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool): SessionApi {
@@ -467,5 +485,69 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       afterAuthorization();
       return sessionCookie(headers, actor);
     });
-  return Object.assign(router, { authorizeOwnerEvent });
+  const withEventSettingsAccess = <T>(
+    headers: Headers,
+    eventId: string,
+    action: (client: PoolClient, accountId: string) => Promise<T>,
+  ) => withActor(headers, async (client, actor) => {
+    if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
+    const access = await client.query(
+      `SELECT 1 FROM public.events e
+        WHERE e.id=$1::uuid AND (
+          e.owner_account_id=$2 OR
+          EXISTS (SELECT 1 FROM public.memberships m
+                   WHERE m.event_id=e.id AND m.account_id=$2 AND m.status='ACTIVE')
+        )`,
+      [eventId, actor.accountId],
+    );
+    if (access.rowCount !== 1) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+    const value = await action(client, actor.accountId);
+    return { value, cookie: sessionCookie(headers, actor) };
+  });
+  const withVerifiedAccountMutation = <T>(
+    headers: Headers,
+    origin: string | undefined,
+    csrfToken: string | undefined,
+    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+  ) => {
+    if (origin !== config.origin) throw new ApiError('CSRF_INVALID', 403);
+    return withActor(headers, async (client, actor) => {
+      if (!validCsrf(codec, csrfToken ?? null, 'session:' + actor.privateId, actor.now))
+        throw new ApiError('CSRF_INVALID', 403);
+      if (actor.account.status !== 'ACTIVE' || !actor.account.email_verified)
+        throw new ApiError('FORBIDDEN', 403);
+      const value = await action(client, actor.accountId, actor.now);
+      return { value, cookie: sessionCookie(headers, actor) };
+    });
+  };
+  const withOwnerSettingsMutation = <T>(
+    headers: Headers,
+    eventId: string,
+    origin: string | undefined,
+    csrfToken: string | undefined,
+    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+  ) => {
+    if (origin !== config.origin) throw new ApiError('CSRF_INVALID', 403);
+    return withActor(headers, async (client, actor) => {
+      if (!validCsrf(codec, csrfToken ?? null, 'session:' + actor.privateId, actor.now))
+        throw new ApiError('CSRF_INVALID', 403);
+      if (actor.account.status !== 'ACTIVE' || !actor.account.email_verified)
+        throw new ApiError('FORBIDDEN', 403);
+      const owner = await client.query(
+        'SELECT 1 FROM public.events WHERE id=$1::uuid AND owner_account_id=$2 FOR UPDATE',
+        [eventId, actor.accountId],
+      );
+      if (owner.rowCount !== 1) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      if (!actor.privilegedMfa || actor.privilegedMfa.getTime() + 5 * 60_000 <= actor.now)
+        throw new ApiError('MFA_REQUIRED', 403);
+      const value = await action(client, actor.accountId, actor.now);
+      return { value, cookie: sessionCookie(headers, actor) };
+    });
+  };
+  return Object.assign(router, {
+    authorizeOwnerEvent,
+    withEventSettingsAccess,
+    withVerifiedAccountMutation,
+    withOwnerSettingsMutation,
+  });
 }

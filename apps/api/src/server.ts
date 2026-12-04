@@ -4,7 +4,7 @@ import { createApp } from './app.js';
 import { readConfig } from './config.js';
 import { createAuth } from './auth.js';
 import { createSessionApi } from './session-api.js';
-import { createPrivateEventAccess } from './event-auth.js';
+import { createEventMutationAccess, createEventSettingsAccess, createPrivateEventAccess } from './event-auth.js';
 
 const config = readConfig();
 const pool = new Pool({
@@ -26,6 +26,8 @@ const app = createApp(
   pool,
   createPrivateEventAccess(sessionApi),
   config.secret,
+  createEventSettingsAccess(sessionApi),
+  createEventMutationAccess(sessionApi),
 );
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port });
 console.log(`FesPay API listening on port ${config.port}`);
