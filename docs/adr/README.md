@@ -12,5 +12,6 @@
 | [0004](0004-api-client-recovery-and-wire-contracts.md) | DBに依存しないHTTP入力・互換性・画面復帰・CSV契約 | 設計採択済み（2026-10-13、PR #8/#9） |
 | [0005](0005-development-foundation.md) | ローカル開発・固定認証基盤・開発migration・CI | 採択済み（2026-10-14、PR #15） |
 | [0006](0006-public-event-read-api.md) | 公開イベント読み取りAPIのIDと認可 | Issue #31実装方針として採択、PRレビュー・マージ待ち |
+| [0007](0007-event-creation-settings-contracts.md) | イベント作成・設定APIの初期契約 | 提案・レビュー待ち |
 
 承認対象head・日付・mainへの反映は[採択・進捗記録](../project/design-status.md)。初期適用と、GitHub上の承認/マージが確認できる採択を区別する。

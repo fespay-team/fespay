@@ -3552,6 +3552,40 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ClientRevision'
       x-max-request-bytes: 262144
+  /v1/events/terms/current:
+    get:
+      operationId: getCurrentEventTerms
+      tags:
+      - Events
+      summary: イベント作成時に適用する共通参加条件を取得
+      description: 認証不要。作成前に本文と版を取得し、CreateEvent.terms_versionへ同じ版を指定して同意する。既存イベントの条件は各イベントの条件版を参照する。
+      x-api-ids:
+      - E02
+      x-requirement-ids:
+      - EVT-01
+      x-acceptance-test-ids:
+      - AT-017
+      x-authorization: 公開。現在の共通参加条件本文と版のみを返す
+      security: []
+      responses:
+        '200':
+          description: 適用中の共通参加条件
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            X-FesPay-Contract-Revision:
+              $ref: '#/components/headers/ContractRevision'
+            X-FesPay-Min-Write-Revision:
+              $ref: '#/components/headers/MinimumWriteRevision'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentEventTerms'
+        '422':
+          $ref: '#/components/responses/InvalidInput'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-client-revision-policy: READ
   /v1/events:
     parameters: []
     get:
@@ -3634,7 +3668,7 @@ paths:
       tags:
       - Events
       summary: 確認済み本人を主催者としてイベントを作成
-      description: DRAFT/非掲載/公開参加を初期設定。期間からチャージ・支払/譲渡・払戻し終了+2hの推奨初期値を生成。払戻しON、譲渡OFF、自動失効なし、モバイルOFF。作成だけで参加/金銭利用を許可しない。
+      description: DRAFT/非掲載/公開参加を初期設定。GET /v1/events/terms/currentで取得した共通参加条件の版をterms_versionに指定して同意する。期間からチャージ・支払/譲渡・払戻し終了+2hの初期値を生成。払戻しON、譲渡OFF、自動失効なし、モバイルOFF。作成だけで参加/金銭利用を許可しない。
       x-api-ids:
       - E02
       x-requirement-ids:
@@ -4267,7 +4301,7 @@ paths:
       - AT-048
       - AT-048
       - AT-048
-      x-authorization: 本人参加者/現在のevent業務権限。参加前は案内の同意条件のみ
+      x-authorization: 対象イベントのownerまたはACTIVE membership。既存14種類のstaff権限に設定参照専用権限がないため、staff grant単独では許可しない。参加前は案内の同意条件のみ
       responses:
         '200':
           description: 正本の現在状態。更新時はCOMMIT後に返す
@@ -14079,6 +14113,43 @@ components:
         ends_at:
           $ref: '#/components/schemas/UtcDateTime'
       description: 開始を含み終了を含まない。starts_at<ends_atを業務検証
+    StoredUtcDateTime:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$'
+      description: timestamptz保存対象のUTC日時。小数秒は最大6桁。超過精度は拒否し、丸めない
+      examples:
+      - '2026-10-09T00:00:00.123456Z'
+    StoredTimeWindow:
+      type: object
+      additionalProperties: false
+      required:
+      - starts_at
+      - ends_at
+      properties:
+        starts_at:
+          $ref: '#/components/schemas/StoredUtcDateTime'
+        ends_at:
+          $ref: '#/components/schemas/StoredUtcDateTime'
+      description: timestamptz保存対象の期間。開始を含み終了を含まない
+    NullableStoredUtcDateTime:
+      oneOf:
+      - $ref: '#/components/schemas/StoredUtcDateTime'
+      - type: 'null'
+      description: timestamptz保存対象のUTC日時または未設定
+    CurrentEventTerms:
+      type: object
+      additionalProperties: false
+      required:
+      - terms_version
+      - participation_terms
+      properties:
+        terms_version:
+          $ref: '#/components/schemas/Version'
+        participation_terms:
+          type: string
+          minLength: 1
+          maxLength: 4000
     PublicContact:
       type: object
       additionalProperties: false
@@ -14409,7 +14480,7 @@ components:
         contact:
           $ref: '#/components/schemas/PublicContact'
         hosting_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         terms_version:
           $ref: '#/components/schemas/Version'
         accepted:
@@ -14451,7 +14522,7 @@ components:
         contact:
           $ref: '#/components/schemas/PublicContact'
         hosting_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         listed:
           type: boolean
         guide_public:
@@ -14495,17 +14566,17 @@ components:
           minLength: 1
           maxLength: 4000
         charge_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         payment_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         transfer_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         transfer_enabled:
           type: boolean
         cash_refund_enabled:
           type: boolean
         cash_refund_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         cash_refund_location:
           type: string
           minLength: 1
@@ -14513,11 +14584,7 @@ components:
         cash_refund_contact:
           $ref: '#/components/schemas/PublicContact'
         expiration_at:
-          type:
-          - string
-          - 'null'
-          format: date-time
-          pattern: Z$
+          $ref: '#/components/schemas/NullableStoredUtcDateTime'
         expiration_terms:
           type: string
           minLength: 0
@@ -14531,7 +14598,7 @@ components:
         participation_password_change:
           $ref: '#/components/schemas/ParticipationPasswordChange'
         settlement_cash_refund_window:
-          $ref: '#/components/schemas/TimeWindow'
+          $ref: '#/components/schemas/StoredTimeWindow'
         settlement_cash_refund_location:
           type: string
           minLength: 1

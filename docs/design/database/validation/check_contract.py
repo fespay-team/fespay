@@ -13,13 +13,21 @@ REPO = ROOT.parents[2]
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('--api-ref', help='Compare a new Git ref instead of the recorded API commit')
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--api-ref', help='Compare a new Git ref instead of the recorded API commit')
+    group.add_argument('--api-file', help='Compare the current OpenAPI working file with the working mapping')
     a=p.parse_args()
     ref=json.loads((ROOT/'validation/api-reference.json').read_text())
-    commit=subprocess.check_output(['git','rev-parse','--verify',a.api_ref or ref['commit']],cwd=REPO,text=True).strip()
-    raw=subprocess.check_output(['git','show',commit+':docs/design/api/openapi.yaml'],cwd=REPO)
+    if a.api_file:
+        api_path=(REPO/a.api_file).resolve()
+        assert api_path.is_relative_to(REPO), 'API file must be inside the repository'
+        raw=api_path.read_bytes()
+        commit='working-tree'
+    else:
+        commit=subprocess.check_output(['git','rev-parse','--verify',a.api_ref or ref['commit']],cwd=REPO,text=True).strip()
+        raw=subprocess.check_output(['git','show',commit+':docs/design/api/openapi.yaml'],cwd=REPO)
     api=yaml.safe_load(raw)
-    if not a.api_ref:
+    if not a.api_ref and not a.api_file:
         assert hashlib.sha256(raw).hexdigest()==ref['openapi_sha256'], 'API source changed'
         assert api['info']['version']==ref['version']
     ops={op['operationId'] for path in api['paths'].values() for verb,op in path.items()
@@ -28,7 +36,7 @@ def main():
     indexed=re.findall(r'^\| `([A-Za-z][A-Za-z0-9]*)` \| `(?:GET|POST|PATCH|PUT|DELETE) ',mapping,re.M)
     assert len(indexed)==len(set(indexed)), 'duplicate operation mapping'
     assert set(indexed)==ops, f'missing={ops-set(indexed)} stale={set(indexed)-ops}'
-    if not a.api_ref: assert len(ops)==ref['operation_count']
+    if not a.api_ref and not a.api_file: assert len(ops)==ref['operation_count']
     sql=(ROOT/'sql/initial-schema-draft.sql').read_text()
     tables=set(re.findall(r'CREATE TABLE (\w+)',sql))
     documented=set(re.findall(r'^### (\w+)$',(ROOT/'physical-schema.md').read_text(),re.M))

@@ -10,9 +10,10 @@ import { createAuth } from '../src/auth.js';
 import { createApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
-import { createPrivateEventAccess } from '../src/event-auth.js';
+import { createEventMutationAccess, createEventSettingsAccess, createPrivateEventAccess } from '../src/event-auth.js';
 import { createSessionApi } from '../src/session-api.js';
 import { tokenCodec, SESSION_COOKIE } from '../src/auth-tokens.js';
+import { eventTermsCatalog } from '../src/event-terms.js';
 import { startDatabase } from './database.js';
 
 test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 120000 }, async t => {
@@ -136,6 +137,10 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         settlement_cash_refund_window: window('2027-05-03T00:00:00Z', '2027-05-03T02:00:00Z'),
         settlement_cash_refund_location: '本部',
         settlement_cash_refund_contact: { verified_email: 'event@example.test' },
+        features: {
+          amount_input: 'OPTIONAL', payment_a: 'OPTIONAL', payment_b: 'OPTIONAL', fixed_qr: 'OPTIONAL',
+          products: 'OPTIONAL', inventory: 'OPTIONAL', orders: 'OPTIONAL', mobile_orders: 'OPTIONAL',
+        },
       };
       const addEvent = async (
         id: string,
@@ -172,14 +177,23 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       await addEvent(publicUnlistedId, false, true, 6, 'PUBLIC');
       await addEvent(draftId, true, true, 7, 'PUBLIC', 'DRAFT');
       const sessionApi = createSessionApi(config, auth, app);
-      const api = createApp(async () => {}, sessionApi, app, createPrivateEventAccess(sessionApi), config.secret);
+      const api = createApp(async () => {}, sessionApi, app, createPrivateEventAccess(sessionApi), config.secret,
+        createEventSettingsAccess(sessionApi), createEventMutationAccess(sessionApi));
       const contractRecords: Array<Record<string, unknown>> = [];
+      const recordWriteResponse = (path: string, method: string, response: Response, body: unknown) => {
+        contractRecords.push({ path, method, status: response.status, headers: {
+          'cache-control': response.headers.get('cache-control'),
+          'x-fespay-contract-revision': response.headers.get('x-fespay-contract-revision'),
+          'x-fespay-min-write-revision': response.headers.get('x-fespay-min-write-revision'),
+        }, body });
+      };
       const get = async (target: typeof api, path: string, headers?: Headers) => {
         const response = await target.request(path, { headers });
         const body = await response.json();
         const requestPath = path.split('?')[0];
         contractRecords.push({
-          path: requestPath?.replace(/^\/v1\/events\/[^/]+$/, '/v1/events/{event_id}'),
+          path: requestPath?.replace(/^\/v1\/events\/[^/]+\/settings$/, '/v1/events/{event_id}/settings')
+            .replace(/^\/v1\/events\/[^/]+$/, '/v1/events/{event_id}'),
           method: 'GET',
           status: response.status,
           headers: {
@@ -192,6 +206,433 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         return { response, body };
       };
       const firstQuery = 'name=%E5%AD%A6%E5%9C%92%E7%A5%AD&venue=%E4%B8%AD%E5%A4%AE&limit=1';
+      const currentTermsResponse = await api.request('/v1/events/terms/current');
+      const currentTermsBody = await currentTermsResponse.json() as { terms_version: string; participation_terms: string };
+      assert.equal(currentTermsResponse.status, 200);
+      assert.equal(currentTermsBody.terms_version, '1');
+      assert.equal(currentTermsBody.participation_terms, eventTermsCatalog.commonEventTerms()?.participationTerms);
+      contractRecords.push({ path: '/v1/events/terms/current', method: 'GET', status: currentTermsResponse.status,
+        headers: { 'cache-control': currentTermsResponse.headers.get('cache-control'),
+          'x-fespay-contract-revision': currentTermsResponse.headers.get('x-fespay-contract-revision'),
+          'x-fespay-min-write-revision': currentTermsResponse.headers.get('x-fespay-min-write-revision') }, body: currentTermsBody });
+      const currentTermsWithQuery = await api.request('/v1/events/terms/current?unexpected=1');
+      const currentTermsQueryBody = await currentTermsWithQuery.json() as { code: string };
+      assert.equal(currentTermsWithQuery.status, 422);
+      assert.equal(currentTermsQueryBody.code, 'VALIDATION_ERROR');
+      contractRecords.push({ path: '/v1/events/terms/current', method: 'GET', status: currentTermsWithQuery.status,
+        headers: { 'cache-control': currentTermsWithQuery.headers.get('cache-control'),
+          'x-fespay-contract-revision': currentTermsWithQuery.headers.get('x-fespay-contract-revision'),
+          'x-fespay-min-write-revision': currentTermsWithQuery.headers.get('x-fespay-min-write-revision') }, body: currentTermsQueryBody });
+      const privateSettings = await get(api, `/v1/events/${privateId}/settings`, new Headers({ cookie: ownerCookie }));
+      assert.equal(privateSettings.response.status, 200);
+      assert.ok(privateSettings.response.headers.get('set-cookie')?.includes('__Host-fespay.session='));
+      assert.equal((privateSettings.body as { settings_id: string }).settings_id.length, 36);
+      assert.equal((privateSettings.body as { event_id: string }).event_id, privateId);
+      assert.equal((privateSettings.body as { version: string }).version, '3');
+      assert.equal((privateSettings.body as { terms_version: string }).terms_version, '2');
+      assert.equal((privateSettings.body as { participation_terms: string }).participation_terms, '条件に同意してください');
+      assert.deepEqual(
+        Object.keys(privateSettings.body as object).sort(),
+        ['settings_id', 'event_id', 'version', 'participation_mode', 'participation_terms', 'terms_version',
+          'charge_window', 'payment_window', 'transfer_window', 'transfer_enabled', 'cash_refund_enabled',
+          'cash_refund_window', 'cash_refund_location', 'cash_refund_contact', 'expiration_at', 'expiration_terms',
+          'features', 'mobile_orders_enabled', 'first_charge_at', 'checked_at', 'settlement_cash_refund_window',
+          'settlement_cash_refund_location', 'settlement_cash_refund_contact'].sort(),
+      );
+      assert.equal(JSON.stringify(privateSettings.body).includes('participation_password_ref'), false);
+      const contextResponse = await api.request('/v1/auth/context', { headers: { cookie: ownerCookie } });
+      const contextBody = await contextResponse.json() as { csrf_token: string };
+      await owner.query('UPDATE public.auth_contexts SET privileged_mfa_verified_at=clock_timestamp() WHERE account_id=$1', [ownerId]);
+      const updateBody = {
+        expected_version: '3', participation_mode: 'PUBLIC', participation_terms: '更新後の試験用参加条件',
+        ...settings,
+        charge_window: window('2027-04-30T15:00:00.123100Z', '2027-04-30T15:00:00.123900Z'),
+        payment_window: window('2027-05-01T00:00:00.1Z', '2027-05-01T00:00:00.100001Z'),
+        transfer_window: window('2027-05-01T00:00:00Z', '2027-05-01T00:00:00.100001Z'),
+        expiration_at: null,
+        reason: '統合試験での条件更新', participation_password_change: { action: 'CLEAR' },
+      };
+      const updateHeaders = {
+        cookie: ownerCookie, origin: config.origin, 'content-type': 'application/json', 'x-csrf-token': contextBody.csrf_token,
+        'idempotency-key': 'settings-update-test-001', 'x-fespay-client-revision': '1',
+      };
+      const patchSettings = () => api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: updateHeaders, body: JSON.stringify(updateBody),
+      });
+      const updatedSettingsResponse = await patchSettings();
+      const updatedSettingsBody = await updatedSettingsResponse.json() as Record<string, unknown>;
+      assert.equal(updatedSettingsResponse.status, 200);
+      assert.equal(updatedSettingsBody.version, '4');
+      assert.equal(updatedSettingsBody.terms_version, '3');
+      assert.equal(updatedSettingsBody.participation_mode, 'PUBLIC');
+      assert.equal(updatedSettingsBody.participation_terms, '更新後の試験用参加条件');
+      const updatedGuide = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: ownerCookie }));
+      assert.equal(updatedGuide.response.status, 200);
+      assert.equal((updatedGuide.body as { terms_version: string }).terms_version, '3');
+      assert.equal((updatedGuide.body as { participation_terms: string }).participation_terms, '更新後の試験用参加条件');
+      assert.equal((updatedGuide.body as { public_policy: { version: string } }).public_policy.version, '4');
+      const policyHistory = await owner.query(
+        'SELECT policy_version::text,terms FROM public.event_policies WHERE event_id=$1::uuid ORDER BY policy_version', [privateId]);
+      assert.equal(policyHistory.rowCount, 2);
+      assert.deepEqual(policyHistory.rows[0].terms, { participation_terms: '条件に同意してください' });
+      assert.deepEqual(policyHistory.rows[1].terms, { participation_terms: '更新後の試験用参加条件' });
+      contractRecords.push({
+        path: '/v1/events/{event_id}/settings', method: 'PATCH', status: updatedSettingsResponse.status,
+        headers: {
+          'cache-control': updatedSettingsResponse.headers.get('cache-control'),
+          'x-fespay-contract-revision': updatedSettingsResponse.headers.get('x-fespay-contract-revision'),
+          'x-fespay-min-write-revision': updatedSettingsResponse.headers.get('x-fespay-min-write-revision'),
+        }, body: updatedSettingsBody,
+      });
+      const replayResponse = await patchSettings();
+      const replayBody = await replayResponse.json() as { version: string };
+      assert.equal(replayResponse.status, 200);
+      assert.equal(replayBody.version, '4');
+      const changedBody = { ...updateBody, reason: '同一キーで内容を変更' };
+      const changedReplay = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: updateHeaders, body: JSON.stringify(changedBody),
+      });
+      assert.equal(changedReplay.status, 409);
+      const changedReplayBody = await changedReplay.json() as { code: string };
+      assert.equal(changedReplayBody.code, 'IDEMPOTENCY_CONFLICT');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', changedReplay, changedReplayBody);
+      const featureConflict = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-feature-conflict-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4', features: {
+          amount_input: 'OPTIONAL', payment_a: 'OPTIONAL', payment_b: 'OPTIONAL', fixed_qr: 'OPTIONAL',
+          products: 'PROHIBITED', inventory: 'REQUIRED', orders: 'OPTIONAL', mobile_orders: 'OPTIONAL',
+        } }),
+      });
+      const featureConflictBody = await featureConflict.json() as { code: string };
+      assert.equal(featureConflict.status, 422);
+      assert.equal(featureConflictBody.code, 'FEATURE_DEPENDENCY');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', featureConflict, featureConflictBody);
+      const invalidExpiry = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-invalid-expiry-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4', expiration_at: '2027-05-02T00:00:00Z', expiration_terms: '' }),
+      });
+      const invalidExpiryBody = await invalidExpiry.json() as { code: string };
+      assert.equal(invalidExpiry.status, 422);
+      assert.equal(invalidExpiryBody.code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', invalidExpiry, invalidExpiryBody);
+      const excessFractionSettings = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-seven-fraction-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4',
+          charge_window: window('2027-04-30T15:00:00.1234567Z', '2027-04-30T16:00:00.123456Z') }),
+      });
+      const excessFractionSettingsBody = await excessFractionSettings.json() as { code: string };
+      assert.equal(excessFractionSettings.status, 422);
+      assert.equal(excessFractionSettingsBody.code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', excessFractionSettings, excessFractionSettingsBody);
+      const missingPassword = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-missing-password-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4', participation_mode: 'PASSWORD', participation_password_change: { action: 'KEEP' } }),
+      });
+      const missingPasswordBody = await missingPassword.json() as { code: string };
+      assert.equal(missingPassword.status, 422);
+      assert.equal(missingPasswordBody.code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', missingPassword, missingPasswordBody);
+      const unexpectedQuery = await api.request(`/v1/events/${privateId}/settings?unexpected=1`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-query-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4' }),
+      });
+      const unexpectedQueryBody = await unexpectedQuery.json() as { code: string };
+      assert.equal(unexpectedQuery.status, 422);
+      assert.equal(unexpectedQueryBody.code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', unexpectedQuery, unexpectedQueryBody);
+      await owner.query('UPDATE public.events SET first_charge_at=clock_timestamp() WHERE id=$1::uuid', [privateId]);
+      const shortenedWindow = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-protected-window-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4', charge_window: {
+          starts_at: '2027-04-30T15:00:00.123100Z', ends_at: '2027-04-30T15:00:00.123899Z',
+        } }),
+      });
+      const shortenedWindowBody = await shortenedWindow.json() as { code: string };
+      assert.equal(shortenedWindow.status, 409);
+      assert.equal(shortenedWindowBody.code, 'PROTECTED_POLICY_CHANGE');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', shortenedWindow, shortenedWindowBody);
+      const staleBody = { ...updateBody, expected_version: '3' };
+      const staleResponse = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-stale-001' },
+        body: JSON.stringify(staleBody),
+      });
+      assert.equal(staleResponse.status, 409);
+      const staleResponseBody = await staleResponse.json() as { code: string };
+      assert.equal(staleResponseBody.code, 'VERSION_CONFLICT');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', staleResponse, staleResponseBody);
+      const missingEventUpdate = await api.request('/v1/events/00000000-0000-4000-8000-000000000099/settings', {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-missing-001' },
+        body: JSON.stringify(updateBody),
+      });
+      assert.equal(missingEventUpdate.status, 404);
+      const missingEventUpdateBody = await missingEventUpdate.json();
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', missingEventUpdate, missingEventUpdateBody);
+      await owner.query("UPDATE public.auth_contexts SET privileged_mfa_verified_at=clock_timestamp()-interval '6 minutes' WHERE account_id=$1", [ownerId]);
+      const sessionBeforeMfaReject = await owner.query('SELECT "updatedAt","expiresAt" FROM auth.session WHERE id=$1', [ownerSession.session.id]);
+      const expiredMfaBody = { ...updateBody, expected_version: '4' };
+      const expiredMfaResponse = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-mfa-expired-001' },
+        body: JSON.stringify(expiredMfaBody),
+      });
+      assert.equal(expiredMfaResponse.status, 403);
+      const expiredMfaBodyResponse = await expiredMfaResponse.json() as { code: string };
+      assert.equal(expiredMfaBodyResponse.code, 'MFA_REQUIRED');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', expiredMfaResponse, expiredMfaBodyResponse);
+      const sessionAfterMfaReject = await owner.query('SELECT "updatedAt","expiresAt" FROM auth.session WHERE id=$1', [ownerSession.session.id]);
+      assert.deepEqual(sessionAfterMfaReject.rows[0], sessionBeforeMfaReject.rows[0]);
+      const invalidCreate = {
+        name: '作成候補', description: '作成試験', organizer_name: '運営', venue: '会場',
+        contact: { verified_email: 'public@example.test' }, hosting_window: window('2027-05-01T00:00:00.123456Z', '2027-05-02T00:00:00.123456Z'),
+        terms_version: '1', accepted: true,
+      };
+      const createHeaders = {
+        cookie: ownerCookie, origin: config.origin, 'content-type': 'application/json', 'x-csrf-token': contextBody.csrf_token,
+        'idempotency-key': 'event-create-test-001', 'x-fespay-client-revision': '1',
+      };
+      const createResponse = await api.request('/v1/events', { method: 'POST', headers: createHeaders, body: JSON.stringify(invalidCreate) });
+      const createResponseBody = await createResponse.json() as Record<string, unknown>;
+      assert.equal(createResponse.status, 201);
+      assert.equal(createResponseBody.name, '作成候補');
+      assert.equal(createResponseBody.lifecycle, 'DRAFT');
+      assert.equal(createResponseBody.listed, false);
+      assert.equal(createResponseBody.guide_public, false);
+      assert.equal(createResponseBody.participation_mode, 'PUBLIC');
+      assert.equal(createResponseBody.terms_version, '1');
+      assert.equal(createResponseBody.participation_terms, currentTermsBody.participation_terms);
+      assert.equal(createResponseBody.noindex, true);
+      const createdEventId = createResponseBody.event_id as string;
+      assert.match(createdEventId, /^[0-9a-f-]{36}$/i);
+      recordWriteResponse('/v1/events', 'POST', createResponse, createResponseBody);
+      const createdRows = await owner.query(
+        `SELECT e.lifecycle,e.listed,e.guide_public,e.participation_mode,es.version::text AS settings_version,
+                es.policy_version::text AS settings_policy_version,ep.policy_version::text AS terms_version,
+                ep.terms,es.settings
+           FROM public.events e JOIN public.event_settings es ON es.event_id=e.id
+           JOIN public.event_policies ep ON ep.event_id=e.id AND ep.policy_version=es.policy_version
+          WHERE e.id=$1::uuid`, [createdEventId]);
+      assert.equal(createdRows.rowCount, 1);
+      assert.equal(createdRows.rows[0].settings_version, '1');
+      assert.equal(createdRows.rows[0].settings_policy_version, '1');
+      assert.equal(createdRows.rows[0].terms_version, '1');
+      assert.deepEqual(createdRows.rows[0].terms, {
+        participation_terms: currentTermsBody.participation_terms, common_terms_version: '1',
+      });
+      assert.equal(createdRows.rows[0].settings.transfer_enabled, false);
+      assert.equal(createdRows.rows[0].settings.cash_refund_enabled, true);
+      assert.equal(createdRows.rows[0].settings.mobile_orders_enabled, false);
+      assert.equal(createdRows.rows[0].settings.expiration_at, null);
+      assert.equal(createdRows.rows[0].settings.cash_refund_window.ends_at, '2027-05-02T02:00:00.123456Z');
+      assert.equal((createResponseBody.hosting_window as { starts_at: string }).starts_at, '2027-05-01T00:00:00.123456Z');
+      assert.deepEqual(createdRows.rows[0].settings.features, {
+        amount_input: 'REQUIRED', payment_a: 'REQUIRED', payment_b: 'REQUIRED',
+        fixed_qr: 'PROHIBITED', products: 'PROHIBITED', inventory: 'PROHIBITED', orders: 'PROHIBITED',
+        mobile_orders: 'PROHIBITED',
+      });
+      const createdSettings = await get(api, `/v1/events/${createdEventId}/settings`, new Headers({ cookie: ownerCookie }));
+      assert.equal(createdSettings.response.status, 200);
+      assert.equal((createdSettings.body as { version: string }).version, '1');
+      assert.equal((createdSettings.body as { terms_version: string }).terms_version, '1');
+      assert.equal((createdSettings.body as { participation_terms: string }).participation_terms, currentTermsBody.participation_terms);
+      const createdGuide = await get(api, `/v1/events/${createdEventId}`, new Headers({ cookie: ownerCookie }));
+      assert.equal(createdGuide.response.status, 200);
+      assert.equal((createdGuide.body as { noindex: boolean }).noindex, true);
+      assert.equal((createdGuide.body as { public_policy: { version: string } }).public_policy.version, '1');
+      const createdList = await get(api, '/v1/events?name=%E4%BD%9C%E6%88%90%E5%80%99%E8%A3%9C');
+      assert.equal(createdList.response.status, 200);
+      assert.deepEqual((createdList.body as { items: unknown[] }).items, []);
+      assert.equal((await api.request('/v1/events', { method: 'POST', headers: createHeaders, body: JSON.stringify(invalidCreate) })).status, 201);
+      assert.equal((await owner.query('SELECT count(*) FROM public.events WHERE id=$1::uuid', [createdEventId])).rows[0].count, '1');
+      const conflictingCreate = await api.request('/v1/events', { method: 'POST', headers: createHeaders,
+        body: JSON.stringify({ ...invalidCreate, name: '別内容' }) });
+      const conflictingCreateBody = await conflictingCreate.json();
+      assert.equal(conflictingCreate.status, 409);
+      assert.equal((conflictingCreateBody as { code: string }).code, 'IDEMPOTENCY_CONFLICT');
+      recordWriteResponse('/v1/events', 'POST', conflictingCreate, conflictingCreateBody);
+      const excessFractionCreate = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'idempotency-key': 'event-create-seven-fraction-001',
+      }, body: JSON.stringify({ ...invalidCreate, hosting_window: window('2027-05-01T00:00:00.1234567Z', '2027-05-02T00:00:00.123456Z') }) });
+      const excessFractionCreateBody = await excessFractionCreate.json();
+      assert.equal(excessFractionCreate.status, 422);
+      assert.equal((excessFractionCreateBody as { code: string }).code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events', 'POST', excessFractionCreate, excessFractionCreateBody);
+      const wrongTerms = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'idempotency-key': 'event-create-wrong-terms-001',
+      }, body: JSON.stringify({ ...invalidCreate, terms_version: '2' }) });
+      const wrongTermsBody = await wrongTerms.json();
+      assert.equal(wrongTerms.status, 409);
+      assert.equal((wrongTermsBody as { code: string }).code, 'TERMS_VERSION_MISMATCH');
+      recordWriteResponse('/v1/events', 'POST', wrongTerms, wrongTermsBody);
+      const unconfiguredApi = createApp(async () => {}, sessionApi, app, createPrivateEventAccess(sessionApi), config.secret,
+        createEventSettingsAccess(sessionApi), createEventMutationAccess(sessionApi),
+        { commonEventTerms: () => undefined, initialSettings: () => undefined });
+      const unconfiguredCreate = await unconfiguredApi.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'idempotency-key': 'event-create-no-approved-source-001',
+      }, body: JSON.stringify(invalidCreate) });
+      const unconfiguredCreateBody = await unconfiguredCreate.json();
+      assert.equal(unconfiguredCreate.status, 503);
+      assert.equal((unconfiguredCreateBody as { code: string }).code, 'DEPENDENCY_UNAVAILABLE');
+      assert.equal((await owner.query("SELECT count(*) FROM public.events WHERE name='作成候補'")).rows[0].count, '1');
+      recordWriteResponse('/v1/events', 'POST', unconfiguredCreate, unconfiguredCreateBody);
+      const unaccepted = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'idempotency-key': 'event-create-unaccepted-001',
+      }, body: JSON.stringify({ ...invalidCreate, accepted: false }) });
+      const unacceptedBody = await unaccepted.json();
+      assert.equal(unaccepted.status, 422);
+      assert.equal((unacceptedBody as { code: string }).code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events', 'POST', unaccepted, unacceptedBody);
+
+      await owner.query(`CREATE FUNCTION public.fail_event_api_test_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE event_name text;
+        BEGIN
+          IF TG_TABLE_NAME='events' THEN
+            IF NEW.name='rollback_event_insert' THEN RAISE EXCEPTION 'injected event insert failure' USING ERRCODE='P0001'; END IF;
+          ELSIF TG_TABLE_NAME IN ('event_policies','event_settings') THEN
+            SELECT name INTO event_name FROM public.events WHERE id=NEW.event_id;
+            IF TG_TABLE_NAME='event_policies' AND (event_name='rollback_policy_insert' OR NEW.terms->>'participation_terms'='rollback_policy_version') THEN
+              RAISE EXCEPTION 'injected policy failure' USING ERRCODE='P0001';
+            END IF;
+            IF TG_TABLE_NAME='event_settings' AND ((TG_OP='INSERT' AND event_name='rollback_settings_insert') OR
+              (TG_OP='UPDATE' AND NEW.settings->>'cash_refund_location'='rollback_settings_update')) THEN
+              RAISE EXCEPTION 'injected settings failure' USING ERRCODE='P0001';
+            END IF;
+          ELSIF TG_TABLE_NAME='idempotency_keys' THEN
+            SELECT name INTO event_name FROM public.events WHERE id=coalesce(NEW.event_id,NEW.result_resource_id);
+            IF event_name='rollback_idempotency_insert' OR NEW.key='rollback_idempotency_update' THEN
+              RAISE EXCEPTION 'injected idempotency failure' USING ERRCODE='P0001';
+            END IF;
+          ELSIF TG_TABLE_NAME='audit' THEN
+            SELECT name INTO event_name FROM public.events WHERE id=NEW.event_id;
+            IF event_name='rollback_audit_insert' OR NEW.reason='rollback_audit_update' THEN
+              RAISE EXCEPTION 'injected audit failure' USING ERRCODE='P0001';
+            END IF;
+          END IF;
+          RETURN NEW;
+        END $$`);
+      await owner.query('CREATE TRIGGER test_fail_event_insert BEFORE INSERT ON public.events FOR EACH ROW EXECUTE FUNCTION public.fail_event_api_test_writes()');
+      await owner.query('CREATE TRIGGER test_fail_policy_write BEFORE INSERT ON public.event_policies FOR EACH ROW EXECUTE FUNCTION public.fail_event_api_test_writes()');
+      await owner.query('CREATE TRIGGER test_fail_settings_write BEFORE INSERT OR UPDATE ON public.event_settings FOR EACH ROW EXECUTE FUNCTION public.fail_event_api_test_writes()');
+      await owner.query('CREATE TRIGGER test_fail_idempotency_write BEFORE INSERT ON public.idempotency_keys FOR EACH ROW EXECUTE FUNCTION public.fail_event_api_test_writes()');
+      await owner.query('CREATE TRIGGER test_fail_audit_write BEFORE INSERT ON public.audit FOR EACH ROW EXECUTE FUNCTION public.fail_event_api_test_writes()');
+
+      for (const [name, suffix] of [
+        ['rollback_event_insert', 'event'], ['rollback_policy_insert', 'policy'],
+        ['rollback_settings_insert', 'settings'], ['rollback_idempotency_insert', 'idempotency'],
+        ['rollback_audit_insert', 'audit'],
+      ] as const) {
+        const key = `rollback-create-${suffix}-001`;
+        const response = await api.request('/v1/events', { method: 'POST', headers: {
+          ...createHeaders, 'idempotency-key': key,
+        }, body: JSON.stringify({ ...invalidCreate, name }) });
+        const body = await response.json() as { code: string };
+        assert.equal(response.status, 503, `${suffix} write failure must fail the request`);
+        assert.equal(body.code, 'DB_UNAVAILABLE');
+        assert.equal((await owner.query('SELECT count(*) FROM public.events WHERE name=$1', [name])).rows[0].count, '0');
+        assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', [key])).rows[0].count, '0');
+        recordWriteResponse('/v1/events', 'POST', response, body);
+      }
+
+      const updateFailureBase = {
+        ...updateBody, expected_version: '1', participation_password_change: { action: 'CLEAR' },
+      };
+      await owner.query('UPDATE public.auth_contexts SET privileged_mfa_verified_at=clock_timestamp() WHERE account_id=$1', [ownerId]);
+      for (const [key, body] of [
+        ['rollback-update-settings-001', { ...updateFailureBase, cash_refund_location: 'rollback_settings_update' }],
+        ['rollback-update-policy-001', { ...updateFailureBase, participation_terms: 'rollback_policy_version' }],
+        ['rollback_idempotency_update', updateFailureBase],
+        ['rollback-update-audit-001', { ...updateFailureBase, reason: 'rollback_audit_update' }],
+      ] as const) {
+        const response = await api.request(`/v1/events/${createdEventId}/settings`, { method: 'PATCH', headers: {
+          ...updateHeaders, 'idempotency-key': key,
+        }, body: JSON.stringify(body) });
+        const responseBody = await response.json() as { code: string };
+        assert.equal(response.status, 503, `failure injection ${key}: ${responseBody.code}`);
+        assert.equal(responseBody.code, 'DB_UNAVAILABLE');
+        const unchanged = await owner.query(
+          `SELECT es.version::text,es.policy_version::text,es.settings,
+                  (SELECT count(*) FROM public.event_policies WHERE event_id=$1::uuid)::text AS policy_count,
+                  (SELECT count(*) FROM public.audit WHERE event_id=$1::uuid AND action='EVENT_SETTINGS_UPDATED')::text AS update_audit_count
+             FROM public.event_settings es WHERE es.event_id=$1::uuid`, [createdEventId]);
+        assert.equal(unchanged.rows[0].version, '1');
+        assert.equal(unchanged.rows[0].policy_version, '1');
+        assert.equal(unchanged.rows[0].policy_count, '1');
+        assert.equal(unchanged.rows[0].update_audit_count, '0');
+        assert.deepEqual(unchanged.rows[0].settings, createdRows.rows[0].settings);
+        assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', [key])).rows[0].count, '0');
+        recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', response, responseBody);
+      }
+      await owner.query('DROP TRIGGER test_fail_event_insert ON public.events');
+      await owner.query('DROP TRIGGER test_fail_policy_write ON public.event_policies');
+      await owner.query('DROP TRIGGER test_fail_settings_write ON public.event_settings');
+      await owner.query('DROP TRIGGER test_fail_idempotency_write ON public.idempotency_keys');
+      await owner.query('DROP TRIGGER test_fail_audit_write ON public.audit');
+      const retryAfterRollback = await api.request(`/v1/events/${createdEventId}/settings`, { method: 'PATCH', headers: {
+        ...updateHeaders, 'idempotency-key': 'rollback_idempotency_update',
+      }, body: JSON.stringify(updateFailureBase) });
+      const retryAfterRollbackBody = await retryAfterRollback.json() as { version: string; terms_version: string };
+      assert.equal(retryAfterRollback.status, 200);
+      assert.equal(retryAfterRollbackBody.version, '2');
+      assert.equal(retryAfterRollbackBody.terms_version, '2');
+      assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', ['rollback_idempotency_update'])).rows[0].count, '1');
+      contractRecords.push({ path: '/v1/events/{event_id}/settings', method: 'PATCH', status: retryAfterRollback.status,
+        headers: { 'cache-control': retryAfterRollback.headers.get('cache-control'),
+          'x-fespay-contract-revision': retryAfterRollback.headers.get('x-fespay-contract-revision'),
+          'x-fespay-min-write-revision': retryAfterRollback.headers.get('x-fespay-min-write-revision') }, body: retryAfterRollbackBody });
+      assert.equal((await get(api, `/v1/events/${privateId}/settings`)).response.status, 401);
+      const participantEmail = 'participant@example.test';
+      const participantPassword = randomBytes(24).toString('hex');
+      assert.equal((await call('sign-up/email', { email: participantEmail, password: participantPassword, name: '参加者' })).status, 200);
+      assert.ok((await auth.handler(new Request(delivered[1]!))).status < 400);
+      const participantSignin = await call('sign-in/email', { email: participantEmail, password: participantPassword });
+      const participantCookie = participantSignin.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+      const participantSession = await auth.api.getSession({ headers: new Headers({ cookie: participantCookie }) });
+      assert.ok(participantSession);
+      const participantId = '00000000-0000-4000-8000-000000000041';
+      await owner.query('INSERT INTO public.accounts(id,auth_user_ref) VALUES($1,$2)', [participantId, participantSession.user.id]);
+      await owner.query(
+        'INSERT INTO public.account_profiles(id,account_id,email,email_verified_at,display_name) VALUES(gen_random_uuid(),$1,$2,clock_timestamp(),$3)',
+        [participantId, participantEmail, '参加者'],
+      );
+      await owner.query(
+        'INSERT INTO public.memberships(id,event_id,account_id,accepted_policy_version,joined_at) VALUES(gen_random_uuid(),$1,$2,2,clock_timestamp())',
+        [privateId, participantId],
+      );
+      const memberSettings = await get(api, `/v1/events/${privateId}/settings`, new Headers({ cookie: participantCookie }));
+      assert.equal(memberSettings.response.status, 200);
+      assert.equal((memberSettings.body as { participation_terms: string }).participation_terms, '更新後の試験用参加条件');
+      await owner.query('DELETE FROM public.memberships WHERE event_id=$1 AND account_id=$2', [privateId, participantId]);
+      const grantId = '00000000-0000-4000-8000-000000000042';
+      await owner.query(
+        'INSERT INTO public.grants(id,event_id,account_id,role,active,granted_by) VALUES($1,$2,$3,$5,true,$4)',
+        [grantId, privateId, participantId, ownerId, 'EVENT_OPERATOR'],
+      );
+      await owner.query(
+        'INSERT INTO public.grant_permissions(id,event_id,grant_id,account_id,permission) VALUES(gen_random_uuid(),$1,$2,$3,$4)',
+        [privateId, grantId, participantId, 'READ_REPORT'],
+      );
+      const grantSettings = await get(api, `/v1/events/${privateId}/settings`, new Headers({ cookie: participantCookie }));
+      assert.equal(grantSettings.response.status, 404);
+      const participantContextResponse = await api.request('/v1/auth/context', { headers: { cookie: participantCookie } });
+      const participantContext = await participantContextResponse.json() as { csrf_token: string };
+      const participantSessionBeforeReject = await owner.query('SELECT "updatedAt","expiresAt" FROM auth.session WHERE id=$1', [participantSession.session.id]);
+      const staffUpdate = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: {
+          cookie: participantCookie, origin: config.origin, 'content-type': 'application/json',
+          'x-csrf-token': participantContext.csrf_token, 'idempotency-key': 'settings-update-staff-denied-001',
+          'x-fespay-client-revision': '1',
+        }, body: JSON.stringify({ ...updateBody, expected_version: '4' }),
+      });
+      const staffUpdateBody = await staffUpdate.json() as { code: string };
+      assert.equal(staffUpdate.status, 404);
+      assert.equal(staffUpdateBody.code, 'RESOURCE_NOT_FOUND');
+      assert.equal(staffUpdate.headers.get('set-cookie'), null);
+      const participantSessionAfterReject = await owner.query('SELECT "updatedAt","expiresAt" FROM auth.session WHERE id=$1', [participantSession.session.id]);
+      assert.deepEqual(participantSessionAfterReject.rows[0], participantSessionBeforeReject.rows[0]);
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', staffUpdate, staffUpdateBody);
+      const privateSettingsQuery = await get(api, `/v1/events/${privateId}/settings?debug=1`, new Headers({ cookie: ownerCookie }));
+      assert.equal(privateSettingsQuery.response.status, 422);
+      assert.equal((privateSettingsQuery.body as { code: string }).code, 'VALIDATION_ERROR');
+      assert.equal((await get(api, '/v1/events/00000000-0000-4000-8000-000000000099/settings', new Headers({ cookie: ownerCookie }))).response.status, 404);
+
       const listed = await get(api, `/v1/events?${firstQuery}`);
       assert.equal(listed.response.status, 200);
       assert.equal(listed.response.headers.get('set-cookie'), null);
@@ -302,6 +743,22 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(preciseDetail.response.status, 200);
       assert.equal((preciseDetail.body as { public_policy: { charge_window: { starts_at: string; ends_at: string } } }).public_policy.charge_window.starts_at, '2027-04-30T15:00:00.123100Z');
       assert.equal((preciseDetail.body as { public_policy: { charge_window: { starts_at: string; ends_at: string } } }).public_policy.charge_window.ends_at, '2027-04-30T15:00:00.123900Z');
+      await owner.query('UPDATE public.auth_contexts SET privileged_mfa_verified_at=clock_timestamp() WHERE account_id=$1', [ownerId]);
+      const publishedUpdate = await api.request(`/v1/events/${publishedId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-published-propagation-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '3', participation_terms: '公開案内へ反映する試験条件' }),
+      });
+      assert.equal(publishedUpdate.status, 200);
+      const publishedUpdateBody = await publishedUpdate.json() as Record<string, unknown>;
+      assert.equal(publishedUpdateBody.version, '4');
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', publishedUpdate, publishedUpdateBody);
+      const refreshedPublicGuide = await get(api, `/v1/events/${publishedId}`);
+      assert.equal((refreshedPublicGuide.body as { terms_version: string }).terms_version, '3');
+      assert.equal((refreshedPublicGuide.body as { participation_terms: string }).participation_terms, '公開案内へ反映する試験条件');
+      assert.equal((refreshedPublicGuide.body as { public_policy: { version: string } }).public_policy.version, '4');
+      const refreshedPublicList = await get(api, `/v1/events?name=%E5%AD%A6%E5%9C%92%E7%A5%AD1&limit=1`);
+      assert.equal((refreshedPublicList.body as { items: Array<{ terms_version: string; public_policy: { version: string } }> }).items[0]?.terms_version, '3');
+      assert.equal((refreshedPublicList.body as { items: Array<{ terms_version: string; public_policy: { version: string } }> }).items[0]?.public_policy.version, '4');
 
       const privateAnonymous = await get(api, `/v1/events/${privateId}`);
       const nonexistentAnonymous = await get(api, '/v1/events/00000000-0000-4000-8000-000000000099');
@@ -381,12 +838,13 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
 
       const outsiderEmail = 'outsider@example.test';
       const outsiderPassword = randomBytes(24).toString('hex');
+      const outsiderVerificationIndex = delivered.length;
       const outsiderSignup = await auth.handler(new Request(config.origin + '/api/auth/sign-up/email', {
         method: 'POST', headers: { 'content-type': 'application/json', origin: config.origin },
         body: JSON.stringify({ email: outsiderEmail, password: outsiderPassword, name: 'Outsider' }),
       }));
       assert.equal(outsiderSignup.status, 200);
-      const outsiderVerification = await auth.handler(new Request(delivered[1]!));
+      const outsiderVerification = await auth.handler(new Request(delivered[outsiderVerificationIndex]!));
       assert.ok(outsiderVerification.status < 400);
       const outsiderSignin = await auth.handler(new Request(config.origin + '/api/auth/sign-in/email', {
         method: 'POST', headers: { 'content-type': 'application/json', origin: config.origin },
@@ -406,6 +864,14 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       );
       const outsiderPrivate = await get(api, `/v1/events/${privateId}`, new Headers({ cookie: outsiderCookie }));
       assert.deepEqual(errorSignature(outsiderPrivate), errorSignature(nonexistentAnonymous));
+      const outsiderSettingsBefore = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [outsiderSession.session.id])).rows[0].updatedAt as Date;
+      const outsiderSettings = await get(api, `/v1/events/${privateId}/settings`, new Headers({ cookie: outsiderCookie }));
+      assert.equal(outsiderSettings.response.status, 404);
+      assert.equal(outsiderSettings.response.headers.get('set-cookie'), null);
+      const nonexistentSettings = await get(api, '/v1/events/00000000-0000-4000-8000-000000000099/settings', new Headers({ cookie: ownerCookie }));
+      assert.deepEqual(errorSignature(outsiderSettings), errorSignature(nonexistentSettings));
+      const outsiderSettingsAfter = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [outsiderSession.session.id])).rows[0].updatedAt as Date;
+      assert.equal(outsiderSettingsAfter.getTime(), outsiderSettingsBefore.getTime());
       const outsiderSessionBefore = (await owner.query('SELECT "updatedAt" FROM auth.session WHERE id=$1', [outsiderSession.session.id])).rows[0].updatedAt as Date;
       await owner.query('UPDATE auth.session SET "updatedAt"=clock_timestamp()-interval \'6 days\' WHERE id=$1', [outsiderSession.session.id]);
       assert.equal((await get(api, `/v1/events/${privateId}`, new Headers({ cookie: outsiderCookie }))).response.status, 404);
