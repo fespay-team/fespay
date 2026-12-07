@@ -22,6 +22,8 @@ export function createChargeWorkspace(storage: RecoveryStorage) {
     const notify = () => {
       let locked = false, eventId: string | undefined;
       try { const records = recovery.records(); locked = records.length > 0; eventId = records[0]?.eventId; } catch { locked = true; }
+      const local = [...controllers.values()].map(c => c.getSnapshot()).find(s => s.locked && s.recoveryRecord);
+      eventId = local?.recoveryRecord?.eventId ?? eventId;
       locked ||= [...controllers.values()].some(c => c.getSnapshot().locked || c.getSnapshot().busy);
       if (snapshot.locked !== locked || snapshot.eventId !== eventId) { snapshot = { locked, eventId }; for (const listener of listeners) listener(); }
     };

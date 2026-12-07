@@ -51,6 +51,7 @@ export function createChargeRecovery(actorId: string, storage: RecoveryStorage, 
   };
   return {
     records: () => structuredClone(read().records), waits,
+    matches: (record: ChargeRecoveryRecord) => same(read().records.find(r => r.id === record.id), record),
     put(record: ChargeRecoveryRecord, expected?: ChargeRecoveryRecord) {
       if (record.actorId !== actorId) throw new Error('Actor mismatch');
       write(j => {

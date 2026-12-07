@@ -9,6 +9,7 @@
 | [認証手段一覧](auth-identity-list.md) | PR #23、公開UUID/本人分離/旧DBからの補完。実Googleの合格を含まない |
 | [M04チャージfixture](reports/2026-12-03-management-charge-fixture.md) | FEの状態遷移・実Chrome・タブ終了復帰の部分確認。実API・実現金・正式ATの合格を含まない |
 | [M04の429・保存競合](reports/2026-12-03-management-charge-concurrency.md) | PR #51追加指摘の修正前再現、並行応答・別タブ保存・実時間待機。正式ATは未実施 |
+| [M04の結果照会・停止・取消拒否復帰](reports/2026-12-07-management-charge-review.md) | PR #51のnatuki53指摘3件。修正前HEADでの再現、controller/画面・実Chromeの部分検証。正式ATは未実施 |
 
 現在の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
 

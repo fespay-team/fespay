@@ -115,7 +115,7 @@ test('malformed final-result DTOs cannot authorize acknowledgement, clear cash o
     { status: 'UNKNOWN', transaction: {}, checked_at: new Date().toISOString() },
   ]) {
     f.fixture.adapter.getMyTransactionResultByKey = async () => malformed as ChargeResult;
-    await f.controller.confirm(); f.controller.acknowledgeRejection(); await f.controller.prepare();
+    await f.controller.confirm(); await f.controller.acknowledgeRejection(); await f.controller.prepare();
     assert.equal(f.controller.getSnapshot().rejected, false); assert.equal(f.recovery.records()[0].key, record.key);
     assert.equal(f.fixture.inspect().writes, 1);
   }
@@ -192,25 +192,25 @@ test('a final rejection does not clear received cash or allow a new request; cur
   const f = chargeSetup(t); await f.prepare(); await f.receive(); f.fixture.setScenario('conflict'); await f.controller.complete();
   const record = f.recovery.records()[0]; await f.controller.confirm();
   assert.equal(f.controller.getSnapshot().rejected, true); assert.equal(f.controller.getSnapshot().cash, 'received');
-  assert.equal(f.controller.getSnapshot().charge?.version, '2'); f.controller.acknowledgeRejection(); f.controller.another();
+  assert.equal(f.controller.getSnapshot().charge?.version, '2'); await f.controller.acknowledgeRejection(); f.controller.another();
   await f.controller.complete(); assert.equal(f.fixture.inspect().writes, 2); assert.equal(f.recovery.records()[0].key, record.key);
 });
 
 test('unreceived final prepare rejection requires explicit acknowledgement before a new QR request', async t => {
   const f = chargeSetup(t); f.fixture.setScenario('closed'); await f.prepare(); await f.controller.confirm();
   assert.equal(f.controller.getSnapshot().rejected, true); assert.equal(f.controller.getSnapshot().locked, true);
-  f.controller.acknowledgeRejection(); assert.equal(f.controller.getSnapshot().locked, false);
+  await f.controller.acknowledgeRejection(); assert.equal(f.controller.getSnapshot().locked, false);
   f.fixture.setScenario('normal'); await f.prepare(); assert.equal(f.controller.getSnapshot().status, 'prepared');
 });
 
 test('reload of a rejected preparation requires explicit nonreceipt before acknowledgement; UNKNOWN never allows that shortcut', async t => {
   const f = chargeSetup(t, false); f.fixture.setScenario('closed'); await f.prepare(); f.leases[0].release();
   const c = f.build(); await c.load(); assert.equal(c.getSnapshot().rejected, true); assert.equal(c.getSnapshot().cash, 'unknown');
-  c.acknowledgeRejection(); assert.equal(f.recovery.records().length, 1);
-  c.confirmRejectedUnreceived(); assert.equal(c.getSnapshot().cash, 'unreceived'); c.acknowledgeRejection(); assert.equal(f.recovery.records().length, 0);
+  await c.acknowledgeRejection(); assert.equal(f.recovery.records().length, 1);
+  await c.confirmRejectedUnreceived(); assert.equal(c.getSnapshot().cash, 'unreceived'); await c.acknowledgeRejection(); assert.equal(f.recovery.records().length, 0);
   f.fixture.setScenario('normal'); c.edit(await f.fixture.issueFixtureToken(eventIds[0]), '1000'); await c.resolve();
   f.fixture.setScenario('unknown'); await c.prepare(); f.leases[1].release();
-  const unknown = f.build(); await unknown.load(); unknown.confirmRejectedUnreceived(); unknown.acknowledgeRejection();
+  const unknown = f.build(); await unknown.load(); await unknown.confirmRejectedUnreceived(); await unknown.acknowledgeRejection();
   assert.equal(unknown.getSnapshot().cash, 'unknown'); assert.equal(f.recovery.records().length, 1);
 });
 
@@ -220,7 +220,7 @@ test('a permanently rejected duplicate can finish only after explicitly acknowle
   await f.controller.complete(); await f.controller.confirm();
   assert.equal(f.controller.getSnapshot().rejected, true); assert.equal(f.controller.getSnapshot().locked, true);
   assert.equal(f.controller.getSnapshot().charge?.status, 'SUCCEEDED');
-  f.controller.acknowledgeRejection(); assert.equal(f.controller.getSnapshot().status, 'succeeded'); assert.equal(f.controller.getSnapshot().locked, false);
+  await f.controller.acknowledgeRejection(); assert.equal(f.controller.getSnapshot().status, 'succeeded'); assert.equal(f.controller.getSnapshot().locked, false);
   assert.equal((f.controller.getSnapshot().charge as { transaction_id: string }).transaction_id, (success as { transaction_id: string }).transaction_id);
   assert.equal(f.fixture.inspect().transactions.length, 1);
 });

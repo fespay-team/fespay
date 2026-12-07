@@ -10,6 +10,7 @@ export interface ChargeState {
   cash: 'unreceived' | 'received' | 'unknown'; reviewed: boolean; busy: boolean; locked: boolean;
   message: string; requestId?: string; storageError?: string; retryAt?: number;
   pendingOperation?: ChargeOperation; canRetry: boolean; rejected: boolean; accessBlocked: boolean;
+  recoveryRecord?: ChargeRecoveryRecord; queryOnly: boolean; canConfirmRejectedUnreceived: boolean;
   records: ChargeRecoveryRecord[]; charges: Charge[]; listError?: string;
 }
 export function createChargeController(options: {
@@ -20,8 +21,9 @@ export function createChargeController(options: {
   const listeners = new Set<() => void>();
   const foreground = options.foreground ?? (() => typeof document === 'undefined' || !document.hidden);
   let state: ChargeState = { status: 'input', token: '', amount: '', cash: 'unreceived', reviewed: false, busy: false, locked: false,
-    message: '', canRetry: false, rejected: false, accessBlocked: false, records: [], charges: [] };
+    message: '', canRetry: false, rejected: false, accessBlocked: false, queryOnly: false, canConfirmRejectedUnreceived: false, records: [], charges: [] };
   let record: ChargeRecoveryRecord | undefined, attempt: Attempt | undefined;
+  let cashLease = false, detached = false;
   let writeFlight: Attempt | undefined, reading = false, timedOut = false, initialized = false, sequence = 0;
   let firstUncertainAt = performance.now();
   const waitReceipts = new Map<string, { receipt: ChargeWait; deadline: number }>();
@@ -32,7 +34,8 @@ export function createChargeController(options: {
     const next = { ...state, ...patch };
     state = { ...next, busy: reading || (!!writeFlight && !timedOut), locked: !!record || !!attempt || !!next.storageError,
       pendingOperation: attempt?.record.operation, canRetry: attempt?.outcome === 'rate-limited' && !!attempt.body,
-      rejected: attempt?.outcome === 'rejected' };
+      rejected: attempt?.outcome === 'rejected', recoveryRecord: record, queryOnly: detached && !cashLease };
+    state.canConfirmRejectedUnreceived = canConfirmNonreceipt();
     for (const listener of listeners) listener();
     options.changed?.();
   };
@@ -40,8 +43,25 @@ export function createChargeController(options: {
     try { change(); state = { ...state, records: recovery.records(), storageError: undefined }; return true; }
     catch { publish({ storageError: '復帰情報を保存・読取できません。新しい現金操作を停止しています。', message: '復帰記録を確認できません。未確認の要求を消去せず、管理者へ確認してください。' }); return false; }
   };
-  const put = (next: ChargeRecoveryRecord) => { if (!stored(() => recovery.put(next, record))) return false; record = next; return true; };
-  const forget = () => { if (record && !stored(() => recovery.remove(record!))) return false; record = undefined; return true; };
+  const put = (next: ChargeRecoveryRecord) => {
+    if (record && detached && !cashLease) {
+      if (next.id !== record.id || next.key !== record.key || next.operation !== record.operation) return false;
+      record = next; return true; // Query-only reference: never recreate or replace another tab's journal.
+    }
+    if (!stored(() => recovery.put(next, record))) return false; record = next; return true;
+  };
+  const forget = () => {
+    if (record && !(detached && !cashLease) && !stored(() => recovery.remove(record!))) return false;
+    record = undefined; detached = false; return true;
+  };
+  function canConfirmNonreceipt(ignoreBusy = false) {
+    if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.cash !== 'unknown' || detached || state.storageError || state.accessBlocked || (!ignoreBusy && state.busy) || waiting()) return false;
+    const access = options.access(), charge = state.charge;
+    if (chargeAccessMessage(access, actorId, eventId, true)) return false;
+    return (record?.operation === 'prepareCharge' && !charge && hasCashPermission(access.authority, eventId, 'CHARGE')) ||
+      (record?.operation === 'cancelUnreceivedCharge' && charge?.status === 'PREPARED' && charge.charge_id === record.chargeId && charge.event_id === eventId &&
+        (hasCashPermission(access.authority, eventId, 'CORRECT_CASH') || (charge.assigned_operator_account_id === actorId && hasCashPermission(access.authority, eventId, 'CHARGE'))));
+  }
   const mergeWaits = () => {
     for (const receipt of recovery.waits(eventId)) {
       if (!waitReceipts.has(receipt.id)) waitReceipts.set(receipt.id, { receipt, deadline: chargeDeadline(receipt.seconds, performance.now()) });
@@ -53,9 +73,12 @@ export function createChargeController(options: {
   const syncRecovery = () => {
     let current: ChargeRecoveryRecord | undefined;
     if (!stored(() => { current = recovery.records().find(r => r.eventId === eventId); mergeWaits(); })) return false;
+    if (record && (detached || !current || current.id !== record.id || (cashLease && JSON.stringify(current) !== JSON.stringify(record)))) {
+      detached = true; return !waiting(); // Retain the old query/cash facts; absence is not noncommit.
+    }
     // Removal by another tab is not proof of a cash outcome: keep our unresolved request for GET.
     if (!current || JSON.stringify(current) === JSON.stringify(record)) return !waiting();
-    record = current; attempt = current.phase === 'pending' ? { record: current, outcome: 'uncertain' } : undefined;
+    record = current; detached = false; attempt = current.phase === 'pending' ? { record: current, outcome: 'uncertain' } : undefined;
     sequence++; firstUncertainAt = performance.now();
     publish({ status: 'checking', token: '', target: undefined, qrExpiresAt: undefined, charge: undefined, transaction: undefined,
       amount: '', cash: 'unknown', reviewed: false, message: '別タブの復帰記録を確認しました。排他解除は未成立を意味しません。元キー・準備IDで確認し、現金状態を推測しないでください。' });
@@ -89,7 +112,7 @@ export function createChargeController(options: {
     expireWait();
     if (waiting()) {
       if (Number.isFinite(state.retryAt)) timer = setTimeout(schedule, Math.min(state.retryAt! - performance.now(), 2147483647));
-    } else if (attempt?.outcome === 'uncertain' && !state.accessBlocked && !reading && foreground() && !chargeAccessMessage(options.access(), actorId, eventId)) {
+    } else if (!detached && attempt?.outcome === 'uncertain' && !state.accessBlocked && !reading && foreground() && !chargeAccessMessage(options.access(), actorId, eventId)) {
       timer = setTimeout(() => { if (foreground()) void controller.confirm(); else schedule(); }, performance.now() - firstUncertainAt < 30000 ? 2000 : 5000);
     }
   };
@@ -137,7 +160,7 @@ export function createChargeController(options: {
       if (!confirmedCommand && attempt) { publish({ charge, status: 'checking', message: '現在のチャージ状態を取得しました。元の要求の結果照会を続けてください。' }); return; }
       if (confirmedCommand && record?.operation === 'cancelUnreceivedCharge' && charge.status !== 'CANCELLED') throw new Error('取消要求の結果を確認できません。');
       const ownedRecord = !!record, removed = forget(); attempt = undefined; sequence++;
-      if (ownedRecord && removed) lease.release();
+      if (ownedRecord && removed) { cashLease = false; lease.release(); }
       publish({ charge, target: charge.target, amount: charge.amount, token: '', status: charge.status === 'SUCCEEDED' ? 'succeeded' : 'cancelled',
         cash: charge.cash_received_confirmed ? 'received' : state.cash,
         message: charge.status === 'SUCCEEDED' ? 'チャージ成立を正本で確認しました。現金の再受領は不要です。' : charge.cash_returned_confirmed ? '受領後の現金返却が記録された取消です。もう一度返却しないでください。' : '現金未受領の取消を正本で確認しました。残高は変わりません。' });
@@ -160,8 +183,10 @@ export function createChargeController(options: {
     if (state.busy || reading || waiting() || !preflight()) return;
     expireWait(); reading = true; clearTimer(); const ticket = sequence; publish({});
     try {
-      if (record && !(await claim())) return;
       if (!syncRecovery() || ticket !== sequence || !preflight()) return;
+      if (record && !detached && !(await claim())) return;
+      if (!syncRecovery() || ticket !== sequence || !preflight()) return;
+      if (detached && !cashLease) lease.release();
       await action(ticket); if (!chargeAccessMessage(options.access(), actorId, eventId)) publish({ accessBlocked: false });
     } catch (error) {
       // A stale financial response cannot replace data, but its actor/event Retry-After still applies.
@@ -169,14 +194,14 @@ export function createChargeController(options: {
         failed(error); if (ticket === sequence && failurePrefix) publish({ message: `${failurePrefix} ${state.message}` });
       }
     }
-    finally { reading = false; if (!record) lease.release(); publish({}); schedule(); }
+    finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); }
   };
   const send = async (original: Attempt) => {
     if (!original.body || waiting() || state.busy || state.storageError || !preflight(true, original.record.operation === 'prepareCharge')) return;
     expireWait();
     syncRecovery();
     if (waiting() && attempt === original) { original.outcome = 'rate-limited'; publish({ message: '共有された待機期限まで送信を止めています。期限後に保持した元の本文・キーで手動再試行してください。' }); }
-    if (state.storageError || waiting() || attempt !== original) return;
+    if (state.storageError || detached || waiting() || attempt !== original) return;
     if (original.record.operation === 'completeCharge' && state.charge?.assigned_operator_account_id !== actorId) return;
     if (!mutationAllowed(original.record.operation)) return;
     writeFlight = original; timedOut = false; clearTimer(); publish({ status: 'checking', requestId: undefined });
@@ -203,21 +228,22 @@ export function createChargeController(options: {
     }
   };
   const start = async (operation: ChargeOperation, body: ChargeBody) => {
-    if (state.busy || waiting() || attempt || state.storageError || !preflight(true, operation === 'prepareCharge')) return;
+    if (state.busy || waiting() || detached || attempt || state.storageError || !preflight(true, operation === 'prepareCharge')) return;
     if (!mutationAllowed(operation)) return;
     // Set the synchronous guard before awaiting the cross-tab lock.
     reading = true; publish({});
     try {
       if (!(await claim()) || !preflight(true, operation === 'prepareCharge')) return;
-      if (!syncRecovery()) return;
+      if (!syncRecovery() || detached) return;
       const records = recovery.records();
       if (records.some(r => r.id !== record?.id)) { publish({ message: '別の未確認要求が残っています。元のイベント・要求の結果を先に確認してください。' }); return; }
       const next: ChargeRecoveryRecord = { id: record?.id ?? crypto.randomUUID(), actorId, eventId, operation, key: crypto.randomUUID(),
         ...(state.charge ? { chargeId: state.charge.charge_id } : {}), phase: 'pending' };
       if (!put(next)) { if (!record) lease.release(); return; }
+      cashLease = true;
       attempt = { record: next, body: structuredClone(body), outcome: 'uncertain' }; sequence++; firstUncertainAt = performance.now();
     } catch { stored(() => { throw new Error('Recovery unavailable'); }); }
-    finally { reading = false; if (!record) lease.release(); publish({}); }
+    finally { reading = false; if (!cashLease) lease.release(); publish({}); }
     if (attempt?.record.operation === operation) await send(attempt);
   };
   stored(() => {
@@ -253,15 +279,16 @@ export function createChargeController(options: {
     },
     review(value: boolean) { if (state.charge?.status === 'PREPARED' && !attempt && !state.busy) publish({ reviewed: value }); },
     async observeCash(cash: 'received' | 'unreceived') {
-      if (state.charge?.status !== 'PREPARED' || attempt || state.busy || state.storageError || waiting() || !state.reviewed || !preflight(true) || !hasCashPermission(options.access().authority, eventId, 'CHARGE')) return;
+      if (state.charge?.status !== 'PREPARED' || attempt || detached || state.busy || state.storageError || waiting() || !state.reviewed || !preflight(true) || !hasCashPermission(options.access().authority, eventId, 'CHARGE')) return;
       reading = true; publish({});
       try {
         if (!(await claim()) || !preflight(true)) return;
-        if (!syncRecovery() || state.charge?.status !== 'PREPARED') return;
+        if (!syncRecovery() || detached || !record || !recovery.matches(record) || state.charge?.status !== 'PREPARED') return;
         if (state.charge.assigned_operator_account_id !== actorId) { publish({ message: '割当担当者が一致しません。現金受領の確定は行えません。' }); return; }
         if (state.cash === 'received' && cash === 'unreceived') return;
+        cashLease = true;
         publish({ cash, message: cash === 'received' ? '現金受領を確認しました。同じ準備・同額を確定してください。画面を切り替えないでください。' : '現金未受領を明示確認しました。未受領取消ができます。' });
-      } finally { reading = false; publish({}); }
+      } finally { reading = false; if (!cashLease) lease.release(); publish({}); }
     },
     async complete() {
       const charge = state.charge;
@@ -275,12 +302,13 @@ export function createChargeController(options: {
       await start('cancelUnreceivedCharge', { expected_version: charge.version, cash_not_received_confirmed: true, reason });
     },
     async retryOriginal() {
-      if (attempt?.outcome !== 'rate-limited' || !attempt.body || state.busy || state.storageError || waiting() || !preflight(true)) return;
+      if (attempt?.outcome !== 'rate-limited' || !attempt.body || detached || state.busy || state.storageError || waiting() || !preflight(true)) return;
       const original = attempt;
       reading = true; publish({});
       let owned = false;
       try { owned = await claim(); } finally { reading = false; publish({}); }
-      if (owned && syncRecovery() && attempt === original) await send(original);
+      try { if (owned && syncRecovery() && attempt === original) await send(original); }
+      finally { if (!cashLease) lease.release(); }
     },
     async refresh() {
       if (!record?.chargeId) return;
@@ -296,6 +324,9 @@ export function createChargeController(options: {
       if (record.phase === 'prepared' && !attempt) { await controller.refresh(); return; }
       const original = attempt, current = record;
       await readTask(async ticket => {
+        // A new lookup must establish both proofs again; an old GET is insufficient after a failed/unknown lookup.
+        if (original) original.rejectionRead = false;
+        publish({});
         const result = verifyChargeResult(await adapter.getMyTransactionResultByKey(eventId, current.operation, current.key!));
         if (ticket !== sequence || record?.key !== current.key || !preflight()) return;
         if (result.status === 'REJECTED') {
@@ -306,7 +337,7 @@ export function createChargeController(options: {
             const charge = checkResource(await adapter.getCharge(eventId, current.chargeId));
             if (ticket !== sequence || !preflight()) return;
             if (original) original.rejectionRead = true;
-            publish({ charge });
+            publish({ charge, target: charge.target, amount: charge.amount });
           }
         } else if (result.status === 'SUCCEEDED') {
           let chargeId = current.chargeId;
@@ -328,25 +359,45 @@ export function createChargeController(options: {
         }
       });
     },
-    acknowledgeRejection() {
+    async acknowledgeRejection() {
       if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.busy || !preflight()) return;
-      if (state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) {
-        const charge = state.charge; attempt = undefined;
-        displayResource(charge, false);
-        publish({ message: `元の要求の最終拒否と、同じ準備の既存${charge.status === 'SUCCEEDED' ? '成立' : '取消'}結果を確認しました。新しい金銭処理は行っていません。` });
-        return;
-      }
-      if (state.cash !== 'unreceived') return;
-      if (state.charge?.status === 'PREPARED' && record) {
-        if (!put({ ...record, phase: 'prepared' })) return;
-        attempt = undefined; sequence++; publish({ status: 'prepared', reviewed: false, message: '最終拒否と現在の準備を確認しました。対象・現金を再確認して操作してください。' });
-      } else if (!state.charge && forget()) {
-        attempt = undefined; sequence++; lease.release(); publish({ status: 'input', token: '', target: undefined, message: '最終拒否を確認しました。新しい受付情報を入力できます。' });
-      }
+      const original = attempt; reading = true; publish({});
+      try {
+        if (!(detached && state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) && !(await claim())) return;
+        if (attempt !== original || !syncRecovery() || !preflight()) return;
+        if (state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) {
+          const charge = state.charge; attempt = undefined;
+          displayResource(charge, false);
+          publish({ message: `元の要求の最終拒否と、同じ準備の既存${charge.status === 'SUCCEEDED' ? '成立' : '取消'}結果を確認しました。新しい金銭処理は行っていません。` });
+          return;
+        }
+        if (state.cash !== 'unreceived' || detached || !record || !recovery.matches(record) || !preflight(true)) return;
+        if (state.charge?.status === 'PREPARED' && record) {
+          if (!mutationAllowed('cancelUnreceivedCharge')) return;
+          if (!put({ ...record, phase: 'prepared' })) return;
+          cashLease = true; attempt = undefined; sequence++; publish({ status: 'prepared', reviewed: false, message: '最終拒否と現在の準備を確認しました。対象・現金を再確認して操作してください。' });
+        } else if (!state.charge && forget()) {
+          attempt = undefined; sequence++; cashLease = false; lease.release(); publish({ status: 'input', token: '', target: undefined, message: '最終拒否を確認しました。新しい受付情報を入力できます。' });
+        }
+      } catch (error) { failed(error); }
+      finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); }
     },
-    confirmRejectedUnreceived() {
-      if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || record?.operation !== 'prepareCharge' || state.charge || state.cash !== 'unknown' || state.busy || !preflight()) return;
-      publish({ cash: 'unreceived', message: '最終拒否済みの準備要求について現金未受領を明示確認しました。拒否内容を確認してから新しい受付へ進めます。' });
+    async confirmRejectedUnreceived() {
+      if (!canConfirmNonreceipt() || !preflight(true)) return;
+      const original = attempt, ticket = sequence; reading = true; publish({});
+      try {
+        if (!(await claim()) || !syncRecovery() || detached || attempt !== original || ticket !== sequence || !record || !recovery.matches(record) || !preflight(true) || !canConfirmNonreceipt(true)) return;
+        if (record.operation === 'cancelUnreceivedCharge') {
+          original!.rejectionRead = false;
+          const charge = checkResource(await adapter.getCharge(eventId, record.chargeId!));
+          if (!syncRecovery() || detached || attempt !== original || ticket !== sequence || !record || !recovery.matches(record) || !preflight(true)) return;
+          publish({ charge, target: charge.target, amount: charge.amount }); original!.rejectionRead = true;
+          if (charge.status !== 'PREPARED' || !mutationAllowed('cancelUnreceivedCharge')) { publish({ message: '現在の正本が未受領取消へ戻れる準備状態ではありません。現金の状態を変更していません。' }); return; }
+        }
+        cashLease = true;
+        publish({ cash: 'unreceived', message: '元要求の最終拒否と現金未受領を明示確認しました。拒否内容を確認してから準備の操作へ戻れます。' });
+      } catch (error) { failed(error); }
+      finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); }
     },
     async list() {
       await readTask(async ticket => {
@@ -378,6 +429,7 @@ export function createChargeController(options: {
           const next: ChargeRecoveryRecord = { id: current.charge_id, actorId, eventId, operation: 'prepareCharge', chargeId: current.charge_id, phase: 'prepared' };
           // Resource reference only: opening an item never invents a submitted key.
           if (!put(next)) return;
+          cashLease = true;
         }
         displayResource(current, false, true);
       });

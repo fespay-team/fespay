@@ -1,8 +1,8 @@
 import { ManagementReadError } from './adapter';
 import type { Charge, ChargeAdapter, ChargeBody, ChargeOperation, ChargeResult, ChargeTransaction, ParticipantPreview } from './chargeContracts';
 import { hasCashPermission, validChargeAmount, validChargeVersion, type ChargeAccess } from './chargeModel';
-import { checkedAt, events } from './fixtures';
-import type { TimeWindow } from './contracts';
+import { checkedAt, events, suspensions } from './fixtures';
+import type { Suspension, TimeWindow } from './contracts';
 
 export const chargeScenarios = [
   ['normal', '通常の成立'], ['pending', '202 → fixture内の遅延成立'], ['lost-response', 'COMMIT後の応答切断'],
@@ -34,6 +34,7 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
   const clockStart = performance.now();
   const now = options.now ?? (() => Date.parse(checkedAt) + performance.now() - clockStart);
   let scenario: ChargeScenario = 'normal';
+  let currentSuspensions: readonly Suspension[] = structuredClone(suspensions);
   const requests = new Map<string, RequestRecord>(), charges = new Map<string, Charge>(), tokens = new Map<string, TokenRecord>();
   const transactions = new Map<string, ChargeTransaction>(), balances = new Map<string, bigint>();
   const usedFaults = new Set<string>(), workers = new Set<ReturnType<typeof setTimeout>>();
@@ -62,6 +63,9 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
   const checkWindow = async (eventId: string) => {
     const window = options.window ? await options.window(eventId) : events.find(e => e.event_id === eventId)?.public_policy.charge_window;
     if (!window || scenario === 'closed' || now() < Date.parse(window.starts_at) || now() >= Date.parse(window.ends_at)) throw fail(409, 'INVALID_STATE', 'チャージ受付期間外です。受領済みの現金は管理者へ確認してください。');
+  };
+  const checkSuspension = (eventId: string) => {
+    if (currentSuspensions.some(s => s.event_id === eventId && s.scope === 'EVENT' && s.active)) throw fail(409, 'INVALID_STATE', 'イベント全体の緊急停止中です。新規準備・付与は行いません。受領済みの現金は再受領・即返却せず管理者へ確認してください。');
   };
   const once = (identity: string) => { if (usedFaults.has(identity)) return false; usedFaults.add(identity); return true; };
   const readFault = (identity: string) => {
@@ -115,11 +119,13 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
     requests.set(identity, request);
     try {
       if (operation === 'prepareCharge') {
+        checkSuspension(eventId);
         const token = tokens.get(await hash((body as import('./chargeContracts').PrepareCharge).identity_token));
         await checkWindow(eventId);
         if (!token || token.eventId !== eventId || token.purpose !== 'RECEPTION_IDENTITY') throw fail(409, 'INVALID_STATE', '受付用途とイベントを確認できません。');
         request.commit = () => {
           const currentAuthority = principal(eventId, true, true);
+          checkSuspension(eventId);
           if (currentAuthority.accountId !== actor || !hasCashPermission(currentAuthority, eventId, 'CHARGE')) throw fail(403, 'FORBIDDEN', '現在の担当者・チャージ権限が一致しません。');
           if (token.consumed) throw fail(409, 'TOKEN_CONSUMED', '受付QRは使用済みです。元の準備を確認してください。');
           if (now() >= token.expiresAt) throw fail(409, 'TOKEN_EXPIRED', '受付QRが期限切れです。');
@@ -129,9 +135,11 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
           token.consumed = true; charges.set(id, charge); request.chargeId = id;
         };
       } else {
+        if (operation === 'completeCharge') checkSuspension(eventId);
         await checkWindowForOperation();
         request.commit = () => {
           const a = principal(eventId, true), current = find(eventId, chargeId!);
+          if (operation === 'completeCharge') checkSuspension(eventId);
           if (a.accountId !== actor) throw fail(403, 'FORBIDDEN', '担当者が一致しません。');
           if (operation === 'completeCharge' && (current.assigned_operator_account_id !== actor || !hasCashPermission(a, eventId, 'CHARGE'))) throw fail(403, 'FORBIDDEN', '現在のチャージ権限を持つ割当担当者だけが確定できます。');
           if (operation === 'cancelUnreceivedCharge' && !hasCashPermission(a, eventId, 'CORRECT_CASH') && (current.assigned_operator_account_id !== actor || !hasCashPermission(a, eventId, 'CHARGE'))) throw fail(403, 'FORBIDDEN', '未受領取消の権限がありません。');
@@ -213,6 +221,8 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
   };
   return {
     adapter, setScenario(value: ChargeScenario) { scenario = value; usedFaults.clear(); },
+    /** Fixture metadata, not an extra business API or persisted cash state. */
+    setSuspensions(value: readonly Suspension[]) { currentSuspensions = structuredClone(value); },
     async issueFixtureToken(eventId: string, purpose = 'RECEPTION_IDENTITY', subject: ParticipantPreview = {
       account_id: '00000004-0000-4000-8000-000000000100', display_name: 'デモ来場者', verification_code: 'DEMO-1042',
     }) {

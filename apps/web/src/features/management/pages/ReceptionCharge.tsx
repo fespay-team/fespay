@@ -15,7 +15,7 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
   const readMessage = chargeAccessMessage(access, actorId, event.event_id);
   const sendMessage = chargeAccessMessage(access, actorId, event.event_id, true);
   const canRead = !readMessage, waiting = state.retryAt !== undefined;
-  const disabled = state.busy || waiting || !!state.storageError || !!sendMessage || state.accessBlocked;
+  const disabled = state.busy || waiting || !!state.storageError || !!sendMessage || state.accessBlocked || state.queryOnly;
   const charge = canRead && !state.accessBlocked ? state.charge : undefined;
   const target = canRead && !state.accessBlocked ? state.target : undefined;
   const pending = state.pendingOperation !== undefined;
@@ -93,14 +93,15 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
       {charge.status === 'INVESTIGATING' && <p role="alert">案件ID：{charge.case_id}。調査解決・再確定・現金返却は今回の実装対象外です。管理者へ確認してください。</p>}
       {charge.status === 'CANCELLED' && <p>{charge.cash_returned_confirmed ? '受領後返却済みです。再返却はしないでください。' : '未受領取消です。残高付与はありません。'}</p>}
     </section>}
-    {(pending || state.records.some(r => r.eventId === event.event_id)) && <section className="mg-panel" aria-labelledby="charge-recovery-title"><h2 id="charge-recovery-title">元の要求・準備の結果確認</h2>
+    {(pending || state.recoveryRecord) && <section className="mg-panel" aria-labelledby="charge-recovery-title"><h2 id="charge-recovery-title">元の要求・準備の結果確認</h2>
       <p>処理中・結果不明は失敗を意味しません。現金の再受領・即返却・別IDでの付与を行わないでください。</p>
-      <p className="mg-note">10秒未応答で確認中。前面・オンライン時に元キーGETを最初30秒は2秒、その後5秒間隔で照会します。2分後も未確認記録を残し、この手動照会を利用できます。</p>
+      {state.queryOnly && state.recoveryRecord && <p className="mg-charge-id">この画面の照会対象：{state.recoveryRecord.operation} ／ {state.recoveryRecord.chargeId ?? '準備ID未受信'}（照会専用）</p>}
+      <p className="mg-note">{state.queryOnly ? '他タブ由来の古い記録を照会専用で保持しています。共有記録の消失は未成立を意味しません。自動ポーリングは止め、手動で元の要求を確認できます。' : '10秒未応答で確認中。前面・オンライン時に元キーGETを最初30秒は2秒、その後5秒間隔で照会します。2分後も未確認記録を残し、この手動照会を利用できます。'}</p>
       <div className="mg-charge-actions"><button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.confirm()}>元の要求の結果を照会</button>
-        {state.records.some(r => r.eventId === event.event_id && r.chargeId) && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.refresh()}>準備IDで正本を取得</button>}
+        {state.recoveryRecord?.chargeId && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.refresh()}>準備IDで正本を取得</button>}
         {state.canRetry && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.retryOriginal()}>保持した同じ本文・キーで再試行</button>}
-        {state.rejected && state.cash === 'unknown' && !charge && state.pendingOperation === 'prepareCharge' && <button className="mg-button" type="button" disabled={disabled} onClick={() => controller.confirmRejectedUnreceived()}>現金未受領を明示確認（最終拒否済み）</button>}
-        {state.rejected && (state.cash === 'unreceived' || (charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status))) && <button className="mg-button" type="button" disabled={disabled} onClick={() => controller.acknowledgeRejection()}>{charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status) ? '既存の成立・取消結果を確認して終了' : '最終拒否と未受領を確認して続ける'}</button>}</div>
+        {state.canConfirmRejectedUnreceived && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.confirmRejectedUnreceived()}>現金未受領を明示確認（最終拒否済み）</button>}
+        {state.rejected && (state.cash === 'unreceived' || (charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status))) && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.acknowledgeRejection()}>{charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status) ? '既存の成立・取消結果を確認して終了' : '最終拒否と未受領を確認して続ける'}</button>}</div>
     </section>}
     {['succeeded', 'cancelled'].includes(state.status) && <button className="mg-button" type="button" disabled={state.locked || state.busy || !canRead} onClick={() => controller.another()}>次の受付へ</button>}
     <section className="mg-panel" aria-labelledby="charge-list-title"><h2 id="charge-list-title">担当分の未確認・未完了一覧</h2>

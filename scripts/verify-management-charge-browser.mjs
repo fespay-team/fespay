@@ -129,6 +129,72 @@ try {
     evidence.push({ case: 'two-native-tabs', secondMutationBlocked: true, lockReleasedOnlyAfterResolution: true }); await first.close(); await second.close();
   }
   {
+    const first = await page(), second = await page(320); await first.prepare();
+    await second.wait(`!!document.querySelector('#charge-recovery-title')`, 'imported query');
+    await first.receipt(); await first.click('同額のチャージを確定');
+    await first.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'source first visitor success');
+    await second.click('元の要求の結果を照会');
+    await second.wait(`document.body.innerText.includes('照会専用で保持')`, 'stale lookup is query only');
+    await second.screenshot('stale-query-320.png');
+    await first.click('次の受付へ'); await first.prepare('700');
+    await second.click('元の要求の結果を照会');
+    await first.receipt(); await first.click('同額のチャージを確定');
+    await first.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'source next visitor not blocked by stale lookup');
+    assert.equal(await first.evaluate('window.qaKeys.size'), 4); assert.equal(await second.evaluate('window.qaKeys.size'), 0);
+    evidence.push({case:'stale-query-does-not-block-next-visitor', sameActorNativeTabs:true, queryRetained:true, nextChargeSucceeded:true, newKeysOnlyForManualCashCommands:true});
+    await first.close(); await second.close();
+  }
+  {
+    const p = await page();
+    await p.evaluate(`(() => { const e=document.querySelector('#management-event'); e.value='00000001-0000-4000-8000-000000000002'; e.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await p.wait(`document.querySelector('.mg-reception .mg-event-name')?.textContent==='みなと文化祭'`, 'Minato event selected');
+    await p.prepare(); await p.wait(`!!${p.button('最終拒否と未受領を確認して続ける')}`, 'EVENT stop final rejection');
+    assert.equal(await p.evaluate(`!!document.querySelector('#charge-resource-title')`), false);
+    assert.equal(await p.evaluate(`document.body.innerText.includes('イベント全体の緊急停止中')`), true);
+    await p.screenshot('minato-suspended-1280.png');
+    await p.click('最終拒否と未受領を確認して続ける');
+    evidence.push({case:'minato-event-suspension', noPreparationOrCredit:true, finalInvalidState:true}); await p.close();
+  }
+  {
+    const p = await page(320);
+    // Isolated actual React mount/unmount with a retained synthetic server, not a hard reload/persistence substitute.
+    await p.evaluate(`(async () => {
+      const urls=performance.getEntriesByType('resource').map(e=>e.name);
+      const reactUrl=urls.find(u=>new URL(u).pathname.endsWith('/react.js')), domUrl=urls.find(u=>u.includes('react-dom_client.js'));
+      if(!reactUrl||!domUrl) throw new Error('React runtime not found');
+      const reactModule=await import(reactUrl), domModule=await import(domUrl);
+      const React=reactModule.default??reactModule, DOM=domModule.default??domModule;
+      const {createChargeFixture}=await import('/src/features/management/chargeFixture.ts');
+      const {createChargeController}=await import('/src/features/management/chargeState.ts');
+      const {createChargeRecovery,browserChargeLease}=await import('/src/features/management/chargeRecovery.ts');
+      const {ReceptionChargePage}=await import('/src/features/management/pages/ReceptionCharge.tsx');
+      const {events,eventIds}=await import('/src/features/management/fixtures.ts');
+      const actorId='00000004-0000-4000-8000-000000000999', access=()=>({authority:{accountId:actorId,ownedEventIds:[eventIds[0]],grants:[]},authenticated:true,businessMfa:true,online:true,currentRevision:true});
+      const fixture=createChargeFixture(access), storage={getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k),keys:()=>Object.keys(localStorage)};
+      let c, lease, root; const host=document.createElement('div'); document.querySelector('#root').remove(); document.body.append(host);
+      const actor={fixture,access,controller:()=>c,getSnapshot:()=>({locked:c.getSnapshot().locked}),subscribe:()=>()=>{},revalidate:()=>c.revalidate(),setScenario:s=>fixture.setScenario(s),dispose:()=>{}};
+      const create=()=>{lease=browserChargeLease(actorId);c=createChargeController({actorId,eventId:eventIds[0],adapter:fixture.adapter,access,recovery:createChargeRecovery(actorId,storage,lease.held),lease});};
+      const mount=()=>{root=DOM.createRoot(host);root.render(React.createElement('div',{className:'management-demo'},React.createElement('p',null,'QA: controller再生成・fixture正本保持'),React.createElement(ReceptionChargePage,{event:events[0],actor})));};
+      create(); c.edit(await fixture.issueFixtureToken(eventIds[0]),'1000');await c.resolve();await c.prepare();mount();
+      window.qaRuntime={fixture,state:()=>c.getSnapshot(),restore:()=>{root.unmount();lease.release();create();mount();}};
+    })()`);
+    await p.wait(`!!document.querySelector('#charge-resource-title')`, 'isolated prepared page');
+    await p.evaluate(`window.qaRuntime.fixture.setScenario('conflict')`); await p.fill('#charge-reason','未受領'); await p.click('未受領の準備を取り消す');
+    await p.wait(`window.qaRuntime.state().rejected`, 'permanent cancellation rejection');
+    await p.evaluate(`window.qaRuntime.restore()`);
+    await p.wait(`!!${p.button('現金未受領を明示確認（最終拒否済み）')}`, 'restored explicit confirmation');
+    assert.equal(await p.evaluate(`window.qaRuntime.state().cash`), 'unknown'); await p.screenshot('cancel-rejected-restored-320.png');
+    await p.click('現金未受領を明示確認（最終拒否済み）'); await p.wait(`window.qaRuntime.state().cash==='unreceived'`, 'physical nonreceipt explicit');
+    await p.click('最終拒否と未受領を確認して続ける'); await p.wait(`window.qaRuntime.state().status==='prepared'`, 'latest preparation restored');
+    assert.equal(await p.evaluate(`window.qaRuntime.state().charge.version`), '2');
+    assert.equal(await p.evaluate(`window.qaRuntime.fixture.inspect().writes`), 2);
+    await p.evaluate(`window.qaRuntime.fixture.setScenario('normal')`); await p.fill('#charge-reason','確認後の明示取消'); await p.click('未受領の準備を取り消す');
+    await p.wait(`window.qaRuntime.state().status==='cancelled'`, 'manual cancellation on latest version');
+    assert.equal(await p.evaluate(`window.qaRuntime.fixture.inspect().writes`), 3);
+    assert.equal(await p.evaluate(`window.qaRuntime.fixture.inspect().transactions.length`), 0);
+    evidence.push({case:'cancel-rejected-controller-remount', actualReactUnmount:true, sameMemoryServer:true, hardReloadNotSimulated:true, unknownRequiresExplicitNonreceipt:true, latestVersion:'2', noAutomaticPost:true}); await p.close();
+  }
+  {
     const first = await page(), second = await page(); await first.scenario('unknown'); await first.prepare();
     const original = (await first.journal()).records[0];
     await second.wait(`!!document.querySelector('#charge-recovery-title')`, 'other tab imports original journal');
@@ -214,7 +280,8 @@ try {
     assert.equal(await p.evaluate('window.qaKeys.size'), 2);
     evidence.push({case:'native-timeout-GET30-late-POST5', totalMs:Date.now()-started, getWaitMs:getWaitElapsed, responseOrder:['GET30','POST5'], blockedBeyondPost5:true, sameOriginalKey:true, noAutomaticPost:true}); await p.close();
   }
-  await writeFile(resolve(out, 'results.json'), JSON.stringify({ evidence }, null, 2)); console.log(JSON.stringify(evidence, null, 2));
+  const browser = await admin.send('Browser.getVersion');
+  await writeFile(resolve(out, 'results.json'), JSON.stringify({ browser, evidence }, null, 2)); console.log(JSON.stringify({ browser, evidence }, null, 2));
 } finally {
   if (admin?.ws.readyState === 1) { try { await admin.send('Browser.close'); } catch {} }
   for (const p of connections) p.ws.close(); chrome.kill();
