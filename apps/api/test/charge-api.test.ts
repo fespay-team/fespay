@@ -27,6 +27,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
   const grantId = randomUUID();
   const sessionId = (id: string) => 'charge-test-session-' + id;
   const operator = { privateId: sessionId(operatorId), userId: 'operator-user', accountId: operatorId, publicId: randomUUID(), now: Date.now(), created: new Date(), expires: Date.now() + 3600000, absolute: Date.now() + 3600000, account: { account_id: operatorId, display_name: 'Operator', email: 'operator@example.test', email_verified: true, status: 'ACTIVE', version: '1' }, mfaExpires: Date.now() + 3600000, privilegedMfa: null };
+  let fixedDatabaseTime: string | undefined;
   const requestIds = new WeakMap<Request, string>();
   const api = createApp(async () => {}, createChargeApi({
     config,
@@ -35,6 +36,13 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        if (fixedDatabaseTime) {
+          await client.query(
+            `SELECT set_config('search_path','charge_test_clock,pg_catalog,public',true),
+                    set_config('charge_test.fixed_time',$1,true)`,
+            [fixedDatabaseTime],
+          );
+        }
         const privateId = sessionId(operator.accountId);
         const context = (await client.query('SELECT id FROM public.auth_contexts WHERE auth_session_ref=$1 FOR UPDATE', [privateId])).rows[0];
         const result = await action(client, { ...operator, privateId, publicId: context.id, now: Date.now() });
@@ -612,6 +620,64 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         }
       });
     }
+
+    await t.test('charge window boundaries use the locked database clock', async (t) => {
+      // Override only the clock in these requests; PostgreSQL still parses and returns timestamptz.
+      await owner.query(`
+        CREATE SCHEMA charge_test_clock;
+        CREATE FUNCTION charge_test_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
+          AS $$ SELECT current_setting('charge_test.fixed_time')::timestamptz $$;
+        GRANT USAGE ON SCHEMA charge_test_clock TO fespay_app;
+      `);
+      const second = new Date(Date.now() + 5_000).toISOString().slice(0, 19);
+      const endsAt = second + '.123900Z';
+      const prepare = async () => call('POST', `/v1/events/${eventId}/charges`,
+        { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+      const complete = (chargeId: string, version: string) =>
+        call('POST', `/v1/events/${eventId}/charges/${chargeId}/complete`,
+          { expected_version: version, amount: '350', cash_received_confirmed: true },
+          { 'Idempotency-Key': randomUUID() });
+      const balance = async () => BigInt((await owner.query(
+        'SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId],
+      )).rows[0].available_amount);
+      const original = (await owner.query('SELECT settings FROM public.event_settings WHERE event_id=$1', [eventId])).rows[0].settings;
+      const atEnd = await prepare();
+      assert.equal(atEnd.response.status, 201);
+      try {
+        await owner.query(
+          "UPDATE public.event_settings SET settings=jsonb_set(settings,'{charge_window,ends_at}',to_jsonb($2::text)) WHERE event_id=$1",
+          [eventId, endsAt],
+        );
+
+        await t.test('one microsecond before the end, preparation and completion succeed', async () => {
+          fixedDatabaseTime = second + '.123899Z';
+          const before = await balance();
+          const prepared = await prepare();
+          assert.equal(prepared.response.status, 201);
+          const completed = await complete(prepared.data.charge_id, prepared.data.version);
+          assert.equal(completed.response.status, 200);
+          assert.equal(completed.data.status, 'SUCCEEDED');
+          assert.equal(await balance(), before + 350n);
+        });
+
+        await t.test('at the exact end, intake closes and received cash goes to investigation', async () => {
+          fixedDatabaseTime = endsAt;
+          const before = await balance();
+          const refused = await prepare();
+          assert.equal(refused.response.status, 409);
+          assert.equal(refused.data.code, 'INVALID_STATE');
+          const completed = await complete(atEnd.data.charge_id, atEnd.data.version);
+          assert.equal(completed.response.status, 409);
+          assert.equal(completed.data.current_state_or_query.status, 'INVESTIGATING');
+          assert.equal(await balance(), before);
+          const cases = await owner.query('SELECT cash_fact,db_outcome FROM public.cash_cases WHERE cash_operation_id=$1', [atEnd.data.charge_id]);
+          assert.deepEqual(cases.rows, [{ cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }]);
+        });
+      } finally {
+        fixedDatabaseTime = undefined;
+        await owner.query('UPDATE public.event_settings SET settings=$2 WHERE event_id=$1', [eventId, original]);
+      }
+    });
   } finally {
     await pool.end();
     await owner.end();

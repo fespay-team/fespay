@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { ApiError, readJson } from './http-input.js';
+import { parseTimeWindow, withinTimeWindow } from './time-window.js';
 import { validCsrf } from './auth-tokens.js';
 
 type Actor = {
@@ -192,7 +193,7 @@ export function createChargeApi(options: {
     if (!isOwner && !permissions.length) throw forbidden();
     const checkedAt = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
     if (requireMfa && (actor.mfaExpires === null || checkedAt.getTime() >= actor.mfaExpires)) throw new ApiError('MFA_REQUIRED', 403);
-    return { event, permissions, isOwner, checkedAt };
+    return { event, permissions, isOwner };
   }
 
   async function intakeEnabled(client: PoolClient, eventId: string, lifecycle: string, shopIds: string[]) {
@@ -213,11 +214,16 @@ export function createChargeApi(options: {
          FROM public.event_settings WHERE event_id=$1 FOR UPDATE`,
       [eventId],
     )).rows[0];
-    const window = settings?.charge_window as { starts_at?: unknown; ends_at?: unknown } | undefined;
-    const start = typeof window?.starts_at === 'string' && /Z$/.test(window.starts_at) ? Date.parse(window.starts_at) : NaN;
-    const end = typeof window?.ends_at === 'string' && /Z$/.test(window.ends_at) ? Date.parse(window.ends_at) : NaN;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
-    return { start, end };
+    return parseTimeWindow(settings?.charge_window);
+  }
+
+  async function checkChargeWindow(client: PoolClient, window: ReturnType<typeof parseTimeWindow> | null) {
+    // pg decodes timestamptz as a millisecond Date. Keep all six fractional digits for the window check.
+    const { now, instant } = (await client.query<{ now: Date; instant: string }>(
+      `SELECT now, to_char(now AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant
+         FROM clock_timestamp() AS now`,
+    )).rows[0];
+    return { now, open: window !== null && withinTimeWindow(instant, window) };
   }
 
   async function recordBusinessActivity(client: PoolClient, actor: Actor, now: Date) {
@@ -310,8 +316,8 @@ export function createChargeApi(options: {
       const auth = await lockCashPermission(client, eventId, actor);
       const assignedShops = [...new Set(auth.permissions.map((p) => p.shop_id).filter((id): id is string => id !== null))];
       if (!await intakeEnabled(client, eventId, auth.event.lifecycle, assignedShops)) throw conflict();
-      const { start, end } = await lockChargeWindow(client, eventId);
-      if (auth.checkedAt.getTime() < start || auth.checkedAt.getTime() >= end) throw conflict();
+      const window = await lockChargeWindow(client, eventId);
+      if (!(await checkChargeWindow(client, window)).open) throw conflict();
       const eventScope = auth.permissions.some((p) => p.shop_id === null);
       if (!auth.isOwner && !eventScope && assignedShops.length > 1)
         throw conflict('INVALID_STATE');
@@ -337,12 +343,12 @@ export function createChargeApi(options: {
         'SELECT id,purpose,event_id,subject_account_id,resource_id,expires_at,consumed_at,revoked_at FROM public.tokens WHERE id=$1 FOR UPDATE',
         [candidate.id],
       )).rows[0];
-      const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+      const { now, open } = await checkChargeWindow(client, window);
       if (!lockedToken || lockedToken.purpose !== 'RECEPTION' || lockedToken.event_id !== eventId ||
           lockedToken.subject_account_id !== candidate.subject_account_id || lockedToken.resource_id !== null ||
           lockedToken.consumed_at || lockedToken.revoked_at || lockedToken.expires_at <= now)
         throw conflict(lockedToken?.consumed_at || lockedToken?.revoked_at ? 'TOKEN_CONSUMED' : 'TOKEN_EXPIRED');
-      if (now.getTime() < start || now.getTime() >= end) throw conflict();
+      if (!open) throw conflict();
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
       const consumed = await client.query(
         'UPDATE public.tokens SET consumed_at=$2,version=version+1,updated_at=$2 WHERE id=$1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>$2',
@@ -558,9 +564,9 @@ export function createChargeApi(options: {
         if (!resolution) throw conflict('CASH_FACT_UNRESOLVED');
       }
       const window = enabled ? await lockChargeWindow(client, eventId) : null;
-      const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+      const { now, open } = await checkChargeWindow(client, window);
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
-      if (!window || now.getTime() < window.start || now.getTime() >= window.end) {
+      if (!open) {
         let state = initial.status;
         if (initial.status === 'PREPARED') {
           state = 'INVESTIGATING';
