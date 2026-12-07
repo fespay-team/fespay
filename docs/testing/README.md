@@ -13,6 +13,8 @@
 | [M04再レビュー6件・共通安全性](reports/2026-12-07-management-charge-rereview.md) | 現金整合性、復帰時の正本確認、worker、イベント状態、M02保存との連携。SALES_ENDEDは仕様未確定の暫定停止。正式ATは未実施 |
 | [M04の429待機中の復帰と手動再送](reports/2026-12-07-management-charge-retry-recovery.md) | 準備IDなしの429要求を保持したまま復帰するケースの追加確認。UNKNOWNの限界・固定本文・待機・現在資格を維持。正式ATは未実施 |
 
-現在の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
+公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
+
+PR #23時点の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
 
 実行後は[試験報告テンプレート](../templates/test-report.md)を使い、reports/YYYY-MM-DD-topic.mdへ条件・対象commit・実結果を記録します。未実施/合格/不合格/ブロックを区別し、再試験で過去の不合格を消しません。自動試験はapps/api/testと設計検証器にあり、横断E2E/負荷/障害は未実装。現在の残件は[採択・進捗記録](../project/design-status.md)。

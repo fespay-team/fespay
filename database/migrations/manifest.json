@@ -13,5 +13,10 @@
     "id": "0003-identity-public-id",
     "file": "database/migrations/0003-identity-public-id.sql",
     "sha256": "69c3b6cbbe12a40e066a38df43e95533f6b5d169eb0dca06a02ab258c14bf6dd"
+  },
+  {
+    "id": "0004-auth-mail",
+    "file": "database/migrations/0004-auth-mail.sql",
+    "sha256": "c91e8760736c56603efae12cd4227559416b9dd03a4992e6745ba327657d30fe"
   }
 ]

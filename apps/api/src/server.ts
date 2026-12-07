@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { readConfig } from './config.js';
 import { createAuth } from './auth.js';
 import { createSessionApi } from './session-api.js';
+import { startMailWorker, smtpDelivery } from './auth-mail-worker.js';
 import { createPrivateEventAccess } from './event-auth.js';
 
 const config = readConfig();
@@ -27,10 +28,12 @@ const app = createApp(
   createPrivateEventAccess(sessionApi),
   config.secret,
 );
+const stopMail = config.smtpUrl && config.mailFrom ? startMailWorker(pool,config,smtpDelivery(config.smtpUrl,config.mailFrom)) : undefined;
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port });
 console.log(`FesPay API listening on port ${config.port}`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
+    stopMail?.();
     const deadline = setTimeout(() => process.exit(1), 5000);
     deadline.unref();
     server.close(() => {
