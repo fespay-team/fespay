@@ -7,6 +7,7 @@
 | [開発基盤](development-foundation.md) | PR #15時点の基盤・内部認証・開発migration・CI。検証時の件数を保持 |
 | [本人セッション](auth-session-adapter.md) | PR #19、CSRF/Origin/本人分離/失効/期限/監査Tx。認証全体は未完了 |
 | [認証手段一覧](auth-identity-list.md) | PR #23、公開UUID/本人分離/旧DBからの補完。実Googleの合格を含まない |
+| [アカウント認証と業務MFA](reports/2026-12-07-account-auth.md) | #13 の SMTP 受信、実 Google、認証とチャージの結合、退会台帳の復元。因子喪失窓口と作者外レビューは未了 |
 | [M04チャージfixture](reports/2026-12-03-management-charge-fixture.md) | FEの状態遷移・実Chrome・タブ終了復帰の部分確認。実API・実現金・正式ATの合格を含まない |
 | [M04の429・保存競合](reports/2026-12-03-management-charge-concurrency.md) | PR #51追加指摘の修正前再現、並行応答・別タブ保存・実時間待機。正式ATは未実施 |
 | [M04の結果照会・停止・取消拒否復帰](reports/2026-12-07-management-charge-review.md) | PR #51のnatuki53指摘3件。修正前HEADでの再現、controller/画面・実Chromeの部分検証。正式ATは未実施 |

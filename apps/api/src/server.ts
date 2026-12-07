@@ -1,3 +1,4 @@
+import { startDeletionWorker } from './account-deletion.js';
 import { serve } from '@hono/node-server';
 import { Pool } from 'pg';
 import { createApp } from './app.js';
@@ -28,12 +29,17 @@ const app = createApp(
   createPrivateEventAccess(sessionApi),
   config.secret,
 );
-const stopMail = config.smtpUrl && config.mailFrom ? startMailWorker(pool,config,smtpDelivery(config.smtpUrl,config.mailFrom)) : undefined;
+const stopDeletions = startDeletionWorker(pool);
+const stopMail =
+  config.smtpUrl && config.mailFrom
+    ? startMailWorker(pool, config, smtpDelivery(config.smtpUrl, config.mailFrom))
+    : undefined;
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port });
 console.log(`FesPay API listening on port ${config.port}`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     stopMail?.();
+    stopDeletions();
     const deadline = setTimeout(() => process.exit(1), 5000);
     deadline.unref();
     server.close(() => {
