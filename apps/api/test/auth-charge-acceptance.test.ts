@@ -191,7 +191,7 @@ test('AT-006 Google operator must complete business MFA before a charge', async 
     identity = 'visitor';
     const nextDevice = await newDevice();
     const path = '/v1/events/' + event + '/wallet';
-    const wallets = [];
+    const wallets: string[] = [];
     for (const device of [firstDevice, nextDevice]) {
       const w = await api.request(path, { headers: device });
       assert.equal(w.status, 200);
@@ -203,6 +203,20 @@ test('AT-006 Google operator must complete business MFA before a charge', async 
       assert.equal((await history.json()).items[0].transaction_id, transaction);
     }
     assert.equal(wallets[0], wallets[1]);
+    const reauth = await google('REAUTHENTICATE');
+    assert.equal(
+      (await post('auth/reauthentications/google', { verified_flow_id: reauth.id })).status,
+      200,
+    );
+    const deletion = await post('accounts/me/deletion', { confirmed: true, reason: '試験' });
+    assert.equal(deletion.status, 409);
+    const { blockers } = await deletion.json();
+    assert.ok(
+      blockers.some(
+        (item: { code: string; resource_id: string }) =>
+          item.code === 'WALLET_UNRESOLVED' && item.resource_id === wallets[0],
+      ),
+    );
     await post('auth/sessions/revoke', { scope: 'ALL' });
     for (const device of [firstDevice, nextDevice])
       assert.equal((await api.request(path, { headers: device })).status, 401);
