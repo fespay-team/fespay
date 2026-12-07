@@ -1,3 +1,4 @@
+import { AccountNotSettled, requestDeletion } from './account-deletion.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import type { Pool, PoolClient } from 'pg';
@@ -118,7 +119,8 @@ export function createSessionApi(
         )
       ).rows[0];
       if (!account) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true); // Never provision a business account from GET.
-      if (account.status === 'DELETED') throw unauthorized();
+      if (account.status === 'DELETED' || account.status === 'DELETION_PENDING')
+        throw unauthorized();
       const session = (
         await client.query(
           'SELECT s.*,u."emailVerified",u.email AS auth_email FROM auth.session s JOIN auth."user" u ON u.id=s."userId" WHERE s.id=$1 AND s."userId"=$2 FOR UPDATE OF s',
@@ -249,6 +251,7 @@ export function createSessionApi(
         message: '要求を完了できません。認証状態または入力を確認してください。',
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
+        ...(failure instanceof AccountNotSettled && { blockers: failure.blockers }),
         ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
           update_hint: {
             minimum_write_revision: 1,
@@ -505,12 +508,22 @@ export function createSessionApi(
         "INSERT INTO public.audit(id,actor_account_id,action,target_type,target_id,request_id) VALUES(gen_random_uuid(),$1,$2,'ACCOUNT',$1,$3)",
         [actor.accountId, auditAction, requestIds.get(c.req.raw)],
       );
-      return response(data, [sessionCookie(c.req.raw.headers, actor)], status);
+      const cookies =
+        auditAction === 'ACCOUNT_DELETION_REQUESTED'
+          ? [
+              setCookie(SESSION_COOKIE, '', 0, actor.now),
+              setCookie(PREAUTH_COOKIE, '', 0, actor.now),
+            ]
+          : [sessionCookie(c.req.raw.headers, actor)];
+      return response(data, cookies, status);
     });
     if (!result) throw unauthorized();
     if (result instanceof ApiError) throw result;
     return result;
   }
+  router.post('/v1/accounts/me/deletion', (c) =>
+    actorWrite(c, true, 'ACCOUNT_DELETION_REQUESTED', requestDeletion, 202),
+  );
   router.post('/v1/auth/google/start', async (c) => {
     const input = parse(startInput, await readJson(c.req.raw));
     if (input.intent === 'LOGIN') {

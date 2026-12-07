@@ -29,6 +29,6 @@ export async function startDatabase() {
       }
       if (!ready) throw new Error('Isolated PostgreSQL not ready');
     } finally { await pool.end(); }
-    return { adminUrl, appUrl, appPassword, stop };
+    return { name, adminUrl, appUrl, appPassword, stop };
   } catch (error) { await stop(); throw error; }
 }

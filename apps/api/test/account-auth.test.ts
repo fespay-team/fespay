@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
+import { purgeNextProfile } from '../src/account-deletion.js';
+import { exportDeletionJournal, replayDeletionJournal } from '../src/deletion-restore.js';
 import { Pool } from 'pg';
 import { createAuth } from '../src/auth.js';
 import { createSessionApi } from '../src/session-api.js';
@@ -206,6 +208,145 @@ test(
           });
           assert.equal(disabled.status, 200);
           assert.equal((await post('email/login', { email, password: nextPassword })).status, 200);
+        },
+      );
+      await t.test(
+        'deletion blockers, revocation, preservation, purge and offline PostgreSQL restore',
+        async () => {
+          const logged = await post('email/login', { email, password: nextPassword });
+          const session = logged.headers.getSetCookie()[0].split(';')[0];
+          const account = (await logged.json()).account.account_id;
+          const ctx = await api.request('/v1/auth/context', { headers: { cookie: session } });
+          const who = {
+            ...headers,
+            cookie: session,
+            'X-CSRF-Token': (await ctx.json()).csrf_token,
+          };
+          const deletion = () =>
+            api.request('/v1/accounts/me/deletion', {
+              method: 'POST',
+              headers: who,
+              body: JSON.stringify({ confirmed: true, reason: '試験' }),
+            });
+          assert.equal((await deletion()).status, 403);
+          assert.equal(
+            (await post('reauthentications/password', { password: nextPassword }, who)).status,
+            200,
+          );
+          const event = randomUUID();
+          await pool.query(
+            "INSERT INTO public.events(id,owner_account_id,name,starts_at,ends_at) VALUES($1,$2,'試験',now(),now()+interval '1 hour')",
+            [event, account],
+          );
+          const blocked = await deletion();
+          assert.equal(blocked.status, 409);
+          assert.equal((await blocked.json()).blockers[0].resource_id, event);
+          await pool.query("UPDATE public.events SET lifecycle='COMPLETED' WHERE id=$1", [event]);
+          const dockerPg = (...cmd: string[]) => exec('docker', ['exec', db.name, ...cmd]);
+          await dockerPg(
+            'pg_dump',
+            '-U',
+            'fespay_owner',
+            '-Fc',
+            '-f',
+            '/tmp/before-deletion.dump',
+            'fespay_test_foundation',
+          );
+          const accepted = await deletion();
+          assert.equal(accepted.status, 202);
+          const data = await accepted.json();
+          assert.ok(
+            Math.abs(
+              Date.parse(data.profile_deletion_due_at) -
+                Date.parse(data.requested_at) -
+                30 * 86400000,
+            ) < 10,
+          );
+          const inspect = (app: typeof api) =>
+            app.request('/v1/auth/session', { headers: { cookie: session } });
+          assert.equal((await inspect(api)).status, 401);
+          assert.equal((await post('email/login', { email, password: nextPassword })).status, 401);
+          const journal = await exportDeletionJournal(pool);
+          assert.equal(journal.length, 1);
+          assert.equal(await purgeNextProfile(pool), false);
+          assert.equal(
+            (
+              await pool.query('SELECT 1 FROM public.account_profiles WHERE account_id=$1', [
+                account,
+              ])
+            ).rowCount,
+            1,
+          );
+          await dockerPg('createdb', '-U', 'fespay_owner', 'fespay_test_restored');
+          await dockerPg(
+            'pg_restore',
+            '-U',
+            'fespay_owner',
+            '--exit-on-error',
+            '-d',
+            'fespay_test_restored',
+            '/tmp/before-deletion.dump',
+          );
+          const url = new URL(db.appUrl);
+          url.pathname = '/fespay_test_restored';
+          const restored = new Pool({ connectionString: url.href });
+          try {
+            const restoredApp = createApp(
+              async () => {},
+              createSessionApi(config, createAuth(config, restored), restored),
+            );
+            assert.equal((await inspect(restoredApp)).status, 200);
+            await replayDeletionJournal(restored, journal);
+            assert.equal((await inspect(restoredApp)).status, 401);
+            await replayDeletionJournal(restored, journal);
+            assert.equal(
+              (await restored.query('SELECT status FROM public.accounts WHERE id=$1', [account]))
+                .rows[0].status,
+              'DELETION_PENDING',
+            );
+          } finally {
+            await restored.end();
+          }
+          await pool.query(
+            "UPDATE public.account_deletions SET requested_at=now()-interval '31 days',profile_due_at=now()-interval '1 day' WHERE account_id=$1",
+            [account],
+          );
+          await pool.query(
+            "INSERT INTO public.profile_preservations(id,account_id,reason,review_at) VALUES(gen_random_uuid(),$1,'試験',now()+interval '1 day')",
+            [account],
+          );
+          assert.equal(await purgeNextProfile(pool), false);
+          await pool.query(
+            'UPDATE public.profile_preservations SET released_at=now() WHERE account_id=$1',
+            [account],
+          );
+          assert.equal(await purgeNextProfile(pool), true);
+          assert.equal(
+            (
+              await pool.query('SELECT 1 FROM public.account_profiles WHERE account_id=$1', [
+                account,
+              ])
+            ).rowCount,
+            0,
+          );
+          assert.equal(
+            (await pool.query('SELECT 1 FROM auth."user" WHERE email=$1', [email])).rowCount,
+            0,
+          );
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT 1 FROM public.accounts WHERE id=$1 AND status='DELETED' AND auth_user_ref IS NULL",
+                [account],
+              )
+            ).rowCount,
+            1,
+          );
+          assert.equal(
+            (await pool.query('SELECT 1 FROM public.events WHERE owner_account_id=$1', [account]))
+              .rowCount,
+            1,
+          );
         },
       );
     } finally {
