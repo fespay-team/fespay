@@ -1,3 +1,25 @@
-.auth-demo-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .75rem 1rem; background: #123e2c; color: white; font: .875rem/1.6 system-ui, sans-serif; }
-.auth-demo-toolbar select { font: inherit; min-height: 44px; max-width: 100%; color: #183c2d; background: white; padding: .5rem; border: 1px solid #c1d5c6; border-radius: 6px; }
-.auth-demo-toolbar select:focus-visible { outline: 3px solid #e9c56b; outline-offset: 3px; }
+.auth-demo-page .auth-shell { min-height: 0; }
+
+.auth-demo-toolbar {
+  width: calc(100% - 32px);
+  max-width: 400px;
+  margin: 0 auto 2rem;
+  border-top: 1px solid #e7ebf2;
+  color: #536079;
+  font: .8125rem/1.6 system-ui, sans-serif;
+}
+
+.auth-demo-toolbar summary { min-height: 44px; padding-block: .75rem; cursor: pointer; }
+.auth-demo-toolbar p { margin: 0 0 .75rem; }
+.auth-demo-toolbar label { display: block; margin-bottom: .35rem; }
+.auth-demo-toolbar select {
+  width: 100%;
+  min-height: 44px;
+  padding: .5rem;
+  border: 1px solid #c7d0e1;
+  border-radius: 6px;
+  background: white;
+  color: #17213a;
+  font: inherit;
+}
+.auth-demo-toolbar :is(summary, select):focus-visible { outline: 3px solid #426ff0; outline-offset: 3px; }

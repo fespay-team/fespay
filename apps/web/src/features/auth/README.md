@@ -6,9 +6,14 @@
 
 - [AuthLayout](components/AuthLayout.tsx)：共通ヘッダー、スマホ対応レイアウト、本文へのスキップリンク。
 - [AuthField](components/AuthField.tsx) / [AuthNotice](components/AuthNotice.tsx)：ラベル・説明・入力エラーの関連付け、通知。
-- [AuthFormPreview](AuthFormPreview.tsx)：入力部品の確認用フォーム。登録/login APIを呼ばず、入力内容確認と未提供の案内のみ行う。
-- [api.ts](api.ts)：同一Origin・Cookie・no-storeの`GET /v1/auth/context`、応答検証、10秒タイムアウト、公開向けエラー変換。
+- [AuthFormPreview](AuthFormPreview.tsx)：見出しとログイン/登録の切替。モード変更で入力をリセット。
+- [AuthForm](components/AuthForm.tsx) / [useAuthForm](useAuthForm.ts)：入力欄の組み立てとフォーム状態を分離。送信は行わず、検証と準備中の案内のみ。
+- [PasswordField](components/PasswordField.tsx) / [GoogleButton](components/GoogleButton.tsx)：表示切替とGoogleボタンの見た目。Google・再設定の実処理は未接続。
+- [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
+- [api.ts](api.ts)：同一Origin・Cookie・no-storeの`GET /v1/auth/context`と10秒タイムアウト。
+- [parseAuthContext.ts](parseAuthContext.ts) / [authIssues.ts](authIssues.ts)：応答検証とエラー分類・文言。
 - [controller.ts](controller.ts) / [useAuth.ts](useAuth.ts)：3段階の認証文脈、要求世代、CSRF文脈期限・challenge期限、前面復帰、429待機。
+- [styles](styles/)：共通設定、レイアウト、入力、ボタン、通知のCSS。画面は白背景・青いボタンの1列構成。
 - [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。
 
 認証成功・通信障害・未認証を区別する。CSRF文脈期限はセッション期限ではないため、期限到達で文脈を破棄して再取得する。入力中の匿名フォームは再確認中に無効化して保持し、再確認失敗または認証段階変更で破棄する。パスワード・CSRF・challenge情報をStorage、URL、ログへ保存しない。認証状態はUIの表示判断であり、業務APIの認可を代替しない。

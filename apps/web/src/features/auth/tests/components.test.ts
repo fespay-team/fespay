@@ -36,10 +36,11 @@ test('notices expose errors as alerts and information as non-success statuses', 
 test('the preview clearly identifies unsent input and does not claim registration or login success', () => {
   const html = renderToStaticMarkup(createElement(AuthFormPreview));
   assert.match(html, /入力内容は送信されません/);
-  assert.match(html, /入力内容を確認/);
+  assert.match(html, /<h1 id="auth-title">ログイン<\/h1>/);
+  assert.match(html, /Google で続ける/);
   assert.match(html, /type="password"/);
   assert.match(html, /autoComplete="current-password"/);
-  assert.match(html, /aria-pressed="true"/);
-  assert.doesNotMatch(html, /ログイン済みです|登録が完了|ログインが完了|auth-notice--success/);
+  assert.match(html, /aria-pressed="false"/);
+  assert.doesNotMatch(html, /ログインできます|ログイン済みです|登録が完了|ログインが完了|auth-notice--success/);
   assert.doesNotMatch(html, /maxlength|localStorage|sessionStorage/i);
 });
