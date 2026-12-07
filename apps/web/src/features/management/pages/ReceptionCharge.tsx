@@ -15,7 +15,7 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
   const readMessage = chargeAccessMessage(access, actorId, event.event_id);
   const sendMessage = chargeAccessMessage(access, actorId, event.event_id, true);
   const canRead = !readMessage, waiting = state.retryAt !== undefined;
-  const disabled = state.busy || waiting || !!state.storageError || !!sendMessage || state.accessBlocked || state.queryOnly;
+  const disabled = state.busy || waiting || !!state.storageError || !!sendMessage || state.accessBlocked || state.queryOnly || state.canonicalRequired || state.cashConflict || state.cashUnverified;
   const charge = canRead && !state.accessBlocked ? state.charge : undefined;
   const target = canRead && !state.accessBlocked ? state.target : undefined;
   const pending = state.pendingOperation !== undefined;
@@ -29,7 +29,7 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
     const timer = setInterval(update, 1000); return () => clearInterval(timer);
   }, [actor, state.qrExpiresAt, state.status]);
   useEffect(() => {
-    const revalidate = () => controller.revalidate();
+    const revalidate = () => { void controller.revalidate('lifecycle'); };
     document.addEventListener('visibilitychange', revalidate); window.addEventListener('online', revalidate); window.addEventListener('offline', revalidate);
     return () => { document.removeEventListener('visibilitychange', revalidate); window.removeEventListener('online', revalidate); window.removeEventListener('offline', revalidate); };
   }, [controller]);
@@ -49,6 +49,9 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
     </section>
     <div className="mg-panel mg-charge-notice" role="status" aria-live="polite"><p>{readMessage || sendMessage || state.message || '受付用QRを照合して準備します。準備だけでは残高は増えません。'}</p>
       {state.storageError && <p role="alert">{state.storageError}</p>}
+      {state.canonicalRequired && <p role="alert">復帰後の正本確認が必要です。確認が完了するまで現金受領・確定・取消を停止しています。</p>}
+      {state.cashConflict && <p role="alert">正本の取消と端末の現金受領事実に差異があります。準備・元要求・受領事実を保持し、次の受付へ進まず管理者の現金調査へ進んでください。即時返却・再受領はしないでください。</p>}
+      {state.cashUnverified && <p role="alert">正本には未受領取消が記録されていますが、端末の現金事実は未確認です。未受領と推測せず、元の準備と要求を保持して管理者へ確認してください。</p>}
       {state.requestId && <p className="mg-note">問合せ用request_id：{state.requestId}</p>}
       {state.locked && <p className="mg-note">未完了の現金処理を保持しています。イベント・店舗・担当者・業務モードの切替と自動再読込を止めています。</p>}
     </div>
@@ -91,7 +94,7 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
         <p>現金受領記録を確認しました。来場者端末で本人の残高・履歴を再取得して照合してください。</p>
         {state.transaction ? <p>成立時刻：{formatCheckedAt(state.transaction.occurred_at)}</p> : <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.transaction()}>成立時刻を取得</button>}</>}
       {charge.status === 'INVESTIGATING' && <p role="alert">案件ID：{charge.case_id}。調査解決・再確定・現金返却は今回の実装対象外です。管理者へ確認してください。</p>}
-      {charge.status === 'CANCELLED' && <p>{charge.cash_returned_confirmed ? '受領後返却済みです。再返却はしないでください。' : '未受領取消です。残高付与はありません。'}</p>}
+      {charge.status === 'CANCELLED' && <p>{state.cashConflict ? '正本はCANCELLED（未受領取消）、端末では受領確認済みです。差異は未解決です。' : charge.cash_returned_confirmed ? '受領後返却済みです。再返却はしないでください。' : '正本には未受領取消が記録されています。端末の現金確認は上記の表示を確認してください。残高付与はありません。'}</p>}
     </section>}
     {(pending || state.recoveryRecord) && <section className="mg-panel" aria-labelledby="charge-recovery-title"><h2 id="charge-recovery-title">元の要求・準備の結果確認</h2>
       <p>処理中・結果不明は失敗を意味しません。現金の再受領・即返却・別IDでの付与を行わないでください。</p>
@@ -101,9 +104,9 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
         {state.recoveryRecord?.chargeId && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.refresh()}>準備IDで正本を取得</button>}
         {state.canRetry && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.retryOriginal()}>保持した同じ本文・キーで再試行</button>}
         {state.canConfirmRejectedUnreceived && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.confirmRejectedUnreceived()}>現金未受領を明示確認（最終拒否済み）</button>}
-        {state.rejected && (state.cash === 'unreceived' || (charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status))) && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.acknowledgeRejection()}>{charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status) ? '既存の成立・取消結果を確認して終了' : '最終拒否と未受領を確認して続ける'}</button>}</div>
+        {state.canAcknowledgeRejection && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead || state.canonicalRequired || state.cashConflict || !!state.storageError} onClick={() => void controller.acknowledgeRejection()}>{charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status) ? '既存の成立・取消結果を確認して終了' : '最終拒否と未受領を確認して続ける'}</button>}</div>
     </section>}
-    {['succeeded', 'cancelled'].includes(state.status) && <button className="mg-button" type="button" disabled={state.locked || state.busy || !canRead} onClick={() => controller.another()}>次の受付へ</button>}
+    {['succeeded', 'cancelled'].includes(state.status) && <button className="mg-button" type="button" disabled={state.locked || state.busy || !canRead || state.canonicalRequired || state.cashConflict} onClick={() => controller.another()}>次の受付へ</button>}
     <section className="mg-panel" aria-labelledby="charge-list-title"><h2 id="charge-list-title">担当分の未確認・未完了一覧</h2>
       <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.list()}>担当分の一覧を再取得</button>
       {state.records.filter(r => r.eventId === event.event_id).map(r => <p className="mg-charge-id" key={r.id}>復帰記録：{r.operation} ／ {r.chargeId ? `準備ID ${r.chargeId}` : '準備ID未受信'}（元キーは画面・URLへ表示しません）</p>)}

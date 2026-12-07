@@ -1,6 +1,6 @@
 import { ManagementReadError } from './adapter';
 import type { Charge, ChargeAdapter, ChargeBody, ChargeOperation, ChargeTransaction, ParticipantPreview } from './chargeContracts';
-import { chargeAccessMessage, chargeDeadline, hasCashPermission, retrySeconds, validChargeAmount, verifyCharge, verifyChargeResult, type ChargeAccess } from './chargeModel';
+import { chargeAccessMessage, chargeCashConflict, chargeDeadline, hasCashPermission, retrySeconds, validChargeAmount, verifyCharge, verifyChargeResult, type ChargeAccess } from './chargeModel';
 import type { ChargeLease, ChargeRecovery, ChargeRecoveryRecord, ChargeWait } from './chargeRecovery';
 
 type Attempt = { record: ChargeRecoveryRecord; body?: ChargeBody; outcome: 'uncertain' | 'rate-limited' | 'rejected'; rejectionRead?: boolean };
@@ -11,6 +11,7 @@ export interface ChargeState {
   message: string; requestId?: string; storageError?: string; retryAt?: number;
   pendingOperation?: ChargeOperation; canRetry: boolean; rejected: boolean; accessBlocked: boolean;
   recoveryRecord?: ChargeRecoveryRecord; queryOnly: boolean; canConfirmRejectedUnreceived: boolean;
+  canonicalRequired: boolean; cashConflict: boolean; cashUnverified: boolean; canAcknowledgeRejection: boolean;
   records: ChargeRecoveryRecord[]; charges: Charge[]; listError?: string;
 }
 export function createChargeController(options: {
@@ -21,8 +22,16 @@ export function createChargeController(options: {
   const listeners = new Set<() => void>();
   const foreground = options.foreground ?? (() => typeof document === 'undefined' || !document.hidden);
   let state: ChargeState = { status: 'input', token: '', amount: '', cash: 'unreceived', reviewed: false, busy: false, locked: false,
-    message: '', canRetry: false, rejected: false, accessBlocked: false, queryOnly: false, canConfirmRejectedUnreceived: false, records: [], charges: [] };
+    message: '', canRetry: false, rejected: false, accessBlocked: false, queryOnly: false, canConfirmRejectedUnreceived: false,
+    canonicalRequired: false, cashConflict: false, cashUnverified: false, canAcknowledgeRejection: false, records: [], charges: [] };
   let record: ChargeRecoveryRecord | undefined, attempt: Attempt | undefined;
+  // Actor-local memory survives hidden personal display, never persisted or shared with another actor.
+  let knownCharge: Charge | undefined, resumeFlight: Promise<void> | undefined, resumeRequested = false;
+  const environment = () => {
+    const a = options.access();
+    return JSON.stringify([a.authenticated, a.online, a.authority.accountId, a.businessMfa, hasCashPermission(a.authority, eventId, 'CHARGE'), hasCashPermission(a.authority, eventId, 'CORRECT_CASH'), foreground()]);
+  };
+  let lastEnvironment = environment();
   let cashLease = false, detached = false;
   let writeFlight: Attempt | undefined, reading = false, timedOut = false, initialized = false, sequence = 0;
   let firstUncertainAt = performance.now();
@@ -36,6 +45,7 @@ export function createChargeController(options: {
       pendingOperation: attempt?.record.operation, canRetry: attempt?.outcome === 'rate-limited' && !!attempt.body,
       rejected: attempt?.outcome === 'rejected', recoveryRecord: record, queryOnly: detached && !cashLease };
     state.canConfirmRejectedUnreceived = canConfirmNonreceipt();
+    state.canAcknowledgeRejection = canAcknowledge();
     for (const listener of listeners) listener();
     options.changed?.();
   };
@@ -55,13 +65,24 @@ export function createChargeController(options: {
     record = undefined; detached = false; return true;
   };
   function canConfirmNonreceipt(ignoreBusy = false) {
-    if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.cash !== 'unknown' || detached || state.storageError || state.accessBlocked || (!ignoreBusy && state.busy) || waiting()) return false;
+    if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.canonicalRequired || state.cashConflict || state.cashUnverified || state.cash !== 'unknown' || detached || state.storageError || state.accessBlocked || (!ignoreBusy && state.busy) || waiting()) return false;
     const access = options.access(), charge = state.charge;
     if (chargeAccessMessage(access, actorId, eventId, true)) return false;
-    return (record?.operation === 'prepareCharge' && !charge && hasCashPermission(access.authority, eventId, 'CHARGE')) ||
+    return (record?.operation === 'prepareCharge' && !record.chargeId && !knownCharge && !charge && hasCashPermission(access.authority, eventId, 'CHARGE')) ||
       (record?.operation === 'cancelUnreceivedCharge' && charge?.status === 'PREPARED' && charge.charge_id === record.chargeId && charge.event_id === eventId &&
         (hasCashPermission(access.authority, eventId, 'CORRECT_CASH') || (charge.assigned_operator_account_id === actorId && hasCashPermission(access.authority, eventId, 'CHARGE'))));
   }
+  function canAcknowledge(ignoreBusy = false) {
+    if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.canonicalRequired || state.cashConflict || state.cashUnverified || (!ignoreBusy && state.busy) || waiting() || state.storageError || state.accessBlocked || !foreground() || chargeAccessMessage(options.access(), actorId, eventId)) return false;
+    if (state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) return true;
+    if (detached || state.cash !== 'unreceived' || chargeAccessMessage(options.access(), actorId, eventId, true)) return false;
+    return (record?.operation === 'prepareCharge' && !record.chargeId && !knownCharge) ||
+      (record?.operation === 'cancelUnreceivedCharge' && state.charge?.status === 'PREPARED' && state.charge.charge_id === record.chargeId);
+  }
+  const invalidateCanonical = () => {
+    if (attempt) attempt.rejectionRead = false;
+    sequence++; publish({ canonicalRequired: !!record || !!knownCharge, reviewed: false });
+  };
   const mergeWaits = () => {
     for (const receipt of recovery.waits(eventId)) {
       if (!waitReceipts.has(receipt.id)) waitReceipts.set(receipt.id, { receipt, deadline: chargeDeadline(receipt.seconds, performance.now()) });
@@ -79,16 +100,20 @@ export function createChargeController(options: {
     // Removal by another tab is not proof of a cash outcome: keep our unresolved request for GET.
     if (!current || JSON.stringify(current) === JSON.stringify(record)) return !waiting();
     record = current; detached = false; attempt = current.phase === 'pending' ? { record: current, outcome: 'uncertain' } : undefined;
+    knownCharge = undefined;
     sequence++; firstUncertainAt = performance.now();
     publish({ status: 'checking', token: '', target: undefined, qrExpiresAt: undefined, charge: undefined, transaction: undefined,
-      amount: '', cash: 'unknown', reviewed: false, message: '別タブの復帰記録を確認しました。排他解除は未成立を意味しません。元キー・準備IDで確認し、現金状態を推測しないでください。' });
+      amount: '', cash: 'unknown', reviewed: false, canonicalRequired: true, cashConflict: false, cashUnverified: false, message: '別タブの復帰記録を確認しました。排他解除は未成立を意味しません。元キー・準備IDで確認し、現金状態を推測しないでください。' });
     return false;
   };
   const preflight = (mutation = false, current = false) => {
+    if (mutation && (state.canonicalRequired || state.cashConflict || state.cashUnverified || !foreground())) { publish({ message: state.cashConflict || state.cashUnverified ? '正本と端末の現金事実を照合できません。元の準備と現金を保持し、管理者の現金調査へ進んでください。' : '復帰後の正本確認が必要です。現金操作を止め、元の準備・要求を照会してください。' }); return false; }
     if (mutation && state.accessBlocked) { publish({ message: '認証・権限の拒否を受信しました。復帰後に正本を再確認するまで送信しません。' }); return false; }
     const access = options.access();
     const message = chargeAccessMessage(access, actorId, eventId, mutation, current);
     if (message) {
+      if (!state.canonicalRequired && (record || knownCharge)) invalidateCanonical();
+      if (attempt) attempt.rejectionRead = false;
       const hidden = !access.authenticated || access.authority.accountId !== actorId ||
         (!hasCashPermission(access.authority, eventId, 'CHARGE') && !hasCashPermission(access.authority, eventId, 'CORRECT_CASH'));
       publish({ message, ...(hidden ? { token: '', qrExpiresAt: undefined, target: undefined, charge: undefined, transaction: undefined, charges: [] } : {}) });
@@ -130,21 +155,36 @@ export function createChargeController(options: {
       publish({ message: error instanceof ManagementReadError ? `${error.body.code}：${error.body.message} 元の要求と現金の状態を保持しています。` : '通信結果を確認できません。元の要求を照会してください。現金の再受領・返却はしないでください。',
         requestId: error instanceof ManagementReadError ? error.body.request_id : undefined });
       if (error instanceof ManagementReadError && [401, 403].includes(error.status) && !['MFA_REQUIRED', 'MFA_EXPIRED', 'AUTH_REAUTH_REQUIRED'].includes(error.body.code)) {
+        invalidateCanonical(); resumeRequested = false;
         publish({ target: undefined, charge: undefined, transaction: undefined, charges: [], token: '', accessBlocked: true });
       }
     }
   };
   const checkResource = (resource: Charge) => {
-    const charge = verifyCharge(resource, eventId, record?.chargeId);
-    const expectedAmount = attempt?.body && 'amount' in attempt.body ? attempt.body.amount : state.charge?.amount;
-    const expectedTarget = state.charge?.target.account_id ?? state.target?.account_id;
+    const charge = verifyCharge(resource, eventId, record?.chargeId ?? knownCharge?.charge_id);
+    const expectedAmount = attempt?.body && 'amount' in attempt.body ? attempt.body.amount : knownCharge?.amount;
+    const expectedTarget = knownCharge?.target.account_id ?? state.target?.account_id;
     if ((expectedAmount && charge.amount !== expectedAmount) || (expectedTarget && charge.target.account_id !== expectedTarget)) throw new Error('要求と返却対象が一致しません。');
-    if (state.charge && BigInt(charge.version) < BigInt(state.charge.version)) throw new Error('古い版の応答です。');
+    if (knownCharge && BigInt(charge.version) < BigInt(knownCharge.version)) throw new Error('古い版の応答です。');
     return charge;
   };
+  const acceptCanonical = (charge: Charge) => {
+    knownCharge = charge;
+    const otherCharges = state.charges.filter(item => item.charge_id !== charge.charge_id);
+    state = { ...state, charges: charge.assigned_operator_account_id === actorId ? [charge, ...otherCharges] : otherCharges };
+    const cashConflict = chargeCashConflict(charge, state.cash);
+    const cashUnverified = !!record && state.cash === 'unknown' && charge.status === 'CANCELLED' && !charge.cash_returned_confirmed;
+    publish({ canonicalRequired: false, cashConflict, cashUnverified });
+    if (cashConflict || cashUnverified) {
+      publish({ charge, target: charge.target, amount: charge.amount, status: 'checking', reviewed: false,
+        message: cashConflict ? '正本はCANCELLEDですが、端末では現金受領済みで返却記録がありません。元の準備・要求・受領事実を保持します。再受領・即時返却・別ID付与をせず、管理者の現金調査へ進んでください。'
+          : '正本は未受領取消ですが、端末の現金事実は未確認です。未受領と推測せず、元の準備・要求を保持し、管理者の現金調査へ進んでください。' });
+    }
+    return !cashConflict && !cashUnverified;
+  };
   const displayResource = (charge: Charge, confirmedCommand: boolean, restored = false) => {
+    if (!acceptCanonical(charge)) return;
     state = { ...state, qrExpiresAt: undefined };
-    if (charge.assigned_operator_account_id === actorId) state = { ...state, charges: [charge, ...state.charges.filter(c => c.charge_id !== charge.charge_id)] };
     if (charge.status === 'PREPARED') {
       if (confirmedCommand && record?.operation !== 'prepareCharge') throw new Error('元の要求の完了状態を確認できません。');
       if (confirmedCommand && record) {
@@ -159,11 +199,13 @@ export function createChargeController(options: {
       // A current resource alone must not claim that an unresolved command succeeded.
       if (!confirmedCommand && attempt) { publish({ charge, status: 'checking', message: '現在のチャージ状態を取得しました。元の要求の結果照会を続けてください。' }); return; }
       if (confirmedCommand && record?.operation === 'cancelUnreceivedCharge' && charge.status !== 'CANCELLED') throw new Error('取消要求の結果を確認できません。');
-      const ownedRecord = !!record, removed = forget(); attempt = undefined; sequence++;
-      if (ownedRecord && removed) { cashLease = false; lease.release(); }
+      const ownedRecord = !!record;
+      if (!forget()) return;
+      attempt = undefined; sequence++;
+      if (ownedRecord) { cashLease = false; lease.release(); }
       publish({ charge, target: charge.target, amount: charge.amount, token: '', status: charge.status === 'SUCCEEDED' ? 'succeeded' : 'cancelled',
         cash: charge.cash_received_confirmed ? 'received' : state.cash,
-        message: charge.status === 'SUCCEEDED' ? 'チャージ成立を正本で確認しました。現金の再受領は不要です。' : charge.cash_returned_confirmed ? '受領後の現金返却が記録された取消です。もう一度返却しないでください。' : '現金未受領の取消を正本で確認しました。残高は変わりません。' });
+        message: charge.status === 'SUCCEEDED' ? 'チャージ成立を正本で確認しました。現金の再受領は不要です。' : charge.cash_returned_confirmed ? '受領後の現金返却が記録された取消です。もう一度返却しないでください。' : '正本の未受領取消を確認しました。端末の現金確認とは区別して表示します。残高は変わりません。' });
     } else {
       if (record && confirmedCommand) put({ ...record, chargeId: charge.charge_id });
       publish({ charge, status: 'investigating', token: '', message: '現金調査中です。現金を再受領・返却せず管理者へ確認してください。案件の解決操作はこの画面では行いません。' });
@@ -194,7 +236,18 @@ export function createChargeController(options: {
         failed(error); if (ticket === sequence && failurePrefix) publish({ message: `${failurePrefix} ${state.message}` });
       }
     }
-    finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); }
+    finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); if (resumeRequested) void resumeCanonical(); }
+  };
+  const resumeCanonical = (): Promise<void> => {
+    if (resumeFlight) return resumeFlight;
+    if (!resumeRequested || state.busy || reading || waiting() || !foreground() || chargeAccessMessage(options.access(), actorId, eventId)) return Promise.resolve();
+    resumeRequested = false;
+    resumeFlight = (async () => {
+      if (attempt) await controller.confirm();
+      if (state.canonicalRequired && (record?.chargeId || knownCharge) && !waiting()) await controller.refresh();
+      if (!state.canonicalRequired && !waiting()) await controller.list();
+    })().finally(() => { resumeFlight = undefined; if (resumeRequested) void resumeCanonical(); });
+    return resumeFlight;
   };
   const send = async (original: Attempt) => {
     if (!original.body || waiting() || state.busy || state.storageError || !preflight(true, original.record.operation === 'prepareCharge')) return;
@@ -205,6 +258,7 @@ export function createChargeController(options: {
     if (original.record.operation === 'completeCharge' && state.charge?.assigned_operator_account_id !== actorId) return;
     if (!mutationAllowed(original.record.operation)) return;
     writeFlight = original; timedOut = false; clearTimer(); publish({ status: 'checking', requestId: undefined });
+    const ticket = sequence;
     const timeout = setTimeout(() => {
       if (attempt !== original) return;
       timedOut = true; original.outcome = 'uncertain'; firstUncertainAt = performance.now();
@@ -215,7 +269,7 @@ export function createChargeController(options: {
       const resource = original.record.operation === 'prepareCharge' ? await adapter.prepareCharge(eventId, body as import('./chargeContracts').PrepareCharge, original.record.key!)
         : original.record.operation === 'completeCharge' ? await adapter.completeCharge(eventId, original.record.chargeId!, body as import('./chargeContracts').CompleteCharge, original.record.key!)
           : await adapter.cancelUnreceivedCharge(eventId, original.record.chargeId!, body as import('./chargeContracts').CancelCharge, original.record.key!);
-      if (attempt !== original || !preflight()) return;
+      if (attempt !== original || ticket !== sequence || !preflight()) return;
       displayResource(checkResource(resource), true);
     } catch (error) {
       if (attempt === original) {
@@ -224,7 +278,7 @@ export function createChargeController(options: {
       } else if (error instanceof ManagementReadError && error.status === 429) failed(error);
     } finally {
       clearTimeout(timeout); if (writeFlight === original) writeFlight = undefined;
-      publish({}); schedule();
+      publish({}); schedule(); if (resumeRequested) void resumeCanonical();
     }
   };
   const start = async (operation: ChargeOperation, body: ChargeBody) => {
@@ -252,19 +306,27 @@ export function createChargeController(options: {
   });
   if (record) {
     if (record.phase === 'pending') attempt = { record, outcome: 'uncertain' };
-    state = { ...state, status: 'checking', cash: 'unknown', message: '復帰記録があります。元キー・準備IDで照会します。現金の受領状態を推測しません。' };
+    state = { ...state, status: 'checking', cash: 'unknown', canonicalRequired: true, message: '復帰記録があります。元キー・準備IDで照会します。現金の受領状態を推測しません。' };
   }
   publish({});
   const controller = {
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); schedule(); return () => { listeners.delete(listener); if (!listeners.size) clearTimer(); }; },
-    revalidate() { syncRecovery(); preflight(); publish({}); schedule(); },
+    async revalidate(reason: 'access' | 'lifecycle' | 'storage' = 'access') {
+      const currentEnvironment = environment(), changed = currentEnvironment !== lastEnvironment;
+      if (reason !== 'storage' && (changed || (reason === 'lifecycle' && !state.canonicalRequired))) {
+        lastEnvironment = currentEnvironment;
+        if (record || knownCharge) { invalidateCanonical(); resumeRequested = true; }
+      }
+      syncRecovery(); preflight(); publish({}); schedule();
+      if (reason !== 'storage') await resumeCanonical();
+    },
     edit(token: string, amount: string) {
-      if (record || attempt || state.busy || !preflight()) return;
+      if (state.status !== 'input' || record || attempt || state.busy || !preflight()) return;
       publish({ token, amount, ...(token !== state.token ? { target: undefined, qrExpiresAt: undefined } : {}), message: '' });
     },
     async resolve() {
-      if (record || attempt || !state.token || state.token.length > 4096 || /[:/\s]/.test(state.token) || !preflight(true, true)) { if (!record && /[:/\s]/.test(state.token)) publish({ message: 'fixture専用の不透明tokenだけを入力してください。URLへは移動しません。' }); return; }
+      if (state.status !== 'input' || record || attempt || !state.token || state.token.length > 4096 || /[:/\s]/.test(state.token) || !preflight(true, true)) { if (!record && /[:/\s]/.test(state.token)) publish({ message: 'fixture専用の不透明tokenだけを入力してください。URLへは移動しません。' }); return; }
       const token = state.token;
       await readTask(async ticket => {
         const qr = await adapter.resolveQrToken({ event_id: eventId, purpose: 'RECEPTION_IDENTITY', token });
@@ -274,10 +336,10 @@ export function createChargeController(options: {
       });
     },
     async prepare() {
-      if (record || attempt || !state.target || !validChargeAmount(state.amount)) { if (!validChargeAmount(state.amount)) publish({ message: '金額は先頭ゼロのない1〜30桁の正の整数で入力してください。' }); return; }
+      if (state.status !== 'input' || record || attempt || !state.target || !validChargeAmount(state.amount)) { if (!validChargeAmount(state.amount)) publish({ message: '金額は先頭ゼロのない1〜30桁の正の整数で入力してください。' }); return; }
       await start('prepareCharge', { identity_token: state.token, amount: state.amount });
     },
-    review(value: boolean) { if (state.charge?.status === 'PREPARED' && !attempt && !state.busy) publish({ reviewed: value }); },
+    review(value: boolean) { if (!state.canonicalRequired && !state.cashConflict && state.charge?.status === 'PREPARED' && !attempt && !state.busy) publish({ reviewed: value }); },
     async observeCash(cash: 'received' | 'unreceived') {
       if (state.charge?.status !== 'PREPARED' || attempt || detached || state.busy || state.storageError || waiting() || !state.reviewed || !preflight(true) || !hasCashPermission(options.access().authority, eventId, 'CHARGE')) return;
       reading = true; publish({});
@@ -311,9 +373,10 @@ export function createChargeController(options: {
       finally { if (!cashLease) lease.release(); }
     },
     async refresh() {
-      if (!record?.chargeId) return;
-      const chargeId = record.chargeId;
+      const chargeId = record?.chargeId ?? knownCharge?.charge_id;
+      if (!chargeId) return;
       await readTask(async ticket => {
+        publish({ canonicalRequired: true });
         const charge = checkResource(await adapter.getCharge(eventId, chargeId));
         if (ticket !== sequence || !preflight()) return;
         displayResource(charge, false, state.cash === 'unknown');
@@ -331,11 +394,13 @@ export function createChargeController(options: {
         if (ticket !== sequence || record?.key !== current.key || !preflight()) return;
         if (result.status === 'REJECTED') {
           if (original) { original.outcome = 'rejected'; original.rejectionRead = !current.chargeId; }
+          if (current.operation === 'prepareCharge' && !current.chargeId && !knownCharge) publish({ canonicalRequired: false });
           publish({ message: `元の要求の最終拒否：${result.rejection.code} ${result.rejection.message} 現金の受領事実は変更していません。` });
           if (current.chargeId) {
             if (!syncRecovery() || ticket !== sequence || !preflight()) return;
             const charge = checkResource(await adapter.getCharge(eventId, current.chargeId));
             if (ticket !== sequence || !preflight()) return;
+            if (!acceptCanonical(charge)) return;
             if (original) original.rejectionRead = true;
             publish({ charge, target: charge.target, amount: charge.amount });
           }
@@ -360,14 +425,15 @@ export function createChargeController(options: {
       });
     },
     async acknowledgeRejection() {
-      if (attempt?.outcome !== 'rejected' || !attempt.rejectionRead || state.busy || !preflight()) return;
-      const original = attempt; reading = true; publish({});
+      if (!canAcknowledge() || !preflight()) return;
+      const original = attempt, ticket = sequence; reading = true; publish({});
       try {
         if (!(detached && state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) && !(await claim())) return;
-        if (attempt !== original || !syncRecovery() || !preflight()) return;
+        if (attempt !== original || ticket !== sequence || !syncRecovery() || !preflight() || !canAcknowledge(true)) return;
         if (state.charge && ['SUCCEEDED', 'CANCELLED'].includes(state.charge.status)) {
           const charge = state.charge; attempt = undefined;
           displayResource(charge, false);
+          if (record) { attempt = original; publish({}); return; }
           publish({ message: `元の要求の最終拒否と、同じ準備の既存${charge.status === 'SUCCEEDED' ? '成立' : '取消'}結果を確認しました。新しい金銭処理は行っていません。` });
           return;
         }
@@ -376,7 +442,7 @@ export function createChargeController(options: {
           if (!mutationAllowed('cancelUnreceivedCharge')) return;
           if (!put({ ...record, phase: 'prepared' })) return;
           cashLease = true; attempt = undefined; sequence++; publish({ status: 'prepared', reviewed: false, message: '最終拒否と現在の準備を確認しました。対象・現金を再確認して操作してください。' });
-        } else if (!state.charge && forget()) {
+        } else if (record.operation === 'prepareCharge' && !record.chargeId && !knownCharge && !state.charge && forget()) {
           attempt = undefined; sequence++; cashLease = false; lease.release(); publish({ status: 'input', token: '', target: undefined, message: '最終拒否を確認しました。新しい受付情報を入力できます。' });
         }
       } catch (error) { failed(error); }
@@ -391,6 +457,7 @@ export function createChargeController(options: {
           original!.rejectionRead = false;
           const charge = checkResource(await adapter.getCharge(eventId, record.chargeId!));
           if (!syncRecovery() || detached || attempt !== original || ticket !== sequence || !record || !recovery.matches(record) || !preflight(true)) return;
+          if (!acceptCanonical(charge)) return;
           publish({ charge, target: charge.target, amount: charge.amount }); original!.rejectionRead = true;
           if (charge.status !== 'PREPARED' || !mutationAllowed('cancelUnreceivedCharge')) { publish({ message: '現在の正本が未受領取消へ戻れる準備状態ではありません。現金の状態を変更していません。' }); return; }
         }
@@ -445,8 +512,8 @@ export function createChargeController(options: {
       }, 'チャージの成立確認は維持しています。追加の取引情報を取得できません。');
     },
     another() {
-      if (record || attempt || state.busy || !['succeeded', 'cancelled'].includes(state.status)) return;
-      sequence++; publish({ status: 'input', charge: undefined, transaction: undefined, target: undefined, amount: '', token: '', cash: 'unreceived', reviewed: false, message: '' });
+      if (record || attempt || state.busy || state.canonicalRequired || state.cashConflict || state.cashUnverified || !state.charge || chargeCashConflict(state.charge, state.cash) || !['succeeded', 'cancelled'].includes(state.status) || !preflight()) return;
+      knownCharge = undefined; sequence++; publish({ status: 'input', charge: undefined, transaction: undefined, target: undefined, amount: '', token: '', cash: 'unreceived', reviewed: false, message: '' });
     },
     async load() {
       if (initialized) return; initialized = true;

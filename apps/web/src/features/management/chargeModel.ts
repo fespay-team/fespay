@@ -32,6 +32,9 @@ export function verifyCharge(charge: Charge, eventId: string, chargeId?: string)
   if (!['PREPARED', 'SUCCEEDED', 'CANCELLED', 'INVESTIGATING'].includes(charge.status)) throw new Error('未対応のチャージ状態です。');
   return structuredClone(charge);
 }
+/** Canonical cancellation does not erase a conflicting physical receipt observed on this device. */
+export const chargeCashConflict = (charge: Charge, cash: 'unreceived' | 'received' | 'unknown') =>
+  cash === 'received' && charge.status === 'CANCELLED' && charge.cash_returned_confirmed !== true;
 export function verifyChargeResult(result: ChargeResult): ChargeResult {
   if (!result || !Number.isFinite(Date.parse(result.checked_at))) throw new Error('結果照会の応答が不正です。');
   if (result.status === 'REJECTED') {

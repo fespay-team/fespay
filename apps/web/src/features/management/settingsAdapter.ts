@@ -199,6 +199,11 @@ export function createSettingsFixture(profileId: ProfileId, shopRecords = shops)
     },
   };
   return { adapter,
+    // Internal committed fixture data, not the organizer-only settings API or an editor draft.
+    getChargeEvent(eventId: string) {
+      if (scenario === 'load-error') throw settingsFailure(503, 'DEPENDENCY_UNAVAILABLE', '現在のイベント設定を確認できません。');
+      return guide(eventId);
+    },
     // Replace server fixture input without resetting resources, commands or editors.
     setShopRecords(value: Shop[]) { shopRecords = value; },
     getShopPolicy(eventId: string) {

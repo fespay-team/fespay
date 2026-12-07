@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ManagementAdapter } from './adapter';
+import { ManagementReadError } from './adapter';
 import type { EventGuide, Shop } from './contracts';
 import { profiles, scenarios, shops as initialShops, type ProfileId, type ScenarioId } from './fixtures';
 import { changeEvent, currentGrants, managementNavigation, mergeShopResources, ownsEvent, validShopId, type ManagementSelection } from './model';
@@ -26,17 +27,22 @@ export function ManagementDemo() {
   const [settingsScenario, setSettingsScenario] = useState<SettingsScenario>('success');
   const [shopScenario, setShopScenario] = useState<ShopScenario>('success');
   const [chargeScenario, setChargeScenario] = useState<ChargeScenario>('normal');
+  const chargeSource = useRef<{ profile: ProfileId; workspace: SettingsWorkspace } | undefined>(undefined);
   const chargeWorkspace = useMemo(() => createChargeWorkspace({
     getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value),
     removeItem: key => window.localStorage.removeItem(key), keys: () => Object.keys(window.localStorage),
-  }), []);
+  }, { event: (eventId, actorProfile) => {
+    const source = chargeSource.current;
+    if (!source || source.profile !== actorProfile) throw new ManagementReadError(503, { code: 'DEPENDENCY_UNAVAILABLE', message: '現在のイベント設定を確認できません。', request_id: 'management-charge-source', retryable: true });
+    return source.workspace.fixture.getChargeEvent(eventId);
+  } }), []);
   const chargeActor = chargeWorkspace.actor(profile);
   const chargeState = useSyncExternalStore(chargeActor.subscribe, chargeActor.getSnapshot, chargeActor.getSnapshot);
   useEffect(() => {
     const preventReload = (e: BeforeUnloadEvent) => { if (chargeActor.getSnapshot().locked) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', preventReload);
     const recoveryChanged = (e: StorageEvent) => { const prefix = `fespay:m04:v1:${chargeActor.access().authority.accountId}`;
-      if (e.key === null || e.key === prefix || e.key.startsWith(`${prefix}:`)) chargeActor.revalidate(); };
+      if (e.key === null || e.key === prefix || e.key.startsWith(`${prefix}:`)) void chargeActor.revalidate('storage'); };
     window.addEventListener('storage', recoveryChanged);
     return () => { window.removeEventListener('beforeunload', preventReload); window.removeEventListener('storage', recoveryChanged); };
   }, [chargeActor]);
@@ -46,6 +52,7 @@ export function ManagementDemo() {
     workspace.fixture.setScenario(settingsScenario);
     return workspace;
   }, [profile]);
+  chargeSource.current = { profile, workspace: settingsWorkspace };
   // Display scenarios replace fixture data, not the actor's M02 editing session.
   useEffect(() => {
     settingsWorkspace.fixture.setShopRecords(shopRecords);

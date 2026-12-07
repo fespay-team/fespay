@@ -2,7 +2,7 @@ import { ManagementReadError } from './adapter';
 import type { Charge, ChargeAdapter, ChargeBody, ChargeOperation, ChargeResult, ChargeTransaction, ParticipantPreview } from './chargeContracts';
 import { hasCashPermission, validChargeAmount, validChargeVersion, type ChargeAccess } from './chargeModel';
 import { checkedAt, events, suspensions } from './fixtures';
-import type { Suspension, TimeWindow } from './contracts';
+import type { EventGuide, Suspension, TimeWindow } from './contracts';
 
 export const chargeScenarios = [
   ['normal', '通常の成立'], ['pending', '202 → fixture内の遅延成立'], ['lost-response', 'COMMIT後の応答切断'],
@@ -16,7 +16,7 @@ export type ChargeScenario = typeof chargeScenarios[number][0];
 const fail = (status: number, code: string, message: string, retryAfter?: string) => new ManagementReadError(status,
   { code, message, request_id: 'management-charge-fixture', retryable: status >= 500 || [202, 429].includes(status),
     ...(code === 'CLIENT_UPDATE_REQUIRED' ? { update_hint: { minimum_write_revision: 2, current_revision: 2, policy_path: '/v1/client-policy' } } : {}) }, retryAfter);
-type RequestRecord = { hash: string; eventId: string; operation: ChargeOperation; chargeId?: string; status: 'PENDING' | 'SUCCEEDED' | 'REJECTED'; rejection?: ManagementReadError; commit?: () => void };
+type RequestRecord = { hash: string; eventId: string; operation: ChargeOperation; chargeId?: string; status: 'PENDING' | 'SUCCEEDED' | 'REJECTED'; rejection?: ManagementReadError; commit?: () => Promise<void>; processing?: Promise<void> };
 type TokenRecord = { eventId: string; purpose: string; subject: ParticipantPreview; expiresAt: number; consumed: boolean };
 const hash = async (value: unknown) => {
   const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
@@ -30,9 +30,11 @@ const hash = async (value: unknown) => {
  */
 export function createChargeFixture(access: () => ChargeAccess, options: {
   now?: () => number; window?: (eventId: string) => Promise<TimeWindow>; autoSettle?: boolean;
+  event?: (eventId: string) => EventGuide | Promise<EventGuide>;
 } = {}) {
   const clockStart = performance.now();
-  const now = options.now ?? (() => Date.parse(checkedAt) + performance.now() - clockStart);
+  let clockOffset = 0, disposed = false;
+  const now = () => (options.now ? options.now() : Date.parse(checkedAt) + performance.now() - clockStart) + clockOffset;
   let scenario: ChargeScenario = 'normal';
   let currentSuspensions: readonly Suspension[] = structuredClone(suspensions);
   const requests = new Map<string, RequestRecord>(), charges = new Map<string, Charge>(), tokens = new Map<string, TokenRecord>();
@@ -41,10 +43,10 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
   const cursors = new Map<string, { actor: string; event: string; offset: number }>();
   let writes = 0, resultReads = 0, resourceReads = 0;
   const time = () => new Date(now()).toISOString();
-  const principal = (eventId: string, mutation = false, current = false) => {
+  const principal = (eventId: string, mutation = false, current = false, transport = true) => {
     const a = access();
     if (!a.authenticated) throw fail(401, 'AUTH_REQUIRED', '同じ担当者でログインしてください。');
-    if (!a.online) throw new TypeError('fixture offline');
+    if (transport && !a.online) throw new TypeError('fixture offline');
     if (scenario === 'forbidden' || (!hasCashPermission(a.authority, eventId, 'CHARGE') && !hasCashPermission(a.authority, eventId, 'CORRECT_CASH'))) throw fail(403, 'FORBIDDEN', '現在の受付権限がありません。');
     if (mutation && (!a.businessMfa || scenario === 'mfa-required')) throw fail(403, 'MFA_REQUIRED', '業務追加認証が必要です。');
     if (current && (!a.currentRevision || scenario === 'update-required')) throw fail(409, 'CLIENT_UPDATE_REQUIRED', '新規操作の前に画面を更新してください。');
@@ -61,8 +63,13 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
     return structuredClone(charge);
   };
   const checkWindow = async (eventId: string) => {
-    const window = options.window ? await options.window(eventId) : events.find(e => e.event_id === eventId)?.public_policy.charge_window;
-    if (!window || scenario === 'closed' || now() < Date.parse(window.starts_at) || now() >= Date.parse(window.ends_at)) throw fail(409, 'INVALID_STATE', 'チャージ受付期間外です。受領済みの現金は管理者へ確認してください。');
+    const event = options.event ? await options.event(eventId) : events.find(e => e.event_id === eventId);
+    if (!event || event.event_id !== eventId) throw fail(503, 'DEPENDENCY_UNAVAILABLE', '同じイベントの現在設定を確認できません。');
+    // SALES_ENDED charging is unspecified: provisionally stop ordinary charges, not a new adopted business rule.
+    if (!['PUBLISHED', 'RUNNING'].includes(event.lifecycle)) throw fail(409, 'INVALID_STATE', '現在のイベント状態では通常の新規チャージ・付与を開始できません。既存結果を照会し、受領済み現金は管理者へ確認してください。');
+    const window = options.window ? await options.window(eventId) : event.public_policy.charge_window;
+    if (!window || !Number.isFinite(Date.parse(window.starts_at)) || !Number.isFinite(Date.parse(window.ends_at))) throw fail(503, 'DEPENDENCY_UNAVAILABLE', '現在のチャージ受付期間を確認できません。');
+    if (scenario === 'closed' || now() < Date.parse(window.starts_at) || now() >= Date.parse(window.ends_at)) throw fail(409, 'INVALID_STATE', 'チャージ受付期間外です。受領済みの現金は管理者へ確認してください。');
   };
   const checkSuspension = (eventId: string) => {
     if (currentSuspensions.some(s => s.event_id === eventId && s.scope === 'EVENT' && s.active)) throw fail(409, 'INVALID_STATE', 'イベント全体の緊急停止中です。新規準備・付与は行いません。受領済みの現金は再受領・即返却せず管理者へ確認してください。');
@@ -76,11 +83,25 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
     if (scenario === 'late-rate-limited' && identity.startsWith('result:') && once(identity)) throw fail(429, 'RATE_LIMITED', '結果照会は30秒待機してください。', '30');
     if (scenario === 'read-error') throw fail(503, 'DEPENDENCY_UNAVAILABLE', '正本に接続できません。');
   };
-  const settle = (request: RequestRecord) => {
-    if (request.status !== 'PENDING' || !request.commit) return;
-    try { request.commit(); request.status = 'SUCCEEDED'; }
-    catch (e) { if (!(e instanceof ManagementReadError)) throw e; request.status = 'REJECTED'; request.rejection = e; }
-    finally { request.commit = undefined; }
+  const finalRejection = (e: unknown): e is ManagementReadError => e instanceof ManagementReadError && e.status >= 400 && e.status < 500 && e.status !== 429;
+  const settle = (request: RequestRecord): Promise<void> => {
+    if (request.processing) return request.processing;
+    if (request.status !== 'PENDING' || !request.commit) return Promise.resolve();
+    request.processing = (async () => {
+      try { await request.commit!(); request.status = 'SUCCEEDED'; }
+      catch (e) { if (!finalRejection(e)) throw e; request.status = 'REJECTED'; request.rejection = e; }
+      finally { if (request.status !== 'PENDING') request.commit = undefined; }
+    })().finally(() => { request.processing = undefined; });
+    return request.processing;
+  };
+  const scheduleWorker = (request: RequestRecord, delay = 2500) => {
+    if (disposed || options.autoSettle === false) return;
+    const worker = setTimeout(() => {
+      workers.delete(worker);
+      // Retrying the same accepted server callback is independent of client GET/POST or connectivity.
+      void settle(request).catch(() => {}).finally(() => { if (request.status === 'PENDING' && request.commit) scheduleWorker(request, 1000); });
+    }, delay);
+    workers.add(worker);
   };
   const write = async (eventId: string, operation: ChargeOperation, chargeId: string | undefined, input: ChargeBody, key: string): Promise<Charge> => {
     writes++;
@@ -119,13 +140,12 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
     requests.set(identity, request);
     try {
       if (operation === 'prepareCharge') {
-        checkSuspension(eventId);
-        const token = tokens.get(await hash((body as import('./chargeContracts').PrepareCharge).identity_token));
-        await checkWindow(eventId);
-        if (!token || token.eventId !== eventId || token.purpose !== 'RECEPTION_IDENTITY') throw fail(409, 'INVALID_STATE', '受付用途とイベントを確認できません。');
-        request.commit = () => {
-          const currentAuthority = principal(eventId, true, true);
+        request.commit = async () => {
+          const token = tokens.get(await hash((body as import('./chargeContracts').PrepareCharge).identity_token));
+          await checkWindow(eventId);
+          const currentAuthority = principal(eventId, true, true, false);
           checkSuspension(eventId);
+          if (!token || token.eventId !== eventId || token.purpose !== 'RECEPTION_IDENTITY') throw fail(409, 'INVALID_STATE', '受付用途とイベントを確認できません。');
           if (currentAuthority.accountId !== actor || !hasCashPermission(currentAuthority, eventId, 'CHARGE')) throw fail(403, 'FORBIDDEN', '現在の担当者・チャージ権限が一致しません。');
           if (token.consumed) throw fail(409, 'TOKEN_CONSUMED', '受付QRは使用済みです。元の準備を確認してください。');
           if (now() >= token.expiresAt) throw fail(409, 'TOKEN_EXPIRED', '受付QRが期限切れです。');
@@ -135,10 +155,9 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
           token.consumed = true; charges.set(id, charge); request.chargeId = id;
         };
       } else {
-        if (operation === 'completeCharge') checkSuspension(eventId);
-        await checkWindowForOperation();
-        request.commit = () => {
-          const a = principal(eventId, true), current = find(eventId, chargeId!);
+        request.commit = async () => {
+          if (operation === 'completeCharge') await checkWindow(eventId);
+          const a = principal(eventId, true, false, false), current = find(eventId, chargeId!);
           if (operation === 'completeCharge') checkSuspension(eventId);
           if (a.accountId !== actor) throw fail(403, 'FORBIDDEN', '担当者が一致しません。');
           if (operation === 'completeCharge' && (current.assigned_operator_account_id !== actor || !hasCashPermission(a, eventId, 'CHARGE'))) throw fail(403, 'FORBIDDEN', '現在のチャージ権限を持つ割当担当者だけが確定できます。');
@@ -159,20 +178,18 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
           charges.set(chargeId!, { ...charge, status: 'SUCCEEDED', version, checked_at: date, transaction_id: transactionId, cash_received_confirmed: true });
         };
       }
-      async function checkWindowForOperation() { if (operation === 'completeCharge') await checkWindow(eventId); }
+      if (operation !== 'cancelUnreceivedCharge') { checkSuspension(eventId); await checkWindow(eventId); checkSuspension(eventId); }
       if (scenario === 'pending') {
-        if (options.autoSettle !== false) {
-          const worker = setTimeout(() => { workers.delete(worker); void (operation === 'cancelUnreceivedCharge' ? Promise.resolve() : checkWindow(eventId)).then(() => settle(request), e => { request.status = 'REJECTED'; request.rejection = e; request.commit = undefined; }); }, 2500);
-          workers.add(worker);
-        }
+        scheduleWorker(request);
         throw fail(202, 'REQUEST_IN_PROGRESS', 'fixture workerが処理中です。GET照会は更新を実行しません。');
       }
-      settle(request);
+      await settle(request);
       if (request.status === 'REJECTED') throw request.rejection;
       if (scenario === 'lost-response') throw new TypeError('fixture response lost after commit');
       return readCharge(eventId, request.chargeId!);
     } catch (e) {
-      if (e instanceof ManagementReadError && e.status !== 202 && request.status === 'PENDING') { request.status = 'REJECTED'; request.rejection = e; request.commit = undefined; }
+      if (finalRejection(e) && request.status === 'PENDING') { request.status = 'REJECTED'; request.rejection = e; request.commit = undefined; }
+      else if (!(e instanceof ManagementReadError && e.status === 202) && request.status === 'PENDING') scheduleWorker(request);
       throw e;
     }
   };
@@ -228,10 +245,12 @@ export function createChargeFixture(access: () => ChargeAccess, options: {
     }) {
       const token = crypto.randomUUID(); tokens.set(await hash(token), { eventId, purpose, subject: structuredClone(subject), expiresAt: now() + 60000, consumed: false }); return token;
     },
-    async settlePending() { for (const request of requests.values()) { if (request.status === 'PENDING') { try { if (request.operation !== 'cancelUnreceivedCharge') await checkWindow(request.eventId); settle(request); } catch (e) { request.status = 'REJECTED'; request.rejection = e as ManagementReadError; request.commit = undefined; } } } },
+    async settlePending() { for (const request of requests.values()) if (request.status === 'PENDING') await settle(request).catch(() => {}); },
+    /** Synthetic clock control; never changes persisted settings or real client time. */
+    advanceTime(milliseconds: number) { if (!Number.isFinite(milliseconds) || milliseconds < 0) throw new Error('Invalid fixture time'); clockOffset += milliseconds; },
     inspect() { return { charges: structuredClone([...charges.values()]), transactions: structuredClone([...transactions.values()]), balances: Object.fromEntries([...balances].map(([k, v]) => [k, v.toString()])), writes, resultReads, resourceReads }; },
     serverTime: time,
-    dispose() { for (const worker of workers) clearTimeout(worker); workers.clear(); },
+    dispose() { disposed = true; for (const worker of workers) clearTimeout(worker); workers.clear(); },
   };
 }
 export type ChargeFixture = ReturnType<typeof createChargeFixture>;

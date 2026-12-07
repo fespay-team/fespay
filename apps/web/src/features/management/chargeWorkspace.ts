@@ -2,10 +2,11 @@ import { createChargeController, type ChargeController } from './chargeState';
 import { createChargeFixture, type ChargeScenario } from './chargeFixture';
 import { browserChargeLease, createChargeRecovery, type RecoveryStorage } from './chargeRecovery';
 import type { ChargeAccess } from './chargeModel';
+import type { EventGuide } from './contracts';
 import { grants, profiles, type ProfileId } from './fixtures';
 
 /** Actor workspace outlives page mounts. Only recovery metadata is shared durably; Web Locks serialize cash work. */
-export function createChargeWorkspace(storage: RecoveryStorage) {
+export function createChargeWorkspace(storage: RecoveryStorage, source?: { event: (eventId: string, profileId: ProfileId) => EventGuide | Promise<EventGuide> }) {
   const actors = new Map<ProfileId, ReturnType<typeof createActor>>();
   function createActor(profileId: ProfileId) {
     const profile = profiles.find(p => p.id === profileId)!;
@@ -27,13 +28,13 @@ export function createChargeWorkspace(storage: RecoveryStorage) {
       locked ||= [...controllers.values()].some(c => c.getSnapshot().locked || c.getSnapshot().busy);
       if (snapshot.locked !== locked || snapshot.eventId !== eventId) { snapshot = { locked, eventId }; for (const listener of listeners) listener(); }
     };
-    const fixture = createChargeFixture(access);
+    const fixture = createChargeFixture(access, source ? { event: eventId => source.event(eventId, profileId) } : {});
     notify();
     return {
       fixture, access, getSnapshot: () => snapshot,
       subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
       setScenario(value: ChargeScenario) { scenario = value; fixture.setScenario(value); for (const c of controllers.values()) c.revalidate(); notify(); },
-      revalidate() { for (const c of controllers.values()) c.revalidate(); notify(); },
+      async revalidate(reason: 'access' | 'lifecycle' | 'storage' = 'access') { await Promise.all([...controllers.values()].map(c => c.revalidate(reason))); notify(); },
       controller(eventId: string) {
         let controller = controllers.get(eventId);
         if (!controller) {

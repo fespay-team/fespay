@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-const out = resolve('outputs/m04-browser'); await mkdir(out, { recursive: true });
+const out = resolve(process.env.FESPAY_BROWSER_OUTPUT ?? 'outputs/m04-browser'); await mkdir(out, { recursive: true });
 const profile = await mkdtemp(resolve(out, 'profile-'));
 const chromePath = process.env.FESPAY_CHROME_PATH ?? (process.platform === 'win32' ? resolve(process.env.ProgramFiles ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe') : process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
 const appUrl = process.env.FESPAY_DEMO_URL ?? 'http://127.0.0.1:5182/management-demo.html';
@@ -30,12 +30,13 @@ async function connect(target) {
   const evaluate = async expression => { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; };
   const wait = async (expression, label, timeout = 10000) => { const start = Date.now(); while (Date.now() - start < timeout) { if (await evaluate(expression)) return; await delay(80); } throw new Error(`Timeout: ${label}; ${await evaluate('document.body.innerText')}`); };
   const button = label => `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
-  const click = async label => { await evaluate(`(() => {const b=${button(label)}; if(!b || b.matches(':disabled')) throw new Error('Missing/disabled button: '+${JSON.stringify(label)}); b.click();})()`); await delay(70); };
+  const activate = async () => { await send('Page.bringToFront'); await delay(80); };
+  const click = async label => { await activate(); await evaluate(`(() => {const b=${button(label)}; if(!b || b.matches(':disabled')) throw new Error('Missing/disabled button: '+${JSON.stringify(label)}); b.click();})()`); await delay(70); };
   const reload = async () => { await evaluate('window.qaReloadMarker=true'); await send('Page.reload', { ignoreCache: true }); await wait('!window.qaReloadMarker', 'new document after reload'); };
-  const fill = async (selector, value) => { await evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); })()`); await delay(40); };
-  const scenario = async value => { await evaluate(`(() => {const s=document.querySelector('#management-charge-scenario');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`); await delay(50); };
+  const fill = async (selector, value) => { await activate(); await evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); })()`); await delay(40); };
+  const scenario = async value => { await activate(); await evaluate(`(() => {const s=document.querySelector('#management-charge-scenario');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`); await delay(50); };
   const key = async (key, code, text) => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, ...(text ? { text } : {}) }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code }); await delay(70); };
-  const review = async () => { await evaluate(`document.querySelector('#charge-reviewed').focus()`); await key(' ', 'Space', ' '); await wait(`document.querySelector('#charge-reviewed').checked`, 'review checked'); };
+  const review = async () => { await activate(); await evaluate(`document.querySelector('#charge-reviewed').focus()`); await key(' ', 'Space', ' '); await wait(`document.querySelector('#charge-reviewed').checked`, 'review checked'); };
   const receipt = async () => { await review(); await click('現金を受領したことを確認'); await wait(`document.body.innerText.includes('受領確認済み')`, 'cash received'); };
   const prepare = async (amount = '1000', expectLocked = false) => {
     await evaluate(`document.querySelector('.mg-reception details').open=true`); await click('DEMO用受付tokenを生成');
@@ -46,10 +47,13 @@ async function connect(target) {
   const screenshot = async name => { console.log(`Screenshot: ${name}`); await send('Page.bringToFront'); await writeFile(resolve(out, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })).data, 'base64')); };
   const width = async () => { const v = await evaluate(`({viewport:innerWidth,document:document.documentElement.scrollWidth})`); assert.ok(v.document <= v.viewport, JSON.stringify(v)); return v; };
   const journal = () => evaluate(`JSON.parse(localStorage.getItem('fespay:m04:v1:00000004-0000-4000-8000-000000000001')||'null')`);
+  // Inspect the actual mounted actor for server/time fault injection; never replace M02 settings.
+  const live = () => evaluate(`(() => { const element=document.querySelector('.mg-reception'), key=Object.keys(element).find(k=>k.startsWith('__reactFiber$')); let fiber=element[key]; while(fiber) { const actor=fiber.memoizedProps?.actor; if(actor?.fixture?.adapter) { const eventId=document.querySelector('#management-event').value; window.qaLive={actor,eventId,c:actor.controller(eventId),fixture:actor.fixture}; return true; } fiber=fiber.return; } throw new Error('Mounted M04 actor not found'); })()`);
+  const offline = async value => { await send('Network.emulateNetworkConditions', { offline: value, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }); await wait(`navigator.onLine===${!value}`, 'native network transition'); };
   // QA cleanup only, after assertions: unresolved records are never cleared by the product.
   const close = async () => { assert.deepEqual(errors, []); assert.deepEqual(apiRequests, []); await evaluate(`Object.keys(localStorage).filter(k=>k.startsWith('fespay:m04:')).forEach(k=>localStorage.removeItem(k))`); await admin.send('Target.closeTarget', { targetId: target.id }); ws.close(); };
   await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
-  const p = { send, evaluate, wait, button, click, reload, fill, scenario, key, review, receipt, prepare, screenshot, width, journal, close, errors, apiRequests, ws, id: target.id }; connections.push(p); return p;
+  const p = { send, evaluate, wait, button, click, reload, fill, scenario, key, review, receipt, prepare, screenshot, width, journal, live, offline, close, errors, apiRequests, ws, id: target.id }; connections.push(p); return p;
 }
 async function page(width = 1280) {
   const target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })).json();
@@ -253,7 +257,12 @@ try {
   {
     const short = await page(320), long = await page();
     await short.scenario('read-short-rate-limited'); await long.scenario('read-rate-limited');
+    // Start both GETs before either 429 is observed; otherwise shared wait correctly blocks the second click.
+    for (const p of [short,long]) { await p.live(); await p.evaluate(`(()=>{const list=qaLive.fixture.adapter.listCharges;qaLive.fixture.adapter.listCharges=async(...args)=>{await new Promise(resolve=>window.qaParallelRelease=resolve);return list(...args)};})()`); }
     await Promise.all([short.click('担当分の一覧を再取得'), long.click('担当分の一覧を再取得')]);
+    for (const p of [short,long]) await p.wait(`typeof qaParallelRelease==='function'`,'both list requests started');
+    await Promise.all([short.evaluate('qaParallelRelease()'),long.evaluate('qaParallelRelease()')]);
+    await short.wait(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).length===2`,'both independent 429 receipts');
     const values = await short.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':wait:')).map(k=>JSON.parse(localStorage.getItem(k)).seconds).sort()`);
     assert.deepEqual(values, ['30','5']); assert.equal((await short.journal())?.records.length??0, 0);
     await delay(5200);
@@ -279,6 +288,92 @@ try {
     await p.click('保持した同じ本文・キーで再試行'); await p.wait(`document.querySelector('.mg-charge-summary .mg-badge').textContent==='チャージ成立'`, 'original key after maximum wait');
     assert.equal(await p.evaluate('window.qaKeys.size'), 2);
     evidence.push({case:'native-timeout-GET30-late-POST5', totalMs:Date.now()-started, getWaitMs:getWaitElapsed, responseOrder:['GET30','POST5'], blockedBeyondPost5:true, sameOriginalKey:true, noAutomaticPost:true}); await p.close();
+  }
+  {
+    const p=await page(320); await p.prepare(); await p.receipt(); await p.live(); const before=await p.journal();
+    await p.evaluate(`(async()=>{ const {c,fixture,eventId}=qaLive, charge=c.getSnapshot().charge; await fixture.adapter.cancelUnreceivedCharge(eventId,charge.charge_id,{expected_version:charge.version,cash_not_received_confirmed:true,reason:'別端末の取消を模擬'},'remote-cancel'); await c.refresh(); })()`);
+    await p.wait(`qaLive.c.getSnapshot().cashConflict`, 'physical receipt conflicts with unreceived cancellation');
+    await p.evaluate(`qaLive.c.another()`); assert.equal(await p.evaluate(`qaLive.c.getSnapshot().cash`),'received');
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().charge.status`),'CANCELLED'); assert.deepEqual(await p.journal(),before);
+    assert.equal(await p.evaluate(`!!${p.button('次の受付へ')}`),false); await p.width(); await p.screenshot('cash-conflict-320.png');
+    evidence.push({case:'R1-received-cash-canonical-cancel-conflict',canonicalStatusUnchanged:true,receiptAndOriginalKeyRetained:true,newReceptionStopped:true,noReturnOrNewCharge:true}); await p.close();
+  }
+  {
+    const p=await page(); await p.prepare(); await p.review(); await p.live();
+    // A separate device's command is queued on the same synthetic server, then commits during native offline.
+    await p.evaluate(`(async()=>{const {fixture,c,eventId}=qaLive, charge=c.getSnapshot().charge; fixture.setScenario('pending'); try {await fixture.adapter.cancelUnreceivedCharge(eventId,charge.charge_id,{expected_version:charge.version,cash_not_received_confirmed:true,reason:'別端末の取消を模擬'},'remote-cancel');} catch(e){if(e.status!==202)throw e;} })()`);
+    await p.offline(true); await p.wait(`qaLive.fixture.inspect().charges[0].status==='CANCELLED'`, 'remote cancellation commits while client offline',5000);
+    const reads=await p.evaluate(`qaLive.fixture.inspect().resourceReads`);
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().canonicalRequired`),true);
+    await p.offline(false); await p.wait(`qaLive.c.getSnapshot().charge?.status==='CANCELLED'&&!qaLive.c.getSnapshot().canonicalRequired`, 'native reconnect canonical read');
+    assert.ok(await p.evaluate(`qaLive.fixture.inspect().resourceReads`)>reads);
+    await p.evaluate(`qaLive.c.review(true);void qaLive.c.observeCash('received')`); assert.equal(await p.evaluate(`qaLive.c.getSnapshot().cash`),'unreceived');
+    await p.screenshot('reconnect-cancelled-1280.png');
+    evidence.push({case:'R2-native-reconnect-after-remote-cancel',remoteCommitWhileOffline:true,canonicalGetOnReconnect:true,staleReceiptPrevented:true}); await p.close();
+  }
+  {
+    const p=await page(320); await p.prepare(); await p.review(); await p.live();
+    const blank=(await admin.send('Target.createTarget',{url:'about:blank'})).targetId;
+    await p.wait(`document.hidden&&qaLive.c.getSnapshot().canonicalRequired`, 'background invalidates canonical proof');
+    await p.evaluate(`(async()=>{const {fixture,c,eventId}=qaLive,charge=c.getSnapshot().charge;await fixture.adapter.cancelUnreceivedCharge(eventId,charge.charge_id,{expected_version:charge.version,cash_not_received_confirmed:true,reason:'別端末'},'remote-cancel'); const get=fixture.adapter.getCharge;fixture.adapter.getCharge=async(...args)=>{const response=await get(...args);await new Promise(resolve=>window.qaReleaseCanonical=resolve);return response;};})()`);
+    await p.send('Page.bringToFront'); await p.wait(`typeof qaReleaseCanonical==='function'`, 'foreground starts current charge GET');
+    await p.evaluate(`qaLive.c.review(true);void qaLive.c.observeCash('received')`);
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().cash`),'unreceived'); assert.equal(await p.evaluate(`document.querySelector('#charge-reviewed').matches(':disabled')`),true);
+    await p.screenshot('foreground-read-pending-320.png'); await p.evaluate(`qaReleaseCanonical()`);
+    await p.wait(`qaLive.c.getSnapshot().charge?.status==='CANCELLED'&&!qaLive.c.getSnapshot().canonicalRequired`, 'foreground current cancellation applied');
+    await admin.send('Target.closeTarget',{targetId:blank});
+    evidence.push({case:'R2-foreground-get-in-flight',nativeVisibility:true,cashHandlersAndFieldsStoppedDuringGet:true,currentCancellationApplied:true}); await p.close();
+  }
+  {
+    const p=await page(); await p.prepare(); await p.live();
+    await p.evaluate(`(async()=>{const {ManagementReadError}=await import('/src/features/management/adapter.ts'); const get=qaLive.fixture.adapter.getCharge;window.qaRestoreGet=()=>{qaLive.fixture.adapter.getCharge=get};qaLive.fixture.adapter.getCharge=async()=>{throw new ManagementReadError(503,{code:'DEPENDENCY_UNAVAILABLE',message:'正本取得503を模擬',request_id:'qa',retryable:true})};})()`);
+    await p.offline(true); await p.offline(false); await p.wait(`qaLive.c.getSnapshot().canonicalRequired&&!qaLive.c.getSnapshot().busy`, 'failed reconnect stops cash work');
+    await p.evaluate(`qaLive.c.review(true);void qaLive.c.observeCash('received')`); assert.equal(await p.evaluate(`qaLive.c.getSnapshot().cash`),'unreceived');
+    await p.evaluate(`qaRestoreGet()`); await p.click('準備IDで正本を取得'); await p.receipt(); await p.click('同額のチャージを確定');
+    await p.wait(`qaLive.c.getSnapshot().status==='succeeded'`, 'valid canonical GET permits reviewed cash work');
+    evidence.push({case:'R2-reconnect-503-and-recovery',failedReadNeverPermitsCash:true,manualCanonicalReadRequired:true,normalCompletionAfterReview:true}); await p.close();
+  }
+  {
+    const p=await page(320); await p.prepare(); await p.receipt(); await p.live(); await p.scenario('pending'); await p.click('同額のチャージを確定');
+    await p.offline(true); const before=await p.evaluate(`qaLive.fixture.inspect().resultReads`);
+    await p.wait(`qaLive.fixture.inspect().transactions.length===1`, 'accepted completion worker runs offline',5000);
+    assert.equal(await p.evaluate(`qaLive.fixture.inspect().resultReads`),before);
+    await p.offline(false); await p.wait(`qaLive.c.getSnapshot().status==='succeeded'`, 'original key GET after reconnect');
+    assert.equal(await p.evaluate(`qaLive.fixture.inspect().transactions.length`),1); assert.equal(await p.evaluate(`qaLive.fixture.inspect().writes`),2);
+    assert.equal(await p.evaluate('window.qaKeys.size'),2); await p.screenshot('pending-offline-recovered-320.png');
+    evidence.push({case:'R3-native-offline-after-202',serverSettledWithoutClientReads:true,originalKeyRecovery:true,oneCreditAndTransaction:true,noAutomaticPost:true}); await p.close();
+  }
+  {
+    const p=await page(); await p.prepare(); await p.live(); await p.scenario('conflict'); await p.fill('#charge-reason','未受領'); await p.click('未受領の準備を取り消す');
+    await p.wait(`qaLive.c.getSnapshot().rejected&&qaLive.c.getSnapshot().canAcknowledgeRejection`, 'final cancel rejection'); const before=await p.journal();
+    const reads=await p.evaluate(`qaLive.fixture.inspect().resourceReads`);
+    await p.scenario('auth-required'); assert.equal(await p.evaluate(`!!document.querySelector('#charge-resource-title')`),false);
+    assert.equal(await p.evaluate(`!!${p.button('最終拒否と未受領を確認して続ける')}`),false);
+    await p.scenario('normal'); await p.wait(`qaLive.c.getSnapshot().canAcknowledgeRejection`, 'login recovery rereads key and canonical');
+    assert.ok(await p.evaluate(`qaLive.fixture.inspect().resourceReads`)>reads);
+    await p.click('最終拒否と未受領を確認して続ける');
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().status`),'prepared'); assert.equal((await p.journal()).records[0].chargeId,before.records[0].chargeId);
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().charge.version`),'2'); assert.equal(await p.evaluate(`qaLive.fixture.inspect().writes`),2);
+    await p.screenshot('cancel-rejected-login-recovery-1280.png');
+    evidence.push({case:'R4-cancel-rejected-session-loss-restoration',personalDataHidden:true,oldProofInvalidated:true,samePreparationLatestVersion:true,journalRetained:true,noAutomaticPost:true}); await p.close();
+  }
+  {
+    const p=await page(); await p.evaluate(`(()=>{const e=document.querySelector('#management-event');e.value='00000001-0000-4000-8000-000000000003';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await p.wait(`document.querySelector('.mg-reception .mg-event-name')?.textContent==='秋のマーケット'`,'draft event selected'); await p.prepare(); await p.live();
+    await p.wait(`qaLive.c.getSnapshot().rejected`,'DRAFT final rejection'); assert.equal(await p.evaluate(`qaLive.fixture.inspect().charges.length`),0);
+    await p.screenshot('draft-charge-refused-1280.png'); evidence.push({case:'R5-draft-event',preparationRefused:true,noCreditOrTransaction:true}); await p.close();
+  }
+  {
+    const p=await page(); await p.click('イベント設定'); await p.wait(`!!document.querySelector('#guide-hosting_window-ends_at')`,'M02 guide form');
+    await p.fill('#guide-hosting_window-ends_at','2026-10-17T18:00'); await p.fill('#guide-reason','チャージ受付の延長に合わせる'); await p.click('案内設定を保存');
+    await p.wait(`document.querySelector('#m02-guide-panel .mg-settings-save-state')?.textContent.includes('保存済み')`,'actual M02 guide save');
+    await p.click('業務設定'); await p.wait(`!!document.querySelector('#settings-charge_window-ends_at')`,'M02 charge period form');
+    await p.fill('#settings-charge_window-ends_at','2026-10-17T18:00'); await p.fill('#settings-reason','受付期間を延長'); await p.click('業務設定を保存');
+    await p.wait(`document.querySelector('#m02-settings-panel .mg-settings-save-state')?.textContent.includes('保存済み')`,'actual M02 committed period');
+    await p.click('受付'); await p.live(); await p.evaluate(`qaLive.fixture.advanceTime(Date.parse('2026-10-16T11:00:00Z')-Date.parse(qaLive.fixture.serverTime()))`);
+    await p.prepare(); await p.receipt(); await p.click('同額のチャージを確定'); await p.wait(`qaLive.c.getSnapshot().status==='succeeded'`,'saved M02 period used after original end');
+    assert.equal(await p.evaluate(`qaLive.fixture.inspect().transactions.length`),1); await p.screenshot('m02-saved-period-used-1280.png');
+    evidence.push({case:'R6-real-M02-save-to-M04',actualGuideAndSettingsUiSaves:true,endJst:'2026-10-17 18:00',serverJst:'2026-10-16 20:00',clockOnlyAdvanced:true,noSettingsReplacementInScript:true,chargeSucceeded:true}); await p.close();
   }
   const browser = await admin.send('Browser.getVersion');
   await writeFile(resolve(out, 'results.json'), JSON.stringify({ browser, evidence }, null, 2)); console.log(JSON.stringify({ browser, evidence }, null, 2));
