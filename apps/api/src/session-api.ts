@@ -1,9 +1,35 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { Pool, PoolClient } from 'pg';
 import type { Config } from './config.js';
 import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
+import { createEmailRegistration } from './email-registration.js';
+import { requestMail, consumeMail } from './email-actions.js';
+import {
+  googleExchange,
+  startInput,
+  startGoogle,
+  callbackParams,
+  claimGoogle,
+  finishGoogle,
+  verifiedGoogle,
+  reauthGoogle,
+  linkIdentity,
+  unlinkIdentity,
+} from './google.js';
+import { RateLimit, keyed, inTransaction, parse } from './auth-db.js';
+import { z } from 'zod';
+import { issueSession, emailLogin, challengeDto } from './login.js';
+import {
+  reauthPassword,
+  startEnrollment,
+  confirmEnrollment,
+  verifyBusiness,
+  manageFactor,
+  verifyFactor,
+  proofSchema,
+} from './mfa.js';
 import { listIdentities } from './identity-list.js';
 import { createChargeApi } from './charge-api.js';
 import { createWalletApi } from './wallet-api.js';
@@ -11,6 +37,7 @@ import {
   cookie,
   csrf,
   validCsrf,
+  readPreauth,
   tokenCodec,
   setCookie,
   SESSION_COOKIE,
@@ -19,7 +46,9 @@ import {
 } from './auth-tokens.js';
 
 const DAY = 86400000;
-type Actor = {
+export type Actor = {
+  reauthenticated: Date | null;
+  reauthMethod: string | null;
   privateId: string;
   userId: string;
   accountId: string;
@@ -43,11 +72,21 @@ const unauthorized = () => new ApiError('AUTH_REQUIRED', 401);
 const unavailable = () => new ApiError('DB_UNAVAILABLE', 503, true);
 
 export type SessionApi = Hono & {
-  authorizeOwnerEvent(headers: Headers, eventId: string, afterAuthorization: () => void): Promise<string | null>;
+  authorizeOwnerEvent(
+    headers: Headers,
+    eventId: string,
+    afterAuthorization: () => void,
+  ): Promise<string | null>;
 };
 
-export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool): SessionApi {
+export function createSessionApi(
+  config: Config,
+  auth: ReturnType<typeof createAuth>,
+  pool: Pool,
+  exchange = googleExchange(config),
+): SessionApi {
   const router = new Hono();
+  const registerEmail = createEmailRegistration(auth, pool);
   const codec = tokenCodec(config.secret);
   const requestIds = new WeakMap<Request, string>();
   // All operations acquire the business account before any session row. Two
@@ -152,6 +191,8 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
             )
           : null;
       const result = await action(client, {
+        reauthenticated: context.reauthenticated_at,
+        reauthMethod: context.reauthentication_method,
         privateId: session.id,
         userId: verified.user.id,
         accountId: account.id,
@@ -182,7 +223,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       client?.release();
     }
   }
-  function response(data: unknown, cookies: string[] = []) {
+  function response(data: unknown, cookies: string[] = [], status = 200) {
     const headers = new Headers({
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
@@ -190,7 +231,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       'X-FesPay-Min-Write-Revision': '1',
     });
     for (const value of cookies) headers.append('Set-Cookie', value);
-    return new Response(JSON.stringify(data), { status: 200, headers });
+    return new Response(JSON.stringify(data), { status, headers });
   }
   function sessionCookie(headers: Headers, actor: Actor) {
     return setCookie(SESSION_COOKIE, cookie(headers, SESSION_COOKIE)!, actor.expires, actor.now);
@@ -210,10 +251,18 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
         message: '要求を完了できません。認証状態または入力を確認してください。',
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
+        ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
+          update_hint: {
+            minimum_write_revision: 1,
+            current_revision: 1,
+            policy_path: '/v1/client-policy',
+          },
+        }),
       }),
       {
         status: failure.status,
         headers: {
+          ...(failure instanceof RateLimit && { 'Retry-After': String(failure.seconds) }),
           'Content-Type': 'application/json',
           'Cache-Control': 'no-store',
           'X-FesPay-Contract-Revision': '1',
@@ -250,27 +299,36 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     if (authenticated) return authenticated;
     const now = Date.now();
     const old = cookie(c.req.raw.headers, PREAUTH_COOKIE);
-    let data = codec.read('preauth-v1', old) as { expires?: number; nonce?: string } | undefined;
+    let data = readPreauth(codec, old, now);
     const cookies: string[] = [];
     let value = old;
-    if (
-      !data ||
-      !Number.isSafeInteger(data.expires) ||
-      data.expires! <= now ||
-      typeof data.nonce !== 'string'
-    ) {
+    if (!data) {
       data = { expires: now + CONTEXT_LIFETIME, nonce: randomBytes(32).toString('base64url') };
       value = codec.sign('preauth-v1', data);
-      cookies.push(setCookie(PREAUTH_COOKIE, value, data.expires!, now));
+      cookies.push(setCookie(PREAUTH_COOKIE, value, data.expires, now));
     }
-    if (cookie(c.req.raw.headers, SESSION_COOKIE))
+    if (cookie(c.req.raw.headers, SESSION_COOKIE) !== undefined)
       cookies.push(setCookie(SESSION_COOKIE, '', 0, now));
+    const challenge =
+      value === old
+        ? await inTransaction(
+            pool,
+            async (db) =>
+              (
+                await db.query(
+                  'SELECT id,expires_at FROM auth.login_challenges WHERE binding=$1 AND expires_at>clock_timestamp()',
+                  [keyed(config.secret, 'preauth', value!)],
+                )
+              ).rows[0],
+          )
+        : null;
     return response(
       {
-        csrf_token: csrf(codec, 'preauth:' + value, data.expires!),
-        expires_at: new Date(data.expires!).toISOString(),
+        csrf_token: csrf(codec, 'preauth:' + value, data.expires),
+        expires_at: new Date(data.expires).toISOString(),
         authenticated: false,
-        authentication_stage: 'ANONYMOUS',
+        authentication_stage: challenge ? 'LOGIN_CHALLENGE' : 'ANONYMOUS',
+        ...(challenge && { login_challenge: challengeDto(challenge.id, challenge.expires_at) }),
         checked_at: new Date(now).toISOString(),
       },
       cookies,
@@ -385,6 +443,214 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     if (!result) throw unauthorized();
     return result;
   });
+  function checkWriteHeaders(headers: Headers) {
+    if (headers.get('Origin') !== config.origin) throw new ApiError('CSRF_INVALID', 403);
+    const revision = headers.get('X-FesPay-Client-Revision') ?? '0';
+    if (!/^(0|[1-9][0-9]*)$/.test(revision) || Number(revision) > 2147483647)
+      throw new ApiError('VALIDATION_ERROR', 422);
+    return Number(revision);
+  }
+  function preauthWrite(request: Request, current = false) {
+    query(request, []);
+    const revision = checkWriteHeaders(request.headers);
+    const preauth = cookie(request.headers, PREAUTH_COOKIE);
+    const now = Date.now();
+    if (
+      !readPreauth(codec, preauth, now) ||
+      cookie(request.headers, SESSION_COOKIE) !== undefined ||
+      !validCsrf(codec, request.headers.get('X-CSRF-Token'), 'preauth:' + preauth, now)
+    )
+      throw new ApiError('CSRF_INVALID', 403);
+    if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    return preauth!;
+  }
+  for (const [path, purpose, consume] of [
+    ['verification-requests', 'VERIFY', false],
+    ['verify', 'VERIFY', true],
+    ['password-reset-requests', 'RESET', false],
+    ['password-reset', 'RESET', true],
+  ] as const) {
+    router.post('/v1/auth/email/' + path, async (c) => {
+      const body = await readJson(c.req.raw);
+      preauthWrite(c.req.raw);
+      if (consume) await consumeMail(pool, config.secret, purpose, body);
+      else await requestMail(pool, config.secret, purpose, body);
+      return c.json({ accepted: true, checked_at: new Date().toISOString() }, consume ? 200 : 202);
+    });
+  }
+  async function actorWrite(
+    c: Context,
+    current: boolean,
+    auditAction: string,
+    action: (db: PoolClient, actor: Actor, body: Record<string, unknown>) => Promise<unknown>,
+    status = 200,
+    input?: Record<string, unknown>,
+  ) {
+    const body = input ?? (await readJson(c.req.raw));
+    query(c.req.raw, []);
+    const revision = checkWriteHeaders(c.req.raw.headers);
+    const result = await withActor(c.req.raw.headers, async (db, actor) => {
+      if (
+        !validCsrf(
+          codec,
+          c.req.header('X-CSRF-Token') ?? null,
+          'session:' + actor.privateId,
+          actor.now,
+        )
+      )
+        throw new ApiError('CSRF_INVALID', 403);
+      if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+      if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
+      const data = await action(db, actor, body);
+      if (data instanceof ApiError) return data; // Commit failed-proof counters before sending the rejection.
+      await db.query(
+        "INSERT INTO public.audit(id,actor_account_id,action,target_type,target_id,request_id) VALUES(gen_random_uuid(),$1,$2,'ACCOUNT',$1,$3)",
+        [actor.accountId, auditAction, requestIds.get(c.req.raw)],
+      );
+      return response(data, [sessionCookie(c.req.raw.headers, actor)], status);
+    });
+    if (!result) throw unauthorized();
+    if (result instanceof ApiError) throw result;
+    return result;
+  }
+  router.post('/v1/auth/google/start', async (c) => {
+    const input = parse(startInput, await readJson(c.req.raw));
+    if (input.intent === 'LOGIN') {
+      const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+      const result = await inTransaction(pool, (db) => startGoogle(db, config, input, binding));
+      if (result instanceof ApiError) throw result;
+      return response(result);
+    }
+    return actorWrite(
+      c,
+      input.intent === 'LINK',
+      'GOOGLE_FLOW_STARTED',
+      (db, a) => startGoogle(db, config, input, keyed(config.secret, 'session', a.privateId), a),
+      200,
+      input,
+    );
+  });
+  router.get('/v1/auth/google/callback', async (c) => {
+    const { state, code } = callbackParams(c.req.raw);
+    const headers = c.req.raw.headers;
+    // Repeat actor validation after the provider request. Never hold a row lock across the network.
+    async function bound<T>(work: (db: PoolClient, binding: string, actor?: Actor) => Promise<T>) {
+      if (cookie(headers, SESSION_COOKIE) !== undefined) {
+        const result = await withActor(headers, (db, a) =>
+          work(db, keyed(config.secret, 'session', a.privateId), a),
+        );
+        if (!result) throw unauthorized();
+        return result;
+      }
+      const pre = cookie(headers, PREAUTH_COOKIE);
+      if (!readPreauth(codec, pre, Date.now())) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      return inTransaction(pool, (db) => work(db, keyed(config.secret, 'preauth', pre!)));
+    }
+    const flow = await bound((db, binding) => claimGoogle(db, config.secret, state, binding));
+    if (!code) throw new ApiError('AUTH_INVALID', 401);
+    const profile = await exchange(code, state);
+    const result = await bound((db, binding, actor) =>
+      finishGoogle(db, config, flow.id, binding, profile, actor),
+    );
+    const out = new Headers({ Location: result.location, 'Referrer-Policy': 'no-referrer' });
+    for (const cookieValue of result.cookies) out.append('Set-Cookie', cookieValue);
+    return new Response(null, { status: 302, headers: out });
+  });
+  router.get('/v1/auth/google/flows/:id', async (c) => {
+    query(c.req.raw, []);
+    const id = parse(z.uuid(), c.req.param('id'));
+    const result = await withActor(c.req.raw.headers, async (db, a) => {
+      const flow = await verifiedGoogle(db, a, id);
+      return response(
+        {
+          verified_flow_id: flow.id,
+          intent: flow.intent,
+          expires_at: flow.expires_at.toISOString(),
+        },
+        [sessionCookie(c.req.raw.headers, a)],
+      );
+    });
+    if (!result) throw unauthorized();
+    return result;
+  });
+  router.post('/v1/auth/reauthentications/google', (c) =>
+    actorWrite(c, false, 'GOOGLE_REAUTHENTICATED', reauthGoogle),
+  );
+  router.post('/v1/auth/identities', (c) => actorWrite(c, true, 'IDENTITY_LINKED', linkIdentity));
+  router.delete('/v1/auth/identities/:id', (c) =>
+    actorWrite(c, true, 'IDENTITY_UNLINKED', (db, a, b) =>
+      unlinkIdentity(db, a, parse(z.uuid(), c.req.param('id')), b),
+    ),
+  );
+  router.post('/v1/auth/email/login', async (c) => {
+    const body = await readJson(c.req.raw);
+    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+    const result = await emailLogin(pool, config.secret, binding, body);
+    if (result.session) return response(result.session.body, result.session.cookies);
+    return response(result.challenge, [], 202);
+  });
+  router.post('/v1/auth/login-challenges/:id/complete', async (c) => {
+    const proof = parse(proofSchema, await readJson(c.req.raw));
+    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw)),
+      id = parse(z.uuid(), c.req.param('id'));
+    const result = await inTransaction(pool, async (db) => {
+      const actor = (
+        await db.query(
+          `SELECT a.id,a.auth_user_ref FROM public.accounts a JOIN auth.login_challenges ch ON ch.account_id=a.id
+        WHERE ch.id=$1 AND ch.binding=$2 AND a.status='ACTIVE' FOR UPDATE OF a`,
+          [id, binding],
+        )
+      ).rows[0];
+      if (!actor) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      const live = await db.query(
+        'SELECT id FROM auth.login_challenges WHERE id=$1 AND binding=$2 AND expires_at>clock_timestamp() FOR UPDATE',
+        [id, binding],
+      );
+      if (!live.rowCount) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      const denied = await verifyFactor(db, config.secret, actor.id, actor.auth_user_ref, proof);
+      if (denied) return denied;
+      await db.query('DELETE FROM auth.login_challenges WHERE id=$1', [id]);
+      return issueSession(db, config.secret, actor.id);
+    });
+    if (result instanceof ApiError) throw result;
+    return response(result.body, result.cookies);
+  });
+  router.post('/v1/auth/reauthentications/password', (c) =>
+    actorWrite(c, false, 'PASSWORD_REAUTHENTICATED', reauthPassword),
+  );
+  router.post('/v1/auth/mfa/enrollments', (c) =>
+    actorWrite(c, true, 'TOTP_ENROLLMENT_STARTED', (db, a, b) =>
+      startEnrollment(db, a, config.secret, b),
+    ),
+  );
+  router.post('/v1/auth/mfa/enrollments/confirm', (c) =>
+    actorWrite(c, true, 'TOTP_ENROLLED', (db, a, b) => confirmEnrollment(db, a, config.secret, b)),
+  );
+  router.post('/v1/auth/mfa/verifications/totp', (c) =>
+    actorWrite(c, false, 'BUSINESS_MFA_VERIFIED', (db, a, b) =>
+      verifyBusiness(db, a, config.secret, b, 'TOTP'),
+    ),
+  );
+  router.post('/v1/auth/mfa/verifications/recovery-code', (c) =>
+    actorWrite(c, false, 'BUSINESS_RECOVERY_VERIFIED', (db, a, b) =>
+      verifyBusiness(db, a, config.secret, b, 'RECOVERY_CODE'),
+    ),
+  );
+  router.post('/v1/auth/mfa/recovery-codes', (c) =>
+    actorWrite(c, true, 'RECOVERY_CODES_REISSUED', (db, a, b) =>
+      manageFactor(db, a, config.secret, b, false),
+    ),
+  );
+  router.delete('/v1/auth/mfa', (c) =>
+    actorWrite(c, true, 'TOTP_DISABLED', (db, a, b) => manageFactor(db, a, config.secret, b, true)),
+  );
+  router.post('/v1/auth/email/register', async (c) => {
+    const request = c.req.raw;
+    const body = await readJson(request);
+    preauthWrite(request, true);
+    await registerEmail(body, requestIds.get(request)!);
+    return c.json({ accepted: true, checked_at: new Date().toISOString() }, 202);
+  });
   router.post('/v1/auth/sessions/revoke', async (c) => {
     const body = await readJson(c.req.raw);
     if (
@@ -393,13 +659,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     )
       throw new ApiError('VALIDATION_ERROR', 422);
     query(c.req.raw, []);
-    if (c.req.header('Origin') !== config.origin) throw new ApiError('CSRF_INVALID', 403);
-    const revision = c.req.header('X-FesPay-Client-Revision');
-    if (
-      revision !== undefined &&
-      (!/^(0|[1-9][0-9]*)$/.test(revision) || Number(revision) > 2147483647)
-    )
-      throw new ApiError('VALIDATION_ERROR', 422);
+    checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (client, actor) => {
       if (
         !validCsrf(
