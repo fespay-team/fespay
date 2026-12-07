@@ -5,6 +5,9 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
+import { serve } from '@hono/node-server';
+import { once } from 'node:events';
+import { hashPassword } from 'better-auth/crypto';
 import { createAuth } from '../src/auth.js';
 import { createApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
@@ -177,6 +180,148 @@ test(
           await failure('/v1/auth/context', 'VALIDATION_ERROR', 422, preauth + '; ' + preauth);
         },
       );
+      const registrationPath = '/v1/auth/email/register';
+      const anon = await call('/v1/auth/context');
+      const preauth = anon.res.headers.getSetCookie()[0].split(';')[0];
+      const write = { 'X-CSRF-Token': anon.data.csrf_token, 'X-FesPay-Client-Revision': '1' };
+      const signup = {
+        email: 'Visitor@Example.test', display_name: '来場者', accepted: true, terms_version: '1',
+        password: ' Ａ' + '🔑'.repeat(125) + ' ',
+      };
+      await t.test('registration validates preauth, revisions, consent and Unicode input before writing', async () => {
+        await failure(registrationPath, 'CSRF_INVALID', 403, '', signup, write);
+        await failure(registrationPath, 'CSRF_INVALID', 403, preauth, signup, { ...write, origin: 'https://elsewhere.test' });
+        await failure(registrationPath, 'CSRF_INVALID', 403, preauth, signup, { ...write, 'X-CSRF-Token': anonymousToken });
+        await failure(registrationPath, 'CSRF_INVALID', 403, preauth + '; ' + SESSION_COOKIE + '=old', signup, write);
+        const stale = tokenCodec(config.secret).sign('preauth-v1', { expires: Date.now() - 1, nonce: 'fixture' });
+        await failure(registrationPath, 'CSRF_INVALID', 403, PREAUTH_COOKIE + '=' + stale, signup, {
+          ...write, 'X-CSRF-Token': csrf(tokenCodec(config.secret), 'preauth:' + stale, Date.now() + 60000),
+        });
+        const oldClient = await failure(registrationPath, 'CLIENT_UPDATE_REQUIRED', 409, preauth, signup,
+          { 'X-CSRF-Token': anon.data.csrf_token });
+        assert.equal(oldClient.data.update_hint.minimum_write_revision, 1);
+        await failure(registrationPath, 'VALIDATION_ERROR', 422, preauth, signup, { ...write, 'X-FesPay-Client-Revision': '01' });
+        await failure(registrationPath + '?unexpected=1', 'VALIDATION_ERROR', 422, preauth, signup, write);
+        for (const change of [
+          { email: 'bad' }, { accepted: false }, { terms_version: 1 }, { email_verified: true },
+          { display_name: '改行\n名前' }, { display_name: '名'.repeat(41) },
+          { password: '🔑'.repeat(13) + 'a' }, { password: signup.password + 'a' }, { password: '123456789987654321' },
+        ]) await failure(registrationPath, 'VALIDATION_ERROR', 422, preauth, { ...signup, ...change }, write);
+        await failure(registrationPath, 'TERMS_VERSION_MISMATCH', 409, preauth, { ...signup, terms_version: '2' }, write);
+        assert.equal((await owner.query('SELECT 1 FROM auth."user"')).rowCount, 0);
+      });
+      await t.test('failure to enqueue the verification rolls back provider, business records and consent', async () => {
+        await owner.query('REVOKE INSERT ON public.outbox FROM fespay_app');
+        try {
+          await failure(registrationPath, 'DEPENDENCY_UNAVAILABLE', 503, preauth, signup, write);
+          for (const table of ['auth."user"', 'auth.account', 'public.accounts', 'public.account_profiles', 'public.audit']) {
+            assert.equal((await owner.query('SELECT 1 FROM ' + table)).rowCount, 0);
+          }
+        } finally {
+          await owner.query('GRANT INSERT ON public.outbox TO fespay_app');
+        }
+      });
+      await t.test('concurrent and repeated registration creates one unverified identity and one delivery request', async () => {
+        const post = (data: typeof signup) => call(registrationPath, preauth, data, write);
+        const concurrent = await Promise.all([post(signup), post({ ...signup, email: signup.email.toLowerCase() })]);
+        for (const result of [...concurrent, await post({ ...signup, display_name: '別名', password: randomBytes(16).toString('hex') })]) {
+          assert.equal(result.res.status, 202);
+          assert.deepEqual(Object.keys(result.data).sort(), ['accepted', 'checked_at']);
+          assert.equal(result.data.accepted, true);
+          assert.equal(result.res.headers.getSetCookie().length, 0);
+        }
+        const accounts = await owner.query(`
+          SELECT a.id, u.id AS auth_id, u."emailVerified", p.email::text, p.email_verified_at, p.display_name,
+                 c."providerId", c.password, c."fespayIdentityId"
+          FROM public.accounts a JOIN auth."user" u ON u.id = a.auth_user_ref
+          JOIN auth.account c ON c."userId" = u.id JOIN public.account_profiles p ON p.account_id = a.id`);
+        assert.equal(accounts.rowCount, 1);
+        const row = accounts.rows[0];
+        assert.notEqual(row.id, row.auth_id);
+        assert.notEqual(row.id, row.fespayIdentityId);
+        assert.equal(row.email, signup.email.toLowerCase());
+        assert.equal(row.display_name, signup.display_name);
+        assert.equal(row.emailVerified, false);
+        assert.equal(row.email_verified_at, null);
+        assert.equal(row.providerId, 'credential');
+        const verify = (password: string) => (auth.$context).then(ctx => ctx.password.verify({ hash: row.password, password }));
+        assert.ok(await verify(signup.password));
+        assert.equal(await verify(signup.password.normalize('NFKC')), false);
+        assert.equal(await verify(signup.password.trim()), false);
+        assert.deepEqual((await owner.query('SELECT target_id, safe_changes FROM public.audit')).rows,
+          [{ target_id: row.id, safe_changes: { accepted: true, terms_version: '1' } }]);
+        assert.deepEqual((await owner.query('SELECT aggregate_id, event_type, payload, status FROM public.outbox')).rows,
+          [{ aggregate_id: row.id, event_type: 'EMAIL_VERIFICATION_REQUESTED', payload: {}, status: 'PENDING' }]);
+        assert.equal((await internal('sign-in/email', { email: row.email, password: signup.password })).status, 403);
+        assert.equal((await owner.query('SELECT 1 FROM auth.session')).rowCount, 0);
+        assert.equal((await call('/v1/auth/context', preauth)).data.authentication_stage, 'ANONYMOUS');
+      });
+      await t.test('existing Google users and legacy profiles cannot be claimed by email registration', async () => {
+        const googleEmail = 'google-only@example.test';
+        const profileEmail = 'legacy@example.test';
+        const googleId = randomUUID();
+        const legacyId = randomUUID();
+        await owner.query('INSERT INTO auth."user"(id, email, name, "emailVerified") VALUES ($1,$2,$3,true)',
+          [googleId, googleEmail, 'Google user']);
+        await owner.query(`INSERT INTO auth.account(id, "accountId", "userId", "providerId", "updatedAt")
+          VALUES (gen_random_uuid(), 'test-sub', $1, 'google', now())`, [googleId]);
+        await owner.query('INSERT INTO public.accounts(id) VALUES ($1)', [legacyId]);
+        await owner.query(`INSERT INTO public.account_profiles(id, account_id, email, display_name)
+          VALUES(gen_random_uuid(), $1, $2, 'Legacy')`, [legacyId, profileEmail]);
+        for (const email of [googleEmail, profileEmail]) {
+          const result = await call(registrationPath, preauth, { ...signup, email }, write);
+          assert.equal(result.res.status, 202);
+          assert.equal(result.data.accepted, true);
+          assert.equal(result.res.headers.getSetCookie().length, 0);
+        }
+        assert.deepEqual((await owner.query('SELECT "providerId", password FROM auth.account WHERE "userId"=$1', [googleId])).rows,
+          [{ providerId: 'google', password: null }]);
+        assert.equal((await owner.query('SELECT 1 FROM public.accounts WHERE auth_user_ref=$1', [googleId])).rowCount, 0);
+        assert.equal((await owner.query('SELECT 1 FROM auth."user" WHERE email=$1', [profileEmail])).rowCount, 0);
+        assert.equal((await owner.query('SELECT auth_user_ref FROM public.accounts WHERE id=$1', [legacyId])).rows[0].auth_user_ref, null);
+        assert.equal((await owner.query('SELECT 1 FROM public.outbox')).rowCount, 1);
+        assert.equal((await owner.query('SELECT 1 FROM public.audit')).rowCount, 1);
+      });
+      await t.test('credentials hashed by the previous Better Auth configuration still sign in', async () => {
+        const user = await seed('LegacyHash');
+        await owner.query('UPDATE auth.account SET password=$2 WHERE "userId"=$1', [user.authUser, await hashPassword(user.password)]);
+        assert.ok((await login(user)).cookies);
+      });
+      await t.test('retry after a connection drops between commit and the HTTP response', async () => {
+        const form = { ...signup, email: 'disconnected@example.test', password: randomBytes(8).toString('hex').slice(0, 15) };
+        let committedStatus: number | undefined;
+        const server = serve({
+          hostname: '127.0.0.1', port: 0,
+          fetch: async (request, env) => {
+            const result = await api.fetch(request);
+            if (committedStatus === undefined) {
+              committedStatus = result.status;
+              env.incoming.socket.destroy();
+            }
+            return result;
+          },
+        });
+        try {
+          await once(server, 'listening');
+          const address = server.address();
+          assert.ok(address && typeof address !== 'string');
+          const post = () => fetch('http://127.0.0.1:' + address.port + registrationPath, {
+            method: 'POST',
+            headers: { ...write, cookie: preauth, origin: config.origin, 'content-type': 'application/json' },
+            body: JSON.stringify(form),
+          });
+          await assert.rejects(post(), TypeError);
+          assert.equal(committedStatus, 202);
+          const retry = await post();
+          assert.equal(retry.status, 202);
+          assert.equal((await retry.json()).accepted, true);
+          const rows = await owner.query(`SELECT o.id FROM public.outbox o
+            JOIN public.account_profiles p ON p.account_id = o.aggregate_id WHERE p.email=$1`, [form.email]);
+          assert.equal(rows.rowCount, 1);
+        } finally {
+          await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+      });
       const alice = await seed('Alice');
       const alice2 = await login(alice);
       const alice3 = await login(alice);

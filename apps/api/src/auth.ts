@@ -1,8 +1,10 @@
 import { betterAuth } from 'better-auth';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { randomUUID } from 'node:crypto';
 import { twoFactor } from 'better-auth/plugins';
 import { PostgresDialect } from 'kysely';
 import type { Pool } from 'pg';
+import { passwordHasher } from './password.js';
 import type { Config } from './config.js';
 
 // Internal provider. Only FesPay adapters mount public contracts.
@@ -17,11 +19,21 @@ export function createAuth(
     secret: config.secret,
     database: { dialect: new PostgresDialect({ pool }), type: 'postgres', schemaName: 'auth' },
     trustedOrigins: [config.origin],
+    hooks: {
+      before: createAuthMiddleware(async ({ body }) => {
+        for (const value of [body?.password, body?.newPassword, body?.currentPassword]) {
+          if (typeof value === 'string' && [...value].length > 128)
+            throw new APIError('BAD_REQUEST', { code: 'PASSWORD_TOO_LONG', message: 'Password too long' });
+        }
+      }),
+    },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
       minPasswordLength: 15,
-      maxPasswordLength: 128,
+      // The provider counts UTF-16 units. The public adapter counts 128 code points.
+      maxPasswordLength: 256,
+      password: passwordHasher,
     },
     emailVerification: {
       sendOnSignUp: true,

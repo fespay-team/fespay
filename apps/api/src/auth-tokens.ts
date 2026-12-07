@@ -47,6 +47,11 @@ export function tokenCodec(secret: string) {
     },
   };
 }
+export function readPreauth(codec: ReturnType<typeof tokenCodec>, value: string | undefined, now: number) {
+  const data = codec.read('preauth-v1', value) as { expires: number; nonce: string } | undefined;
+  return data && Number.isSafeInteger(data.expires) && data.expires > now && typeof data.nonce === 'string'
+    ? data : undefined;
+}
 export function csrf(codec: ReturnType<typeof tokenCodec>, binding: string, expires: number) {
   return codec.sign('csrf-v1', { expires, nonce: randomBytes(32).toString('base64url') }, binding);
 }
