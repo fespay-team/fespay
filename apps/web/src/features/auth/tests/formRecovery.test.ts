@@ -6,7 +6,7 @@ import { AuthFormPreview } from '../AuthFormPreview';
 import { authIssue, AuthRequestError } from '../authIssues';
 import type { AuthContext } from '../contracts';
 import { createAuthController } from '../controller';
-import { formViewFor } from '../formRecovery';
+import { formViewFor, isSubmitKey } from '../formRecovery';
 
 const context = {
   csrf_token: 'dummy',
@@ -59,4 +59,12 @@ test('background verification leaves editing fields enabled and blocks submissio
   assert.doesNotMatch(html, /<(?:fieldset|input)\b[^>]*\bdisabled/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
   assert.match(html, /<button[^>]*disabled[^>]*>新規登録<\/button>/);
+});
+
+test('only a submit Enter is blocked during recheck, not Enter accepting an IME candidate', () => {
+  const enter = { key: 'Enter', isComposing: false, keyCode: 13 };
+  assert.equal(isSubmitKey(enter), true);
+  assert.equal(isSubmitKey({ ...enter, isComposing: true }), false);
+  assert.equal(isSubmitKey({ ...enter, keyCode: 229 }), false);
+  assert.equal(isSubmitKey({ ...enter, key: 'Tab', keyCode: 9 }), false);
 });

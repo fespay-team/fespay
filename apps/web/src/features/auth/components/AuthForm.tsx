@@ -7,7 +7,7 @@ import { PasswordField } from './PasswordField';
 
 export function AuthForm(props: AuthFormProps) {
   const id = useId();
-  const { disabled, draft } = props;
+  const { actionsDisabled, draft } = props;
   const { values, errors, notice, change, submit, setNotice } = useAuthForm(props);
   const isLogin = draft.mode === 'login';
 
@@ -35,8 +35,12 @@ export function AuthForm(props: AuthFormProps) {
           onChange={event => change('password', event.target.value)}
         />
         {isLogin && (
-          <button type="button" className="auth-link auth-forgot" disabled={disabled}
-            onClick={() => setNotice('パスワード再設定は準備中です。')}>
+          <button
+            type="button"
+            className="auth-link auth-forgot"
+            disabled={actionsDisabled}
+            onClick={() => setNotice('パスワード再設定は準備中です。')}
+          >
             パスワードを忘れた方
           </button>
         )}
@@ -44,9 +48,11 @@ export function AuthForm(props: AuthFormProps) {
           <AuthNotice kind="error" title="入力内容を確認してください。">各項目の案内に沿って修正してください。</AuthNotice>
         )}
         {notice && <AuthNotice title={notice}>入力内容は送信されません。</AuthNotice>}
-        <button className="auth-button" type="submit" disabled={disabled}>{isLogin ? 'ログイン' : '新規登録'}</button>
+        <button className="auth-button" type="submit" disabled={actionsDisabled}>
+          {isLogin ? 'ログイン' : '新規登録'}
+        </button>
         <div className="auth-divider"><span>または</span></div>
-        <GoogleButton disabled={disabled} onClick={() => setNotice('Googleログインは準備中です。')} />
+        <GoogleButton disabled={actionsDisabled} onClick={() => setNotice('Googleログインは準備中です。')} />
       </fieldset>
     </form>
   );

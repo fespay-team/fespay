@@ -6,7 +6,11 @@ import { observeAuth } from '../useAuth';
 
 const halfHour = 30 * 60 * 1000;
 
-function openPage(t: TestContext, stage: 'AUTHENTICATED' | 'ANONYMOUS') {
+function openPage(
+  t: TestContext,
+  stage: 'AUTHENTICATED' | 'ANONYMOUS',
+  visibilityState: DocumentVisibilityState = 'visible',
+) {
   let elapsed = 0;
   let requests = 0;
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -24,13 +28,26 @@ function openPage(t: TestContext, stage: 'AUTHENTICATED' | 'ANONYMOUS') {
   } };
   const controller = createAuthController(adapter);
   const windowEvents = new EventTarget();
-  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+  const page = Object.assign(new EventTarget(), { visibilityState });
   t.after(observeAuth(controller, windowEvents, page));
   return {
     controller, windowEvents, page, requests: () => requests,
     advance(ms: number) { elapsed += ms; t.mock.timers.tick(ms); },
   };
 }
+
+test('restoring a hidden authenticated tab waits for a user recheck', async t => {
+  const f = openPage(t, 'AUTHENTICATED', 'hidden');
+  assert.equal(f.requests(), 0);
+  f.page.visibilityState = 'visible';
+  f.page.dispatchEvent(new Event('visibilitychange'));
+  f.windowEvents.dispatchEvent(new Event('focus'));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  assert.equal(f.requests(), 0);
+  await f.controller.refresh();
+  assert.equal(f.requests(), 1);
+  assert.equal(f.controller.getSnapshot().status, 'ready');
+});
 
 test('leaving an authenticated page open does not keep its server session alive', async t => {
   const f = openPage(t, 'AUTHENTICATED');

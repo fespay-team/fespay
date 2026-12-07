@@ -33,7 +33,9 @@ export function observeAuth(
   windowEvents.addEventListener('focus', invalidateReady);
   windowEvents.addEventListener('online', invalidateReady);
   page.addEventListener('visibilitychange', visibilityChanged);
-  void controller.refresh();
+  // A restored background tab must not count as a user opening the app.
+  if (page.visibilityState === 'visible') void controller.refresh();
+  else controller.invalidate();
   return () => {
     unsubscribe();
     clearTimeout(timer);

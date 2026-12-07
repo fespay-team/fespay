@@ -1,9 +1,28 @@
-import type { AuthAdapter } from './contracts';
+import type { AuthAdapter, AuthContext } from './contracts';
 import { authIssue, authResponseIssue, AuthRequestError } from './authIssues';
 import { parseAuthContext } from './parseAuthContext';
 
 export { authIssue, AuthRequestError } from './authIssues';
 export { parseAuthContext } from './parseAuthContext';
+
+async function readContext(response: Response): Promise<AuthContext> {
+  if (response.status !== 200) {
+    const issue = authResponseIssue(response.status, response.headers.get('Retry-After'));
+    throw new AuthRequestError(issue);
+  }
+  const mediaType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (mediaType !== 'application/json') throw new AuthRequestError(authIssue('invalid_response'));
+
+  // A failed download is retryable. Only a completed, malformed body is invalid.
+  const text = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new AuthRequestError(authIssue('invalid_response'));
+  }
+  return parseAuthContext(payload);
+}
 
 /** Same-origin FesPay adapter only. Better Auth's internal handler is not exposed. */
 export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
@@ -29,24 +48,7 @@ export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (response.status !== 200) {
-          throw new AuthRequestError(authResponseIssue(
-            response.status,
-            response.headers.get('Retry-After'),
-          ));
-        }
-        const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-        if (contentType !== 'application/json') {
-          throw new AuthRequestError(authIssue('invalid_response'));
-        }
-
-        let body: unknown;
-        try {
-          body = await response.json();
-        } catch {
-          throw new AuthRequestError(authIssue('invalid_response'));
-        }
-        return parseAuthContext(body);
+        return await readContext(response);
       } catch (error) {
         if (signal.aborted) throw error;
         if (timedOut) throw new AuthRequestError(authIssue('timeout'));

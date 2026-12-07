@@ -53,6 +53,9 @@ export function authResponseIssue(status: number, retryAfter: string | null): Au
   if (status !== 429) return authIssue('unavailable');
 
   const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 30;
-  const delay = Math.max(1, Number.isFinite(seconds) ? seconds : 30) * 1000;
-  return authIssue('rate_limited', performance.now() + delay);
+  const now = performance.now();
+  // A valid but unrepresentably long wait must never become a short fallback.
+  const maxSeconds = Math.floor((Number.MAX_SAFE_INTEGER - now) / 1000);
+  const deadline = seconds <= maxSeconds ? now + Math.max(1, seconds) * 1000 : Infinity;
+  return authIssue('rate_limited', deadline);
 }

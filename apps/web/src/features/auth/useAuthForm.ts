@@ -5,10 +5,10 @@ export type AuthDraft = Pick<AuthFormValues, 'displayName' | 'email'> & { mode: 
 export interface AuthFormProps {
   draft: AuthDraft;
   setDraft: Dispatch<SetStateAction<AuthDraft>>;
-  disabled: boolean;
+  actionsDisabled: boolean;
 }
 
-export function useAuthForm({ draft, setDraft, disabled }: AuthFormProps) {
+export function useAuthForm({ draft, setDraft, actionsDisabled }: AuthFormProps) {
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<AuthFormErrors>({});
   const [notice, setNotice] = useState('');
@@ -24,7 +24,7 @@ export function useAuthForm({ draft, setDraft, disabled }: AuthFormProps) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled) return;
+    if (actionsDisabled) return;
 
     const emailInput = event.currentTarget.elements.namedItem('email');
     const emailTypeMismatch = emailInput instanceof HTMLInputElement && emailInput.validity.typeMismatch;

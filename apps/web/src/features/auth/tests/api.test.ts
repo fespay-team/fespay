@@ -127,6 +127,15 @@ test('network exceptions are sanitized instead of displaying transport or creden
   });
 });
 
+test('losing the connection during the response body is a retryable network error', async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.error(new TypeError('connection interrupted')); },
+  });
+  const partialResponse = new Response(stream, { headers: { 'Content-Type': 'application/json' } });
+  const adapter = createAuthAdapter(fetchResponse(partialResponse));
+  await assert.rejects(adapter.getContext(new AbortController().signal), isIssue('network'));
+});
+
 test('caller cancellation reaches the fetch without being mislabeled as a network failure', async () => {
   const caller = new AbortController();
   let fetchSignal: AbortSignal | undefined;

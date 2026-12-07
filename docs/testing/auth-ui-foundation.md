@@ -14,7 +14,7 @@
 
 ## 自動検証
 
-Windows / Node.js 24.21.0。`npm run test:auth --workspace @fespay/web`の46件が成功。
+Windows / Node.js 24.21.0。`npm run test:auth --workspace @fespay/web`の50件が成功。
 
 - 3段階とauthenticatedの整合、challenge必須/禁止、UUID・因子・UTC日時・文脈期限の検証。
 - 同一Origin/Cookie/no-store、401/403/429/503、JSON/Content-Type不正、通信失敗、キャンセル。サーバー本文の秘密をエラーへ転記しない。
@@ -51,6 +51,12 @@ Windows / Node.js 24.21.0。`npm run test:auth --workspace @fespay/web`の46件�
 | [メール形式](https://github.com/fespay-team/fespay/pull/53#discussion_r4820101829) | ログイン・登録の両方で `guest@example..com` と `guest@-example.com` に項目エラーが出て、メール欄へフォーカスした。正常な `guest+one@mail.example.com` は入力確認を通過。 |
 | [コントラスト](https://github.com/fespay-team/fespay/pull/53#discussion_r4820101833) | 未入力・通常表示のCSS適用色を取得。白背景に対し、入力枠（#7f8fa7）は3.29:1、例示文字（#63718b）は4.92:1。 |
 | [429の待機](https://github.com/fespay-team/fespay/pull/53#discussion_r4820101838) | 120秒の待機中にブラウザーの端末時刻を3分進めても、表示は実経過に従って120→119秒、再試行は無効、追加GETなし。自動試験では逆方向の時計補正と、ちょうど120秒経過後の再試行も確認。 |
+
+再点検では次の条件も確認した。
+
+- ブラウザーの通常入口で200応答の本文ストリームを受信エラーにした場合、通信障害を表示し、再試行後に登録モード・入力メールが戻る。受信完了後にJSON自体が壊れていた場合は、引き続き不正応答として扱う。
+- 応答待ちの入力欄に変換中のEnterと通常のEnterを送ると、前者の既定動作を妨げず、後者の送信だけを抑止する。キーに先行されない入力イベントも確認。OSの日本語IMEそのものの実機試験ではない。
+- 非表示で起動したタブは、表示に戻すだけでは初回GETを発行しない。数値として表現しきれない長い `Retry-After` でも待機が30秒に短縮されず、画面にInfinityを表示しない。いずれも自動試験で確認。
 
 ## 未実施・残件
 

@@ -5,6 +5,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createAuthAdapter } from '../api';
 import { RetryNotice } from '../components/RetryNotice';
 import { createAuthController } from '../controller';
+import { authResponseIssue } from '../authIssues';
+
+test('an unrepresentable Retry-After stays blocked without showing an invalid countdown', () => {
+  const issue = authResponseIssue(429, '9'.repeat(400));
+  assert.equal(issue.retryAt, Infinity);
+  const html = renderToStaticMarkup(createElement(RetryNotice, { issue, retry: async () => {} }));
+  assert.match(html, /disabled/);
+  assert.doesNotMatch(html, /Infinity|NaN/);
+});
 
 test('Retry-After countdown and GET guard share elapsed time even when the wall clock jumps', async t => {
   let wall = Date.now();
