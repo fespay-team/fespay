@@ -57,6 +57,7 @@ export async function consumeMail(pool: Pool, secret: string, purpose: MailPurpo
         WHERE "userId"=$1 AND "providerId"='credential' AND "accountId"=$1`,[a.auth_user_ref,await passwordHasher.hash(input.new_password)]);
       if (changed.rowCount !== 1) throw invalid();
       await db.query('UPDATE public.auth_contexts SET revoked_at=clock_timestamp(),version=version+1 WHERE account_id=$1 AND revoked_at IS NULL',[a.id]);
+      await db.query('DELETE FROM auth.login_challenges WHERE account_id=$1',[a.id]);
       await db.query('DELETE FROM auth.session WHERE "userId"=$1',[a.auth_user_ref]);
     } else {
       await db.query('UPDATE auth."user" SET "emailVerified"=true,"updatedAt"=clock_timestamp() WHERE id=$1',[a.auth_user_ref]);

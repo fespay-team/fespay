@@ -1,12 +1,23 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { Pool, PoolClient } from 'pg';
 import type { Config } from './config.js';
 import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
 import { createEmailRegistration } from './email-registration.js';
 import { requestMail, consumeMail } from './email-actions.js';
-import { RateLimit } from './auth-db.js';
+import { RateLimit, keyed, inTransaction, parse } from './auth-db.js';
+import { z } from 'zod';
+import { issueSession, emailLogin, challengeDto } from './login.js';
+import {
+  reauthPassword,
+  startEnrollment,
+  confirmEnrollment,
+  verifyBusiness,
+  manageFactor,
+  verifyFactor,
+  proofSchema,
+} from './mfa.js';
 import { listIdentities } from './identity-list.js';
 import {
   cookie,
@@ -21,7 +32,9 @@ import {
 } from './auth-tokens.js';
 
 const DAY = 86400000;
-type Actor = {
+export type Actor = {
+  reauthenticated: Date | null;
+  reauthMethod: string | null;
   privateId: string;
   userId: string;
   accountId: string;
@@ -45,10 +58,18 @@ const unauthorized = () => new ApiError('AUTH_REQUIRED', 401);
 const unavailable = () => new ApiError('DB_UNAVAILABLE', 503, true);
 
 export type SessionApi = Hono & {
-  authorizeOwnerEvent(headers: Headers, eventId: string, afterAuthorization: () => void): Promise<string | null>;
+  authorizeOwnerEvent(
+    headers: Headers,
+    eventId: string,
+    afterAuthorization: () => void,
+  ): Promise<string | null>;
 };
 
-export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool): SessionApi {
+export function createSessionApi(
+  config: Config,
+  auth: ReturnType<typeof createAuth>,
+  pool: Pool,
+): SessionApi {
   const router = new Hono();
   const registerEmail = createEmailRegistration(auth, pool);
   const codec = tokenCodec(config.secret);
@@ -155,6 +176,8 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
             )
           : null;
       const result = await action(client, {
+        reauthenticated: context.reauthenticated_at,
+        reauthMethod: context.reauthentication_method,
         privateId: session.id,
         userId: verified.user.id,
         accountId: account.id,
@@ -185,7 +208,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       client?.release();
     }
   }
-  function response(data: unknown, cookies: string[] = []) {
+  function response(data: unknown, cookies: string[] = [], status = 200) {
     const headers = new Headers({
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
@@ -193,7 +216,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       'X-FesPay-Min-Write-Revision': '1',
     });
     for (const value of cookies) headers.append('Set-Cookie', value);
-    return new Response(JSON.stringify(data), { status: 200, headers });
+    return new Response(JSON.stringify(data), { status, headers });
   }
   function sessionCookie(headers: Headers, actor: Actor) {
     return setCookie(SESSION_COOKIE, cookie(headers, SESSION_COOKIE)!, actor.expires, actor.now);
@@ -214,7 +237,11 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
         ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
-          update_hint: { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' },
+          update_hint: {
+            minimum_write_revision: 1,
+            current_revision: 1,
+            policy_path: '/v1/client-policy',
+          },
         }),
       }),
       {
@@ -267,12 +294,26 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     }
     if (cookie(c.req.raw.headers, SESSION_COOKIE) !== undefined)
       cookies.push(setCookie(SESSION_COOKIE, '', 0, now));
+    const challenge =
+      value === old
+        ? await inTransaction(
+            pool,
+            async (db) =>
+              (
+                await db.query(
+                  'SELECT id,expires_at FROM auth.login_challenges WHERE binding=$1 AND expires_at>clock_timestamp()',
+                  [keyed(config.secret, 'preauth', value!)],
+                )
+              ).rows[0],
+          )
+        : null;
     return response(
       {
         csrf_token: csrf(codec, 'preauth:' + value, data.expires),
         expires_at: new Date(data.expires).toISOString(),
         authenticated: false,
-        authentication_stage: 'ANONYMOUS',
+        authentication_stage: challenge ? 'LOGIN_CHALLENGE' : 'ANONYMOUS',
+        ...(challenge && { login_challenge: challengeDto(challenge.id, challenge.expires_at) }),
         checked_at: new Date(now).toISOString(),
       },
       cookies,
@@ -409,21 +450,119 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     return preauth!;
   }
   for (const [path, purpose, consume] of [
-    ['verification-requests','VERIFY',false], ['verify','VERIFY',true],
-    ['password-reset-requests','RESET',false], ['password-reset','RESET',true],
+    ['verification-requests', 'VERIFY', false],
+    ['verify', 'VERIFY', true],
+    ['password-reset-requests', 'RESET', false],
+    ['password-reset', 'RESET', true],
   ] as const) {
-    router.post('/v1/auth/email/' + path, async c => {
+    router.post('/v1/auth/email/' + path, async (c) => {
       const body = await readJson(c.req.raw);
       preauthWrite(c.req.raw);
-      if (consume) await consumeMail(pool,config.secret,purpose,body);
-      else await requestMail(pool,config.secret,purpose,body);
+      if (consume) await consumeMail(pool, config.secret, purpose, body);
+      else await requestMail(pool, config.secret, purpose, body);
       return c.json({ accepted: true, checked_at: new Date().toISOString() }, consume ? 200 : 202);
     });
   }
+  async function actorWrite(
+    c: Context,
+    current: boolean,
+    auditAction: string,
+    action: (db: PoolClient, actor: Actor, body: Record<string, unknown>) => Promise<unknown>,
+    status = 200,
+  ) {
+    const body = await readJson(c.req.raw);
+    query(c.req.raw, []);
+    const revision = checkWriteHeaders(c.req.raw.headers);
+    const result = await withActor(c.req.raw.headers, async (db, actor) => {
+      if (
+        !validCsrf(
+          codec,
+          c.req.header('X-CSRF-Token') ?? null,
+          'session:' + actor.privateId,
+          actor.now,
+        )
+      )
+        throw new ApiError('CSRF_INVALID', 403);
+      if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+      if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
+      const data = await action(db, actor, body);
+      if (data instanceof ApiError) return data; // Commit failed-proof counters before sending the rejection.
+      await db.query(
+        "INSERT INTO public.audit(id,actor_account_id,action,target_type,target_id,request_id) VALUES(gen_random_uuid(),$1,$2,'ACCOUNT',$1,$3)",
+        [actor.accountId, auditAction, requestIds.get(c.req.raw)],
+      );
+      return response(data, [sessionCookie(c.req.raw.headers, actor)], status);
+    });
+    if (!result) throw unauthorized();
+    if (result instanceof ApiError) throw result;
+    return result;
+  }
+  router.post('/v1/auth/email/login', async (c) => {
+    const body = await readJson(c.req.raw);
+    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+    const result = await emailLogin(pool, config.secret, binding, body);
+    if (result.session) return response(result.session.body, result.session.cookies);
+    return response(result.challenge, [], 202);
+  });
+  router.post('/v1/auth/login-challenges/:id/complete', async (c) => {
+    const proof = parse(proofSchema, await readJson(c.req.raw));
+    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw)),
+      id = parse(z.uuid(), c.req.param('id'));
+    const result = await inTransaction(pool, async (db) => {
+      const actor = (
+        await db.query(
+          `SELECT a.id,a.auth_user_ref FROM public.accounts a JOIN auth.login_challenges ch ON ch.account_id=a.id
+        WHERE ch.id=$1 AND ch.binding=$2 AND a.status='ACTIVE' FOR UPDATE OF a`,
+          [id, binding],
+        )
+      ).rows[0];
+      if (!actor) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      const live = await db.query(
+        'SELECT id FROM auth.login_challenges WHERE id=$1 AND binding=$2 AND expires_at>clock_timestamp() FOR UPDATE',
+        [id, binding],
+      );
+      if (!live.rowCount) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      const denied = await verifyFactor(db, config.secret, actor.id, actor.auth_user_ref, proof);
+      if (denied) return denied;
+      await db.query('DELETE FROM auth.login_challenges WHERE id=$1', [id]);
+      return issueSession(db, config.secret, actor.id);
+    });
+    if (result instanceof ApiError) throw result;
+    return response(result.body, result.cookies);
+  });
+  router.post('/v1/auth/reauthentications/password', (c) =>
+    actorWrite(c, false, 'PASSWORD_REAUTHENTICATED', reauthPassword),
+  );
+  router.post('/v1/auth/mfa/enrollments', (c) =>
+    actorWrite(c, true, 'TOTP_ENROLLMENT_STARTED', (db, a, b) =>
+      startEnrollment(db, a, config.secret, b),
+    ),
+  );
+  router.post('/v1/auth/mfa/enrollments/confirm', (c) =>
+    actorWrite(c, true, 'TOTP_ENROLLED', (db, a, b) => confirmEnrollment(db, a, config.secret, b)),
+  );
+  router.post('/v1/auth/mfa/verifications/totp', (c) =>
+    actorWrite(c, false, 'BUSINESS_MFA_VERIFIED', (db, a, b) =>
+      verifyBusiness(db, a, config.secret, b, 'TOTP'),
+    ),
+  );
+  router.post('/v1/auth/mfa/verifications/recovery-code', (c) =>
+    actorWrite(c, false, 'BUSINESS_RECOVERY_VERIFIED', (db, a, b) =>
+      verifyBusiness(db, a, config.secret, b, 'RECOVERY_CODE'),
+    ),
+  );
+  router.post('/v1/auth/mfa/recovery-codes', (c) =>
+    actorWrite(c, true, 'RECOVERY_CODES_REISSUED', (db, a, b) =>
+      manageFactor(db, a, config.secret, b, false),
+    ),
+  );
+  router.delete('/v1/auth/mfa', (c) =>
+    actorWrite(c, true, 'TOTP_DISABLED', (db, a, b) => manageFactor(db, a, config.secret, b, true)),
+  );
   router.post('/v1/auth/email/register', async (c) => {
     const request = c.req.raw;
     const body = await readJson(request);
-    preauthWrite(request,true);
+    preauthWrite(request, true);
     await registerEmail(body, requestIds.get(request)!);
     return c.json({ accepted: true, checked_at: new Date().toISOString() }, 202);
   });
