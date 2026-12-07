@@ -233,7 +233,7 @@ export function createSessionApi(
     for (const value of cookies) headers.append('Set-Cookie', value);
     return new Response(JSON.stringify(data), { status, headers });
   }
-  function sessionCookie(headers: Headers, actor: Actor) {
+  function sessionCookie(headers: Headers, actor: Pick<Actor, 'expires' | 'now'>) {
     return setCookie(SESSION_COOKIE, cookie(headers, SESSION_COOKIE)!, actor.expires, actor.now);
   }
   function query(request: Request, allowed: string[]) {
