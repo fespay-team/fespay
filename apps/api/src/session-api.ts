@@ -6,6 +6,18 @@ import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
 import { createEmailRegistration } from './email-registration.js';
 import { requestMail, consumeMail } from './email-actions.js';
+import {
+  googleExchange,
+  startInput,
+  startGoogle,
+  callbackParams,
+  claimGoogle,
+  finishGoogle,
+  verifiedGoogle,
+  reauthGoogle,
+  linkIdentity,
+  unlinkIdentity,
+} from './google.js';
 import { RateLimit, keyed, inTransaction, parse } from './auth-db.js';
 import { z } from 'zod';
 import { issueSession, emailLogin, challengeDto } from './login.js';
@@ -69,6 +81,7 @@ export function createSessionApi(
   config: Config,
   auth: ReturnType<typeof createAuth>,
   pool: Pool,
+  exchange = googleExchange(config),
 ): SessionApi {
   const router = new Hono();
   const registerEmail = createEmailRegistration(auth, pool);
@@ -469,8 +482,9 @@ export function createSessionApi(
     auditAction: string,
     action: (db: PoolClient, actor: Actor, body: Record<string, unknown>) => Promise<unknown>,
     status = 200,
+    input?: Record<string, unknown>,
   ) {
-    const body = await readJson(c.req.raw);
+    const body = input ?? (await readJson(c.req.raw));
     query(c.req.raw, []);
     const revision = checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (db, actor) => {
@@ -497,6 +511,75 @@ export function createSessionApi(
     if (result instanceof ApiError) throw result;
     return result;
   }
+  router.post('/v1/auth/google/start', async (c) => {
+    const input = parse(startInput, await readJson(c.req.raw));
+    if (input.intent === 'LOGIN') {
+      const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+      const result = await inTransaction(pool, (db) => startGoogle(db, config, input, binding));
+      if (result instanceof ApiError) throw result;
+      return response(result);
+    }
+    return actorWrite(
+      c,
+      input.intent === 'LINK',
+      'GOOGLE_FLOW_STARTED',
+      (db, a) => startGoogle(db, config, input, keyed(config.secret, 'session', a.privateId), a),
+      200,
+      input,
+    );
+  });
+  router.get('/v1/auth/google/callback', async (c) => {
+    const { state, code } = callbackParams(c.req.raw);
+    const headers = c.req.raw.headers;
+    // Repeat actor validation after the provider request. Never hold a row lock across the network.
+    async function bound<T>(work: (db: PoolClient, binding: string, actor?: Actor) => Promise<T>) {
+      if (cookie(headers, SESSION_COOKIE) !== undefined) {
+        const result = await withActor(headers, (db, a) =>
+          work(db, keyed(config.secret, 'session', a.privateId), a),
+        );
+        if (!result) throw unauthorized();
+        return result;
+      }
+      const pre = cookie(headers, PREAUTH_COOKIE);
+      if (!readPreauth(codec, pre, Date.now())) throw new ApiError('AUTH_FLOW_UNAVAILABLE', 404);
+      return inTransaction(pool, (db) => work(db, keyed(config.secret, 'preauth', pre!)));
+    }
+    const flow = await bound((db, binding) => claimGoogle(db, config.secret, state, binding));
+    if (!code) throw new ApiError('AUTH_INVALID', 401);
+    const profile = await exchange(code, state);
+    const result = await bound((db, binding, actor) =>
+      finishGoogle(db, config, flow.id, binding, profile, actor),
+    );
+    const out = new Headers({ Location: result.location, 'Referrer-Policy': 'no-referrer' });
+    for (const cookieValue of result.cookies) out.append('Set-Cookie', cookieValue);
+    return new Response(null, { status: 302, headers: out });
+  });
+  router.get('/v1/auth/google/flows/:id', async (c) => {
+    query(c.req.raw, []);
+    const id = parse(z.uuid(), c.req.param('id'));
+    const result = await withActor(c.req.raw.headers, async (db, a) => {
+      const flow = await verifiedGoogle(db, a, id);
+      return response(
+        {
+          verified_flow_id: flow.id,
+          intent: flow.intent,
+          expires_at: flow.expires_at.toISOString(),
+        },
+        [sessionCookie(c.req.raw.headers, a)],
+      );
+    });
+    if (!result) throw unauthorized();
+    return result;
+  });
+  router.post('/v1/auth/reauthentications/google', (c) =>
+    actorWrite(c, false, 'GOOGLE_REAUTHENTICATED', reauthGoogle),
+  );
+  router.post('/v1/auth/identities', (c) => actorWrite(c, true, 'IDENTITY_LINKED', linkIdentity));
+  router.delete('/v1/auth/identities/:id', (c) =>
+    actorWrite(c, true, 'IDENTITY_UNLINKED', (db, a, b) =>
+      unlinkIdentity(db, a, parse(z.uuid(), c.req.param('id')), b),
+    ),
+  );
   router.post('/v1/auth/email/login', async (c) => {
     const body = await readJson(c.req.raw);
     const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
