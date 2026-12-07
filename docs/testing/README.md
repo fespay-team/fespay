@@ -7,6 +7,7 @@
 | [開発基盤](development-foundation.md) | PR #15時点の基盤・内部認証・開発migration・CI。検証時の件数を保持 |
 | [本人セッション](auth-session-adapter.md) | PR #19、CSRF/Origin/本人分離/失効/期限/監査Tx。認証全体は未完了 |
 | [認証手段一覧](auth-identity-list.md) | PR #23、公開UUID/本人分離/旧DBからの補完。実Googleの合格を含まない |
+| [アカウント認証と業務MFA](reports/2026-12-07-account-auth.md) | #13 の SMTP 受信、実 Google、認証とチャージの結合、退会台帳の復元。因子喪失窓口と作者外レビューは未了 |
 
 公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
 
