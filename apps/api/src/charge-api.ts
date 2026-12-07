@@ -172,7 +172,7 @@ export function createChargeApi(options: {
     )) throw new ApiError('CSRF_INVALID', 403);
   }
 
-  async function lockCashPermission(client: PoolClient, eventId: string, actor: Actor, shopId?: string | null, requireMfa = true, requireOperational = true, acceptedPermissions: string[] = ['CHARGE']) {
+  async function lockCashPermission(client: PoolClient, eventId: string, actor: Actor, shopId?: string | null, requireMfa = true, requireOperational = true, acceptedPermissions: string[] = ['CHARGE'], allowStoppedForInvestigation = false) {
     const event = (await client.query(
       'SELECT id,owner_account_id,lifecycle,first_charge_at FROM public.events WHERE id=$1 FOR UPDATE',
       [eventId],
@@ -189,11 +189,13 @@ export function createChargeApi(options: {
     )).rows as { id: string; shop_id: string | null; permission: string }[];
     const isOwner = event.owner_account_id === actor.accountId;
     if (!isOwner && !permissions.length) throw forbidden();
+    let serviceStatus: string | undefined;
     if (requireOperational) {
       if (event.lifecycle === 'COMPLETED' || event.lifecycle === 'DRAFT') throw conflict();
       const service = (await client.query('SELECT status FROM public.service_control WHERE singleton=true FOR UPDATE')).rows[0];
       if (!service) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
-      if (service.status !== 'ENABLED') throw conflict();
+      serviceStatus = service.status;
+      if (service.status !== 'ENABLED' && !allowStoppedForInvestigation) throw conflict();
       const suspensions = (await client.query(
         'SELECT shop_id FROM public.suspensions WHERE event_id=$1 AND active AND (shop_id IS NULL OR shop_id=ANY($2::uuid[])) ORDER BY shop_id NULLS FIRST FOR UPDATE',
         [eventId, [...permissions.map((p) => p.shop_id).filter((id): id is string => id !== null), ...(shopId ? [shopId] : [])]],
@@ -202,7 +204,7 @@ export function createChargeApi(options: {
     }
     const checkedAt = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
     if (requireMfa && (actor.mfaExpires === null || checkedAt.getTime() >= actor.mfaExpires)) throw new ApiError('MFA_REQUIRED', 403);
-    return { event, permissions, isOwner, checkedAt };
+    return { event, permissions, isOwner, checkedAt, serviceStatus };
   }
 
   async function currentReadPermission(client: PoolClient, eventId: string, actor: Actor, row: ChargeRow) {
@@ -228,6 +230,39 @@ export function createChargeApi(options: {
     )).rows[0] as ChargeRow | undefined;
     if (!row) throw new ApiError('RESOURCE_NOT_FOUND', 404);
     return row;
+  }
+
+  async function recordReceivedChargeInvestigation(
+    client: PoolClient,
+    eventId: string,
+    charge: ChargeRow,
+    actor: Actor,
+    now: Date,
+    reason: string,
+    requestId: string,
+  ) {
+    const caseId = randomUUID();
+    await client.query(
+      `UPDATE public.cash_operations
+          SET status='INVESTIGATING',cash_received_confirmed=true,reason=$3,version=version+1,updated_at=$4
+        WHERE event_id=$1 AND id=$2 AND status='PREPARED' AND version=$5`,
+      [eventId, charge.id, reason, now, charge.version],
+    );
+    await client.query(
+      `INSERT INTO public.cash_cases(id,event_id,source_type,cash_operation_id,status,cash_fact,db_outcome,reason)
+       VALUES($1,$2,'CHARGE',$3,'INVESTIGATING','RECEIVED','NOT_COMMITTED',$4)`,
+      [caseId, eventId, charge.id, reason],
+    );
+    await client.query(
+      `INSERT INTO public.audit(id,event_id,shop_id,actor_account_id,action,target_type,target_id,safe_changes,request_id)
+       VALUES($1,$2,$3,$4,'CHARGE_INVESTIGATING','CASH_OPERATION',$5,$6,$7)`,
+      [randomUUID(), eventId, charge.shop_id, actor.accountId, charge.id, JSON.stringify({ status: 'INVESTIGATING', case_id: caseId, cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }), requestId],
+    );
+    await client.query(
+      `INSERT INTO public.outbox(id,event_id,aggregate_type,aggregate_id,aggregate_version,event_type,payload)
+       VALUES($1,$2,'CASH_OPERATION',$3,$4,'CHARGE_INVESTIGATING',$5)`,
+      [randomUUID(), eventId, charge.id, String(BigInt(charge.version) + 1n), JSON.stringify({ charge_id: charge.id, case_id: caseId })],
+    );
   }
 
   async function accessKey(client: PoolClient, eventId: string, actor: Actor, operation: string, idempotencyKey: string, requestHash: Buffer) {
@@ -522,7 +557,7 @@ export function createChargeApi(options: {
       if (saved.status === 'SUCCEEDED') return send(dto(initial, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
       if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
       requireActiveActor(actor);
-      const auth = await lockCashPermission(client, eventId, actor, initial.shop_id);
+      const auth = await lockCashPermission(client, eventId, actor, initial.shop_id, true, true, ['CHARGE'], true);
       if (initial.operator_account_id !== actor.accountId) throw forbidden();
       const member = (await client.query(
         `SELECT w.id,w.available_amount::text,w.version::text
@@ -547,6 +582,40 @@ export function createChargeApi(options: {
         )).rows[0];
         if (!resolution) throw conflict('CASH_FACT_UNRESOLVED');
       }
+      if (auth.serviceStatus !== 'ENABLED') {
+        const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+        if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
+        let state = initial.status;
+        if (initial.status === 'PREPARED') {
+          state = 'INVESTIGATING';
+          await recordReceivedChargeInvestigation(
+            client,
+            eventId,
+            initial,
+            actor,
+            now,
+            'サービス停止中に現金受領済みのチャージ確定要求を受け付けました。',
+            options.requestId(c.req.raw),
+          );
+        }
+        await client.query(
+          `UPDATE public.idempotency_keys
+              SET status='REJECTED',rejection_code='INVALID_STATE',version=version+1,updated_at=$2
+            WHERE id=$1 AND status='PENDING'`,
+          [saved.id, now],
+        );
+        return send({
+          code: 'INVALID_STATE',
+          message: 'サービス停止中のためチャージを確定できません。現金調査を確認してください。',
+          request_id: options.requestId(c.req.raw),
+          retryable: false,
+          current_state_or_query: {
+            resource_id: chargeId,
+            status: state,
+            query_path: `/v1/events/${eventId}/charges/${chargeId}`,
+          },
+        }, 409);
+      }
       if (BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict('INVALID_STATE');
       const settings = (await client.query(
         `SELECT settings->'charge_window' AS charge_window
@@ -563,29 +632,8 @@ export function createChargeApi(options: {
         let state = initial.status;
         if (initial.status === 'PREPARED') {
           state = 'INVESTIGATING';
-          const caseId = randomUUID();
           const reason = '受付期間終了後に現金受領済みのチャージ確定要求を受け付けました。';
-          await client.query(
-            `UPDATE public.cash_operations
-                SET status='INVESTIGATING',cash_received_confirmed=true,reason=$3,version=version+1,updated_at=$4
-              WHERE event_id=$1 AND id=$2 AND status='PREPARED' AND version=$5`,
-            [eventId, chargeId, reason, now, body.expected_version],
-          );
-          await client.query(
-            `INSERT INTO public.cash_cases(id,event_id,source_type,cash_operation_id,status,cash_fact,db_outcome,reason)
-             VALUES($1,$2,'CHARGE',$3,'INVESTIGATING','RECEIVED','NOT_COMMITTED',$4)`,
-            [caseId, eventId, chargeId, reason],
-          );
-          await client.query(
-            `INSERT INTO public.audit(id,event_id,shop_id,actor_account_id,action,target_type,target_id,safe_changes,request_id)
-             VALUES($1,$2,$3,$4,'CHARGE_INVESTIGATING','CASH_OPERATION',$5,$6,$7)`,
-            [randomUUID(), eventId, initial.shop_id, actor.accountId, chargeId, JSON.stringify({ status: state, case_id: caseId, cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }), options.requestId(c.req.raw)],
-          );
-          await client.query(
-            `INSERT INTO public.outbox(id,event_id,aggregate_type,aggregate_id,aggregate_version,event_type,payload)
-             VALUES($1,$2,'CASH_OPERATION',$3,$4,'CHARGE_INVESTIGATING',$5)`,
-            [randomUUID(), eventId, chargeId, String(BigInt(initial.version) + 1n), JSON.stringify({ charge_id: chargeId, case_id: caseId })],
-          );
+          await recordReceivedChargeInvestigation(client, eventId, initial, actor, now, reason, options.requestId(c.req.raw));
         }
         await client.query(
           `UPDATE public.idempotency_keys
