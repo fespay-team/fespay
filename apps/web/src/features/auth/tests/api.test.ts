@@ -81,14 +81,14 @@ for (const [status, kind] of [[401, 'unauthorized'], [403, 'forbidden'], [429, '
     const secret = 'password=private-value&csrf_token=private-token';
     const adapter = createAuthAdapter(fetchResponse(Response.json({ code: secret, message: secret, request_id: secret },
       { status, headers: { 'Retry-After': '7' } })));
-    const before = Date.now();
+    const before = performance.now();
     await assert.rejects(adapter.getContext(new AbortController().signal), error => {
       assert.ok(error instanceof AuthRequestError);
       assert.equal(error.issue.kind, kind);
       assert.doesNotMatch(JSON.stringify(error.issue) + error.message, /private-value|private-token/);
       if (status === 429) {
         assert.ok(error.issue.retryAt! >= before + 7000);
-        assert.ok(error.issue.retryAt! <= Date.now() + 7000);
+        assert.ok(error.issue.retryAt! <= performance.now() + 7000);
       } else assert.equal(error.issue.retryAt, undefined);
       return true;
     });
@@ -98,7 +98,7 @@ for (const [status, kind] of [[401, 'unauthorized'], [403, 'forbidden'], [429, '
 test('missing or invalid Retry-After never enables immediate repeated requests', async () => {
   for (const retryAfter of [undefined, 'nonsense', '-1', '0']) {
     const response = new Response(null, { status: 429, headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter } });
-    const before = Date.now();
+    const before = performance.now();
     await assert.rejects(createAuthAdapter(fetchResponse(response)).getContext(new AbortController().signal), error => {
       assert.ok(error instanceof AuthRequestError);
       assert.equal(error.issue.kind, 'rate_limited');

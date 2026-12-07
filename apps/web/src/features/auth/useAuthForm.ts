@@ -1,15 +1,23 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { validateAuthForm, type AuthFormErrors, type AuthFormMode, type AuthFormValues } from './formValidation';
 
-const emptyValues: AuthFormValues = { displayName: '', email: '', password: '' };
+export type AuthDraft = Pick<AuthFormValues, 'displayName' | 'email'> & { mode: AuthFormMode };
+export interface AuthFormProps {
+  draft: AuthDraft;
+  setDraft: Dispatch<SetStateAction<AuthDraft>>;
+  disabled: boolean;
+}
 
-export function useAuthForm(mode: AuthFormMode, disabled: boolean) {
-  const [values, setValues] = useState<AuthFormValues>(emptyValues);
+export function useAuthForm({ draft, setDraft, disabled }: AuthFormProps) {
+  const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<AuthFormErrors>({});
   const [notice, setNotice] = useState('');
+  const { mode, displayName, email } = draft;
+  const values: AuthFormValues = { displayName, email, password };
 
   function change(field: keyof AuthFormValues, value: string) {
-    setValues(current => ({ ...current, [field]: value }));
+    if (field === 'password') setPassword(value);
+    else setDraft(current => ({ ...current, [field]: value }));
     setErrors(current => ({ ...current, [field]: undefined }));
     setNotice('');
   }
@@ -18,7 +26,9 @@ export function useAuthForm(mode: AuthFormMode, disabled: boolean) {
     event.preventDefault();
     if (disabled) return;
 
-    const nextErrors = validateAuthForm(mode, values);
+    const emailInput = event.currentTarget.elements.namedItem('email');
+    const emailTypeMismatch = emailInput instanceof HTMLInputElement && emailInput.validity.typeMismatch;
+    const nextErrors = validateAuthForm(mode, values, emailTypeMismatch);
     setErrors(nextErrors);
     setNotice('');
     const firstInvalid = (['displayName', 'email', 'password'] as const).find(field => nextErrors[field]);

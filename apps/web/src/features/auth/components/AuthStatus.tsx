@@ -19,6 +19,14 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
           <AuthNotice title="認証状態を確認しています">しばらくお待ちください。</AuthNotice>
         </div>
       )}
+      {state.status === 'stale' && (
+        <>
+          <AuthNotice title="認証状態の再確認が必要です">
+            続けるには認証状態を再確認してください。
+          </AuthNotice>
+          <button type="button" className="auth-button" onClick={() => void retry()}>認証状態を再確認</button>
+        </>
+      )}
       {state.status === 'error' && <RetryNotice issue={state.issue} retry={retry} />}
       {state.status === 'ready' && (
         <>

@@ -24,13 +24,14 @@ export interface AuthIssue {
   kind: AuthIssueKind;
   title: string;
   message: string;
+  /** Deadline on performance.now()'s timeline, not a date. */
   retryAt?: number;
 }
 
 export type AuthState =
-  | { status: 'loading' }
+  | { status: 'loading' | 'stale'; checkingAnonymous?: true }
   | { status: 'error'; issue: AuthIssue }
-  | { status: 'ready'; context: AuthContext; refreshAt: number; challengeExpiresAt?: number };
+  | { status: 'ready'; context: AuthContext; expiresAt: number; challengeExpiresAt?: number };
 
 export interface AuthAdapter {
   getContext(signal: AbortSignal): Promise<AuthContext>;

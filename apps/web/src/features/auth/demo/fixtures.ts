@@ -19,7 +19,7 @@ export function createFixtureAdapter(scenario: Scenario): AuthAdapter {
     });
     if (['network', 'unauthorized', 'forbidden', 'unavailable', 'rate_limited'].includes(scenario)) {
       const kind = scenario as 'network' | 'unauthorized' | 'forbidden' | 'unavailable' | 'rate_limited';
-      throw new AuthRequestError(authIssue(kind, kind === 'rate_limited' ? Date.now() + 5000 : undefined));
+      throw new AuthRequestError(authIssue(kind, kind === 'rate_limited' ? performance.now() + 5000 : undefined));
     }
     const now = Date.now();
     const base = { csrf_token: 'demo-only-no-session', checked_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString() };

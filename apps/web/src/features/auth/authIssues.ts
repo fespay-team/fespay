@@ -54,5 +54,5 @@ export function authResponseIssue(status: number, retryAfter: string | null): Au
 
   const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 30;
   const delay = Math.max(1, Number.isFinite(seconds) ? seconds : 30) * 1000;
-  return authIssue('rate_limited', Date.now() + delay);
+  return authIssue('rate_limited', performance.now() + delay);
 }

@@ -54,3 +54,12 @@ test('email errors identify the field without echoing the submitted address', ()
   assert.equal(validateAuthForm('register', values({ email: 'a'.repeat(242) + '@example.com' })).email, undefined);
   assert.ok(validateAuthForm('register', values({ email: 'a'.repeat(243) + '@example.com' })).email);
 });
+
+test('both forms reject empty domain labels and respect the email input’s typeMismatch', () => {
+  for (const mode of ['register', 'login'] as const) {
+    assert.ok(validateAuthForm(mode, values({ email: 'guest@example..com' })).email);
+    const nativeMismatch = validateAuthForm(mode, values({ email: 'guest@-example.com' }), true);
+    assert.equal(nativeMismatch.email, 'メールアドレスの形式を確認してください。');
+    assert.equal(validateAuthForm(mode, values({ email: 'guest+one@mail.example.com' }), false).email, undefined);
+  }
+});

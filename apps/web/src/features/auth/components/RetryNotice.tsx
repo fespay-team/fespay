@@ -3,12 +3,13 @@ import type { AuthIssue } from '../contracts';
 import { AuthNotice } from './AuthNotice';
 
 export function RetryNotice({ issue, retry }: { issue: AuthIssue; retry: () => Promise<void> }) {
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState(() => performance.now());
 
   useEffect(() => {
     if (!issue.retryAt) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(performance.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [issue.retryAt]);
 

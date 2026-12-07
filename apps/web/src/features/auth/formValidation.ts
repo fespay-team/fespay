@@ -4,7 +4,11 @@ export type AuthFormErrors = Partial<Record<keyof AuthFormValues, string>>;
 
 // OpenAPI DisplayName / Email / Password constraints. Count Unicode code points,
 // and preserve the input exactly: passwords must not be trimmed or normalized.
-export function validateAuthForm(mode: AuthFormMode, values: AuthFormValues): AuthFormErrors {
+export function validateAuthForm(
+  mode: AuthFormMode,
+  values: AuthFormValues,
+  emailTypeMismatch = false,
+): AuthFormErrors {
   const errors: AuthFormErrors = {};
   if (mode === 'register') {
     const nameLength = Array.from(values.displayName).length;
@@ -14,7 +18,9 @@ export function validateAuthForm(mode: AuthFormMode, values: AuthFormValues): Au
   }
   if (!values.email) errors.email = 'メールアドレスを入力してください。';
   else if (Array.from(values.email).length > 254) errors.email = 'メールアドレスは254文字以内で入力してください。';
-  else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(values.email)) errors.email = 'メールアドレスの形式を確認してください。';
+  else if (emailTypeMismatch || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u.test(values.email)) {
+    errors.email = 'メールアドレスの形式を確認してください。';
+  }
 
   const passwordLength = Array.from(values.password).length;
   if (passwordLength === 0) errors.password = 'パスワードを入力してください。';

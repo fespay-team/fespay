@@ -57,22 +57,22 @@ test('refresh removes the previous token before the next response arrives', asyn
   source.requests[0].resolve(anonymous());
   await first;
   const next = controller.refresh();
-  assert.deepEqual(controller.getSnapshot(), { status: 'loading' });
+  assert.deepEqual(controller.getSnapshot(), { status: 'loading', checkingAnonymous: true });
   source.requests[1].reject(new Error('transport unavailable'));
   await next;
   assert.equal(issue(controller.getSnapshot()).kind, 'network');
   assert.doesNotMatch(JSON.stringify(controller.getSnapshot()), /memory-only-token/);
 });
 
-test('clear cancels pending work and an eventual response cannot restore the cleared token', async () => {
+test('invalidation cancels pending work and an eventual response cannot restore the token', async () => {
   const source = deferredAdapter();
   const controller = createAuthController(source.adapter, () => 1_000);
   const pending = controller.refresh();
-  controller.clear();
+  controller.invalidate();
   assert.equal(source.requests[0].signal.aborted, true);
   source.requests[0].resolve(anonymous());
   await pending;
-  assert.deepEqual(controller.getSnapshot(), { status: 'loading' });
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
 });
 
 test('server lifetime is mapped to local request start despite a skewed device clock', async () => {
@@ -83,7 +83,7 @@ test('server lifetime is mapped to local request start despite a skewed device c
   localNow = 1_500;
   source.requests[0].resolve(anonymous(10_000));
   await pending;
-  assert.equal(ready(controller.getSnapshot()).refreshAt, 10_500);
+  assert.equal(ready(controller.getSnapshot()).expiresAt, 10_500);
 });
 
 test('a context exhausted in transit is never published as a fresh anonymous context', async () => {
@@ -101,13 +101,15 @@ test('challenge lifetime is independent of CSRF lifetime and never implies authe
   const context: AuthContext = { ...anonymous(30_000), authentication_stage: 'LOGIN_CHALLENGE',
     login_challenge: { challenge_id: '11111111-1111-4111-8111-111111111111', methods: ['TOTP'],
       expires_at: new Date(checked + 5_000).toISOString() } };
-  const controller = createAuthController({ getContext: async () => context }, () => 500);
+  let now = 500;
+  const controller = createAuthController({ getContext: async () => context }, () => now);
   await controller.refresh();
   const state = ready(controller.getSnapshot());
   assert.equal(state.context.authenticated, false);
-  assert.equal(state.refreshAt, 30_500);
+  assert.equal(state.expiresAt, 30_500);
   assert.equal(state.challengeExpiresAt, 5_500);
-  controller.expireChallenge();
+  now = state.challengeExpiresAt!;
+  controller.invalidate(state);
   assert.equal(issue(controller.getSnapshot()).kind, 'challenge_expired');
   assert.doesNotMatch(JSON.stringify(controller.getSnapshot()), /memory-only-token/);
 });
@@ -121,14 +123,21 @@ test('an already expired challenge cannot become ready even with a fresh context
   assert.equal(issue(controller.getSnapshot()).kind, 'challenge_expired');
 });
 
-test('expiring a challenge also prevents a pending refresh from restoring it', async () => {
+test('a stale expiry callback cannot invalidate a more recent refresh', async () => {
   const source = deferredAdapter();
   const controller = createAuthController(source.adapter, () => 500);
-  const pending = controller.refresh();
-  controller.expireChallenge();
+  const first = controller.refresh();
   source.requests[0].resolve(anonymous());
+  await first;
+  const previous = ready(controller.getSnapshot());
+  const pending = controller.refresh();
+  controller.invalidate(previous);
+  assert.equal(source.requests[1].signal.aborted, false);
+  source.requests[1].resolve(anonymous());
   await pending;
-  assert.equal(issue(controller.getSnapshot()).kind, 'challenge_expired');
+  assert.equal(controller.getSnapshot().status, 'ready');
+  controller.invalidate(previous);
+  assert.equal(controller.getSnapshot().status, 'ready');
 });
 
 test('retry attempts remain blocked until the server rate-limit deadline', async () => {
@@ -157,7 +166,7 @@ test('clearing hidden-page data does not bypass the rate-limit wait on resume', 
     return anonymous();
   } }, () => localNow);
   await controller.refresh();
-  controller.clear();
+  controller.invalidate();
   await controller.refresh();
   assert.equal(calls, 1, 'hide and show must not send another request before Retry-After');
   assert.equal(issue(controller.getSnapshot()).kind, 'rate_limited');
@@ -185,6 +194,6 @@ test('subscribers can detach without receiving later state changes', async () =>
   await controller.refresh();
   assert.deepEqual(states.map(state => state.status), ['loading', 'ready']);
   unsubscribe();
-  controller.clear();
+  controller.invalidate();
   assert.equal(states.length, 2);
 });

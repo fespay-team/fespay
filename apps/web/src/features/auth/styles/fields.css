@@ -16,13 +16,13 @@
   display: block;
   width: 100%;
   padding: .6rem .8rem;
-  border: 1px solid var(--auth-border);
+  border: 1px solid #7f8fa7;
   border-radius: 9px;
   background: #fff;
   color: var(--auth-ink);
 }
-.auth-input::placeholder { color: #7a879f; opacity: 1; }
-.auth-input:hover { border-color: #7b90b8; }
+.auth-input::placeholder { color: #63718b; opacity: 1; }
+.auth-input:hover { border-color: #63718b; }
 .auth-input[aria-invalid='true'] { border-color: #b43232; }
 .auth-input:disabled { background: #f6f7fa; }
 

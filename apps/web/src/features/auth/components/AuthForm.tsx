@@ -1,19 +1,19 @@
 import { useId } from 'react';
-import type { AuthFormMode } from '../formValidation';
-import { useAuthForm } from '../useAuthForm';
+import { useAuthForm, type AuthFormProps } from '../useAuthForm';
 import { AuthField } from './AuthField';
 import { AuthNotice } from './AuthNotice';
 import { GoogleButton } from './GoogleButton';
 import { PasswordField } from './PasswordField';
 
-export function AuthForm({ mode, disabled }: { mode: AuthFormMode; disabled: boolean }) {
+export function AuthForm(props: AuthFormProps) {
   const id = useId();
-  const { values, errors, notice, change, submit, setNotice } = useAuthForm(mode, disabled);
-  const isLogin = mode === 'login';
+  const { disabled, draft } = props;
+  const { values, errors, notice, change, submit, setNotice } = useAuthForm(props);
+  const isLogin = draft.mode === 'login';
 
   return (
     <form onSubmit={submit} noValidate aria-label={isLogin ? 'ログイン' : '新規登録'}>
-      <fieldset className="auth-fields" disabled={disabled} aria-label="アカウント情報">
+      <fieldset className="auth-fields" aria-label="アカウント情報">
         {!isLogin && (
           <AuthField
             id={`${id}-name`} name="displayName" label="表示名" required autoComplete="nickname"
@@ -35,7 +35,8 @@ export function AuthForm({ mode, disabled }: { mode: AuthFormMode; disabled: boo
           onChange={event => change('password', event.target.value)}
         />
         {isLogin && (
-          <button type="button" className="auth-link auth-forgot" onClick={() => setNotice('パスワード再設定は準備中です。')}>
+          <button type="button" className="auth-link auth-forgot" disabled={disabled}
+            onClick={() => setNotice('パスワード再設定は準備中です。')}>
             パスワードを忘れた方
           </button>
         )}
@@ -43,9 +44,9 @@ export function AuthForm({ mode, disabled }: { mode: AuthFormMode; disabled: boo
           <AuthNotice kind="error" title="入力内容を確認してください。">各項目の案内に沿って修正してください。</AuthNotice>
         )}
         {notice && <AuthNotice title={notice}>入力内容は送信されません。</AuthNotice>}
-        <button className="auth-button" type="submit">{isLogin ? 'ログイン' : '新規登録'}</button>
+        <button className="auth-button" type="submit" disabled={disabled}>{isLogin ? 'ログイン' : '新規登録'}</button>
         <div className="auth-divider"><span>または</span></div>
-        <GoogleButton onClick={() => setNotice('Googleログインは準備中です。')} />
+        <GoogleButton disabled={disabled} onClick={() => setNotice('Googleログインは準備中です。')} />
       </fieldset>
     </form>
   );

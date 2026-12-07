@@ -2,35 +2,51 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createAuthController } from './controller';
 import type { AuthAdapter } from './contracts';
 
+/** The context GET counts as session activity: passive events only discard local state. */
+export function observeAuth(
+  controller: ReturnType<typeof createAuthController>,
+  windowEvents: EventTarget = window,
+  page: EventTarget & Pick<Document, 'visibilityState'> = document,
+) {
+  let timer: ReturnType<typeof setTimeout>;
+  const scheduleExpiry = () => {
+    clearTimeout(timer);
+    const snapshot = controller.getSnapshot();
+    if (snapshot.status !== 'ready') return;
+    const deadline = Math.min(snapshot.expiresAt, snapshot.challengeExpiresAt ?? Infinity);
+    const expireWhenDue = () => {
+      if (controller.getSnapshot() !== snapshot) return;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) controller.invalidate(snapshot);
+      else timer = setTimeout(expireWhenDue, Math.min(Math.ceil(remaining), 2_147_483_647));
+    };
+    expireWhenDue();
+  };
+  const unsubscribe = controller.subscribe(scheduleExpiry);
+  const invalidateReady = () => {
+    if (controller.getSnapshot().status === 'ready') controller.invalidate();
+  };
+  const visibilityChanged = () => {
+    if (page.visibilityState === 'hidden') controller.invalidate();
+    else invalidateReady();
+  };
+  windowEvents.addEventListener('focus', invalidateReady);
+  windowEvents.addEventListener('online', invalidateReady);
+  page.addEventListener('visibilitychange', visibilityChanged);
+  void controller.refresh();
+  return () => {
+    unsubscribe();
+    clearTimeout(timer);
+    windowEvents.removeEventListener('focus', invalidateReady);
+    windowEvents.removeEventListener('online', invalidateReady);
+    page.removeEventListener('visibilitychange', visibilityChanged);
+    controller.invalidate();
+  };
+}
+
 export function useAuth(adapter: AuthAdapter) {
   const [controller] = useState(() => createAuthController(adapter));
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  useEffect(() => {
-    void controller.refresh();
-    const resume = () => { if (document.visibilityState === 'visible') void controller.refresh(); };
-    const visibility = () => {
-      if (document.visibilityState === 'hidden') controller.clear();
-      else resume();
-    };
-    window.addEventListener('focus', resume);
-    window.addEventListener('online', resume);
-    document.addEventListener('visibilitychange', visibility);
-    return () => {
-      window.removeEventListener('focus', resume);
-      window.removeEventListener('online', resume);
-      document.removeEventListener('visibilitychange', visibility);
-      controller.clear();
-    };
-  }, [controller]);
-  useEffect(() => {
-    if (state.status !== 'ready') return;
-    const challengeFirst = state.challengeExpiresAt !== undefined && state.challengeExpiresAt <= state.refreshAt;
-    const deadline = challengeFirst ? state.challengeExpiresAt! : state.refreshAt;
-    const timer = window.setTimeout(() => {
-      if (challengeFirst) controller.expireChallenge();
-      else void controller.refresh();
-    }, Math.max(0, Math.min(deadline - Date.now(), 2_147_483_647)));
-    return () => window.clearTimeout(timer);
-  }, [state, controller]);
+  useEffect(() => observeAuth(controller), [controller]);
   return { state, refresh: controller.refresh };
 }
