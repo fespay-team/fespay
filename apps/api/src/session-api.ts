@@ -4,11 +4,13 @@ import type { Pool, PoolClient } from 'pg';
 import type { Config } from './config.js';
 import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
+import { createEmailRegistration } from './email-registration.js';
 import { listIdentities } from './identity-list.js';
 import {
   cookie,
   csrf,
   validCsrf,
+  readPreauth,
   tokenCodec,
   setCookie,
   SESSION_COOKIE,
@@ -46,6 +48,7 @@ export type SessionApi = Hono & {
 
 export function createSessionApi(config: Config, auth: ReturnType<typeof createAuth>, pool: Pool): SessionApi {
   const router = new Hono();
+  const registerEmail = createEmailRegistration(auth, pool);
   const codec = tokenCodec(config.secret);
   const requestIds = new WeakMap<Request, string>();
   // All operations acquire the business account before any session row. Two
@@ -208,6 +211,9 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
         message: '要求を完了できません。認証状態または入力を確認してください。',
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
+        ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
+          update_hint: { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' },
+        }),
       }),
       {
         status: failure.status,
@@ -248,25 +254,20 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     if (authenticated) return authenticated;
     const now = Date.now();
     const old = cookie(c.req.raw.headers, PREAUTH_COOKIE);
-    let data = codec.read('preauth-v1', old) as { expires?: number; nonce?: string } | undefined;
+    let data = readPreauth(codec, old, now);
     const cookies: string[] = [];
     let value = old;
-    if (
-      !data ||
-      !Number.isSafeInteger(data.expires) ||
-      data.expires! <= now ||
-      typeof data.nonce !== 'string'
-    ) {
+    if (!data) {
       data = { expires: now + CONTEXT_LIFETIME, nonce: randomBytes(32).toString('base64url') };
       value = codec.sign('preauth-v1', data);
-      cookies.push(setCookie(PREAUTH_COOKIE, value, data.expires!, now));
+      cookies.push(setCookie(PREAUTH_COOKIE, value, data.expires, now));
     }
-    if (cookie(c.req.raw.headers, SESSION_COOKIE))
+    if (cookie(c.req.raw.headers, SESSION_COOKIE) !== undefined)
       cookies.push(setCookie(SESSION_COOKIE, '', 0, now));
     return response(
       {
-        csrf_token: csrf(codec, 'preauth:' + value, data.expires!),
-        expires_at: new Date(data.expires!).toISOString(),
+        csrf_token: csrf(codec, 'preauth:' + value, data.expires),
+        expires_at: new Date(data.expires).toISOString(),
         authenticated: false,
         authentication_stage: 'ANONYMOUS',
         checked_at: new Date(now).toISOString(),
@@ -383,6 +384,30 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     if (!result) throw unauthorized();
     return result;
   });
+  function checkWriteHeaders(headers: Headers) {
+    if (headers.get('Origin') !== config.origin) throw new ApiError('CSRF_INVALID', 403);
+    const revision = headers.get('X-FesPay-Client-Revision') ?? '0';
+    if (!/^(0|[1-9][0-9]*)$/.test(revision) || Number(revision) > 2147483647)
+      throw new ApiError('VALIDATION_ERROR', 422);
+    return Number(revision);
+  }
+  router.post('/v1/auth/email/register', async (c) => {
+    const request = c.req.raw;
+    const body = await readJson(request);
+    query(request, []);
+    const revision = checkWriteHeaders(request.headers);
+    const preauth = cookie(request.headers, PREAUTH_COOKIE);
+    const now = Date.now();
+    if (
+      !readPreauth(codec, preauth, now) ||
+      cookie(request.headers, SESSION_COOKIE) !== undefined ||
+      !validCsrf(codec, request.headers.get('X-CSRF-Token'), 'preauth:' + preauth, now)
+    )
+      throw new ApiError('CSRF_INVALID', 403);
+    if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    await registerEmail(body, requestIds.get(request)!);
+    return c.json({ accepted: true, checked_at: new Date().toISOString() }, 202);
+  });
   router.post('/v1/auth/sessions/revoke', async (c) => {
     const body = await readJson(c.req.raw);
     if (
@@ -391,13 +416,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
     )
       throw new ApiError('VALIDATION_ERROR', 422);
     query(c.req.raw, []);
-    if (c.req.header('Origin') !== config.origin) throw new ApiError('CSRF_INVALID', 403);
-    const revision = c.req.header('X-FesPay-Client-Revision');
-    if (
-      revision !== undefined &&
-      (!/^(0|[1-9][0-9]*)$/.test(revision) || Number(revision) > 2147483647)
-    )
-      throw new ApiError('VALIDATION_ERROR', 422);
+    checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (client, actor) => {
       if (
         !validCsrf(

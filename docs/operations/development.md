@@ -17,7 +17,15 @@ npm run dev
 
 setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。現在の画面は準備表示のみ、業務API/ログイン画面はIssue #13/14で実装する。
 
-`http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。公開APIは認証文脈・本人sessionの照会/一覧/失効と本人認証手段一覧の5経路。未認証のcontext以外は、確認済み認証ユーザーと業務アカウントの対応付けが必要で、公開の登録/ログインは未実装。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
+`http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
+
+## 公開メール登録（#13）
+
+1. 同じOriginで `GET /v1/auth/context` を呼び、事前認証Cookieと応答の `csrf_token` を取得する。
+2. `POST /v1/auth/email/register` にCookie、同じOrigin、`X-CSRF-Token`、`X-FesPay-Client-Revision: 1` を付ける。JSON本文は `email`、`password`（15～128文字）、`display_name`（1～40文字）、`terms_version: "1"`、`accepted: true`。登録規約の初版を `1` とする。
+3. 新規・登録済みともに `202` と `accepted: true`、`checked_at` が返る。登録後の認証状態は `ANONYMOUS`。初回はBetter Authの未確認ユーザーとパスワード認証手段、業務アカウント、プロフィール、規約同意の監査記録、確認メールの配送依頼が同一トランザクションで確定する。応答を受け取れず再送しても、これらは各1件で、既存のパスワード・表示名を維持する。
+
+配送依頼は `public.outbox` の `EMAIL_VERIFICATION_REQUESTED`。後続の配送処理には業務アカウントIDだけを渡す。実メールの送信、単回トークンによる確認、公開ログインは #13 の後続実装で扱う。
 
 ## 検証
 
