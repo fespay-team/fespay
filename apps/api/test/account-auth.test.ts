@@ -65,9 +65,9 @@ test(
       };
       const post = (path: string, body: unknown, h = headers) =>
         api.request('/v1/auth/' + path, { method: 'POST', headers: h, body: JSON.stringify(body) });
-      const email = 'test@example.invalid';
+      let email = 'test@example.invalid';
       const password = randomBytes(24).toString('hex');
-      const nextPassword = randomBytes(24).toString('hex');
+      let nextPassword = randomBytes(24).toString('hex');
       async function readToken() {
         assert.ok(await deliverNextMail(pool, config, send));
         const response = await fetch(inboxUrl);
@@ -208,6 +208,68 @@ test(
           });
           assert.equal(disabled.status, 200);
           assert.equal((await post('email/login', { email, password: nextPassword })).status, 200);
+        },
+      );
+      await t.test(
+        'profile version, email ownership, old-address notice and password rotation',
+        async () => {
+          async function signIn() {
+            const res = await post('email/login', { email, password: nextPassword });
+            assert.equal(res.status, 200);
+            const cookie = res.headers.getSetCookie()[0].split(';')[0];
+            const ctx = await api.request('/v1/auth/context', { headers: { cookie } });
+            return { ...headers, cookie, 'X-CSRF-Token': (await ctx.json()).csrf_token };
+          }
+          let h = await signIn();
+          const session = () => api.request('/v1/auth/session', { headers: h });
+          const account = (await (await session()).json()).account;
+          const write = (path: string, body: unknown, method = 'POST') =>
+            api.request('/v1/accounts/me' + path, {
+              method,
+              headers: h,
+              body: JSON.stringify(body),
+            });
+          const rename = () =>
+            write('', { expected_version: account.version, display_name: '変更後' }, 'PATCH');
+          assert.equal((await rename()).status, 200);
+          assert.equal((await rename()).status, 409);
+          const newEmail = 'updated@example.invalid';
+          assert.equal(
+            (await write('/email-change-requests', { new_email: newEmail })).status,
+            403,
+          );
+          await post('reauthentications/password', { password: nextPassword }, h);
+          assert.equal(
+            (await write('/email-change-requests', { new_email: newEmail })).status,
+            202,
+          );
+          const token = await readToken();
+          const lastRecipient = async () =>
+            (await (await fetch(inboxUrl)).json()).items[0].Content.Headers.To;
+          assert.deepEqual(await lastRecipient(), [newEmail]);
+          assert.equal((await (await session()).json()).account.email, email);
+          const result = await write('/email-change-confirmations', { token });
+          assert.equal(result.status, 200);
+          assert.equal((await result.json()).account_id, account.account_id);
+          assert.equal((await session()).status, 401);
+          assert.equal(await deliverNextMail(pool, config, send), true);
+          assert.deepEqual(await lastRecipient(), [email]);
+          email = newEmail;
+          h = await signIn();
+          await post('reauthentications/password', { password: nextPassword }, h);
+          const replacement = randomBytes(24).toString('hex');
+          assert.equal(
+            (
+              await write('/password', {
+                current_password: nextPassword,
+                new_password: replacement,
+              })
+            ).status,
+            200,
+          );
+          assert.equal((await session()).status, 401);
+          assert.equal((await post('email/login', { email, password: nextPassword })).status, 401);
+          nextPassword = replacement;
         },
       );
       await t.test(

@@ -1,3 +1,9 @@
+import {
+  renameAccount,
+  requestEmailChange,
+  confirmEmailChange,
+  changePassword,
+} from './account-settings.js';
 import { AccountNotSettled, requestDeletion } from './account-deletion.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
@@ -484,10 +490,9 @@ export function createSessionApi(
     current: boolean,
     auditAction: string,
     action: (db: PoolClient, actor: Actor, body: Record<string, unknown>) => Promise<unknown>,
-    status = 200,
-    input?: Record<string, unknown>,
+    options: { status?: number; input?: Record<string, unknown>; clearSession?: boolean } = {},
   ) {
-    const body = input ?? (await readJson(c.req.raw));
+    const body = options.input ?? (await readJson(c.req.raw));
     query(c.req.raw, []);
     const revision = checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (db, actor) => {
@@ -508,21 +513,36 @@ export function createSessionApi(
         "INSERT INTO public.audit(id,actor_account_id,action,target_type,target_id,request_id) VALUES(gen_random_uuid(),$1,$2,'ACCOUNT',$1,$3)",
         [actor.accountId, auditAction, requestIds.get(c.req.raw)],
       );
-      const cookies =
-        auditAction === 'ACCOUNT_DELETION_REQUESTED'
-          ? [
-              setCookie(SESSION_COOKIE, '', 0, actor.now),
-              setCookie(PREAUTH_COOKIE, '', 0, actor.now),
-            ]
-          : [sessionCookie(c.req.raw.headers, actor)];
-      return response(data, cookies, status);
+      const cookies = options.clearSession
+        ? [setCookie(SESSION_COOKIE, '', 0, actor.now), setCookie(PREAUTH_COOKIE, '', 0, actor.now)]
+        : [sessionCookie(c.req.raw.headers, actor)];
+      return response(data, cookies, options.status);
     });
     if (!result) throw unauthorized();
     if (result instanceof ApiError) throw result;
     return result;
   }
+  router.patch('/v1/accounts/me', (c) => actorWrite(c, true, 'ACCOUNT_RENAMED', renameAccount));
+  router.post('/v1/accounts/me/email-change-requests', (c) =>
+    actorWrite(c, true, 'EMAIL_CHANGE_REQUESTED', requestEmailChange, { status: 202 }),
+  );
+  router.post('/v1/accounts/me/email-change-confirmations', (c) =>
+    actorWrite(
+      c,
+      true,
+      'EMAIL_CHANGED',
+      (db, a, b) => confirmEmailChange(db, a, config.secret, b),
+      { clearSession: true },
+    ),
+  );
+  router.post('/v1/accounts/me/password', (c) =>
+    actorWrite(c, true, 'PASSWORD_CHANGED', changePassword, { clearSession: true }),
+  );
   router.post('/v1/accounts/me/deletion', (c) =>
-    actorWrite(c, true, 'ACCOUNT_DELETION_REQUESTED', requestDeletion, 202),
+    actorWrite(c, true, 'ACCOUNT_DELETION_REQUESTED', requestDeletion, {
+      status: 202,
+      clearSession: true,
+    }),
   );
   router.post('/v1/auth/google/start', async (c) => {
     const input = parse(startInput, await readJson(c.req.raw));
@@ -534,11 +554,10 @@ export function createSessionApi(
     }
     return actorWrite(
       c,
-      input.intent === 'LINK',
+      false,
       'GOOGLE_FLOW_STARTED',
       (db, a) => startGoogle(db, config, input, keyed(config.secret, 'session', a.privateId), a),
-      200,
-      input,
+      { input },
     );
   });
   router.get('/v1/auth/google/callback', async (c) => {
