@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { ApiError, readJson } from './http-input.js';
 import { validCsrf } from './auth-tokens.js';
+import { appendEntries } from './ledger-service.js';
 
 type Actor = {
   privateId: string;
@@ -612,11 +613,10 @@ export function createChargeApi(options: {
         [transactionId, eventId, initial.amount, actor.accountId, saved.id, chargeId, now],
       );
       await client.query('UPDATE public.wallets SET available_amount=available_amount+$2,version=version+1,updated_at=$3 WHERE id=$1', [member.id, initial.amount, now]);
-      await client.query(
-        `INSERT INTO public.ledger_entries(id,event_id,transaction_id,account_code,wallet_id,amount) VALUES
-         ($1,$2,$3,'WALLET_AVAILABLE',$4,$5),($6,$2,$3,'EVENT_CASH',NULL,$7)`,
-        [randomUUID(), eventId, transactionId, member.id, initial.amount, randomUUID(), '-' + initial.amount],
-      );
+      await appendEntries(client, eventId, transactionId, [
+        { accountCode: 'WALLET_AVAILABLE', walletId: member.id, shopId: null, amount: initial.amount },
+        { accountCode: 'EVENT_CASH', walletId: null, shopId: null, amount: '-' + initial.amount },
+      ]);
       const updated = (await client.query(
         `UPDATE public.cash_operations SET status='SUCCEEDED',transaction_id=$3,cash_received_confirmed=true,version=version+1,updated_at=$4
           WHERE event_id=$1 AND id=$2 AND status=$6 AND version=$5 RETURNING id`,
