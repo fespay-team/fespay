@@ -17,7 +17,18 @@ export function challengeDto(id: string, expires: Date) {
 }
 
 // The account row serializes password changes, deletion, challenges and session issuance.
-export async function issueSession(db: PoolClient, secret: string, accountId: string) {
+export async function issueSession(
+  db: PoolClient,
+  secret: string,
+  accountId: string,
+  binding: string,
+) {
+  const used = await db.query(
+    `INSERT INTO auth.preauth_retirements(binding,expires_at)
+    VALUES($1,clock_timestamp()+interval '30 minutes') ON CONFLICT DO NOTHING RETURNING binding`,
+    [binding],
+  );
+  if (!used.rowCount) throw new ApiError('CSRF_INVALID', 403);
   const row = (
     await db.query(
       `SELECT a.auth_user_ref,a.status,a.version::text,p.display_name,p.email::text,clock_timestamp() AS now
@@ -102,7 +113,7 @@ export async function emailLogin(pool: Pool, secret: string, binding: string, bo
       ).rows[0];
       return { challenge: challengeDto(challenge.id, challenge.expires_at) };
     }
-    return { session: await issueSession(db, secret, row.id) };
+    return { session: await issueSession(db, secret, row.id, binding) };
   });
   if (result instanceof ApiError) throw result;
   return result;

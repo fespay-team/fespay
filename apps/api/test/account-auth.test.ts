@@ -1,3 +1,4 @@
+import { observeAuthContract } from './auth-contract.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -5,6 +6,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
+import { mailToken } from '../src/email-actions.js';
 import { purgeNextProfile } from '../src/account-deletion.js';
 import { exportDeletionJournal, replayDeletionJournal } from '../src/deletion-restore.js';
 import { Pool } from 'pg';
@@ -53,9 +55,11 @@ test(
         APP_ORIGIN: 'https://fespay.test',
       });
       const auth = createAuth(config, pool);
-      const api = createApp(async () => {}, createSessionApi(config, auth, pool));
+      const { api, validate } = observeAuthContract(
+        createApp(async () => {}, createSessionApi(config, auth, pool)),
+      );
       const context = await api.request('/v1/auth/context');
-      const cookie = context.headers.getSetCookie()[0].split(';')[0];
+      let cookie = context.headers.getSetCookie()[0].split(';')[0];
       const headers = {
         origin: config.origin,
         cookie,
@@ -63,11 +67,22 @@ test(
         'X-CSRF-Token': (await context.json()).csrf_token,
         'X-FesPay-Client-Revision': '1',
       };
-      const post = (path: string, body: unknown, h = headers) =>
-        api.request('/v1/auth/' + path, { method: 'POST', headers: h, body: JSON.stringify(body) });
-      const email = 'test@example.invalid';
+      const post = async (path: string, body: unknown, h?: typeof headers) => {
+        if (!h) {
+          const ctx = await api.request('/v1/auth/context', { headers: { cookie } });
+          cookie = ctx.headers.getSetCookie()[0]?.split(';')[0] ?? cookie;
+          headers.cookie = cookie;
+          headers['X-CSRF-Token'] = (await ctx.json()).csrf_token;
+        }
+        return api.request('/v1/auth/' + path, {
+          method: 'POST',
+          headers: h ?? headers,
+          body: JSON.stringify(body),
+        });
+      };
+      let email = 'test@example.invalid';
       const password = randomBytes(24).toString('hex');
-      const nextPassword = randomBytes(24).toString('hex');
+      let nextPassword = randomBytes(24).toString('hex');
       async function readToken() {
         assert.ok(await deliverNextMail(pool, config, send));
         const response = await fetch(inboxUrl);
@@ -136,6 +151,36 @@ test(
           assert.equal((await post('email/login', { email, password: nextPassword })).status, 200);
         },
       );
+      await t.test('concurrent logins retire their preauth cookie once', async () => {
+        const ctx = await api.request('/v1/auth/context');
+        const frozen = {
+          ...headers,
+          cookie: ctx.headers.getSetCookie()[0].split(';')[0],
+          'X-CSRF-Token': (await ctx.json()).csrf_token,
+        };
+        const login = () => post('email/login', { email, password: nextPassword }, frozen);
+        const both = await Promise.all([login(), login()]);
+        assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);
+        assert.equal((await login()).status, 403);
+        const fresh = await api.request('/v1/auth/context', { headers: { cookie: frozen.cookie } });
+        assert.notEqual(fresh.headers.getSetCookie()[0]?.split(';')[0], frozen.cookie);
+        assert.equal((await fresh.json()).authentication_stage, 'ANONYMOUS');
+      });
+      await t.test('expired mail links cannot verify or reset the account', async () => {
+        const rows = await pool.query(
+          "UPDATE auth.mail_actions SET consumed_at=NULL,expires_at=clock_timestamp()-interval '1 second' RETURNING *",
+        );
+        for (const job of rows.rows) {
+          const token = mailToken(config.secret, job);
+          const r =
+            job.purpose === 'VERIFY'
+              ? await post('email/verify', { token })
+              : await post('email/password-reset', { token, new_password: password });
+          assert.equal(r.status, 409);
+          assert.equal((await r.json()).code, 'TOKEN_EXPIRED');
+        }
+        assert.ok(rows.rows.length >= 2);
+      });
       await t.test(
         'MFA enrollment, challenge resumption, replay prevention and recovery',
         async () => {
@@ -211,6 +256,68 @@ test(
         },
       );
       await t.test(
+        'profile version, email ownership, old-address notice and password rotation',
+        async () => {
+          async function signIn() {
+            const res = await post('email/login', { email, password: nextPassword });
+            assert.equal(res.status, 200);
+            const cookie = res.headers.getSetCookie()[0].split(';')[0];
+            const ctx = await api.request('/v1/auth/context', { headers: { cookie } });
+            return { ...headers, cookie, 'X-CSRF-Token': (await ctx.json()).csrf_token };
+          }
+          let h = await signIn();
+          const session = () => api.request('/v1/auth/session', { headers: h });
+          const account = (await (await session()).json()).account;
+          const write = (path: string, body: unknown, method = 'POST') =>
+            api.request('/v1/accounts/me' + path, {
+              method,
+              headers: h,
+              body: JSON.stringify(body),
+            });
+          const rename = () =>
+            write('', { expected_version: account.version, display_name: '変更後' }, 'PATCH');
+          assert.equal((await rename()).status, 200);
+          assert.equal((await rename()).status, 409);
+          const newEmail = 'updated@example.invalid';
+          assert.equal(
+            (await write('/email-change-requests', { new_email: newEmail })).status,
+            403,
+          );
+          await post('reauthentications/password', { password: nextPassword }, h);
+          assert.equal(
+            (await write('/email-change-requests', { new_email: newEmail })).status,
+            202,
+          );
+          const token = await readToken();
+          const lastRecipient = async () =>
+            (await (await fetch(inboxUrl)).json()).items[0].Content.Headers.To;
+          assert.deepEqual(await lastRecipient(), [newEmail]);
+          assert.equal((await (await session()).json()).account.email, email);
+          const result = await write('/email-change-confirmations', { token });
+          assert.equal(result.status, 200);
+          assert.equal((await result.json()).account_id, account.account_id);
+          assert.equal((await session()).status, 401);
+          assert.equal(await deliverNextMail(pool, config, send), true);
+          assert.deepEqual(await lastRecipient(), [email]);
+          email = newEmail;
+          h = await signIn();
+          await post('reauthentications/password', { password: nextPassword }, h);
+          const replacement = randomBytes(24).toString('hex');
+          assert.equal(
+            (
+              await write('/password', {
+                current_password: nextPassword,
+                new_password: replacement,
+              })
+            ).status,
+            200,
+          );
+          assert.equal((await session()).status, 401);
+          assert.equal((await post('email/login', { email, password: nextPassword })).status, 401);
+          nextPassword = replacement;
+        },
+      );
+      await t.test(
         'deletion blockers, revocation, preservation, purge and offline PostgreSQL restore',
         async () => {
           const logged = await post('email/login', { email, password: nextPassword });
@@ -262,7 +369,7 @@ test(
                 30 * 86400000,
             ) < 10,
           );
-          const inspect = (app: typeof api) =>
+          const inspect = (app: Pick<typeof api, 'request'>) =>
             app.request('/v1/auth/session', { headers: { cookie: session } });
           assert.equal((await inspect(api)).status, 401);
           assert.equal((await post('email/login', { email, password: nextPassword })).status, 401);
@@ -349,6 +456,7 @@ test(
           );
         },
       );
+      t.diagnostic(validate());
     } finally {
       await exec('docker', ['rm', '-f', inbox]).catch(() => {});
       await pool.end();

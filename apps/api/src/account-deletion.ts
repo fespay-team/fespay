@@ -187,6 +187,7 @@ export function startDeletionWorker(pool: Pool) {
   async function tick() {
     let more = false;
     try {
+      await pool.query('DELETE FROM auth.preauth_retirements WHERE expires_at<=clock_timestamp()');
       more = await purgeNextProfile(pool);
     } catch {
       console.error('Account deletion worker unavailable');

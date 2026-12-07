@@ -1,3 +1,4 @@
+import { observeAuthContract } from './auth-contract.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -24,13 +25,14 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
       GOOGLE_CLIENT_SECRET: 'test-only',
     });
     const key = await generateKeyPair('RS256');
+    const foreignKey = await generateKeyPair('RS256');
     const keys = createLocalJWKSet({
       keys: [{ ...(await exportJWK(key.publicKey)), kid: 'test' }],
     });
     const authorizations = new Map<string, URLSearchParams>();
     let sub = 'sub-account',
       email = 'one@example.invalid',
-      badNonce = false;
+      tokenFault = '';
     const exchange = googleExchange(
       config,
       async (url, init) => {
@@ -45,24 +47,23 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
         const token = await new SignJWT({
           email,
           email_verified: true,
-          nonce: badNonce ? 'invalid' : params.get('nonce'),
+          nonce: tokenFault === 'nonce' ? 'invalid' : params.get('nonce'),
           name: '利用者',
           auth_time: Math.floor(Date.now() / 1000),
         })
           .setProtectedHeader({ alg: 'RS256', kid: 'test' })
           .setSubject(sub)
           .setIssuer('https://accounts.google.com')
-          .setAudience('test-client')
+          .setAudience(tokenFault === 'audience' ? 'different-client' : 'test-client')
           .setIssuedAt()
-          .setExpirationTime('5m')
-          .sign(key.privateKey);
+          .setExpirationTime(tokenFault === 'expiry' ? Math.floor(Date.now() / 1000) - 10 : '5m')
+          .sign(tokenFault === 'signature' ? foreignKey.privateKey : key.privateKey);
         return Response.json({ id_token: token });
       },
       keys,
     );
-    const api = createApp(
-      async () => {},
-      createSessionApi(config, createAuth(config, pool), pool, exchange),
+    const { api, validate } = observeAuthContract(
+      createApp(async () => {}, createSessionApi(config, createAuth(config, pool), pool, exchange)),
     );
     async function h(cookie = '') {
       const res = await api.request('/v1/auth/context', { headers: { cookie } });
@@ -96,8 +97,8 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
       };
     }
     const cb = (path: string, headers: H) => api.request(path, { headers });
-    const anon = await h(),
-      other = await h();
+    let anon = await h();
+    const other = await h();
     assert.equal(
       (await call('google/start', { intent: 'LOGIN', return_path: '//untrusted.invalid' }, anon))
         .status,
@@ -110,6 +111,7 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
     assert.equal(logged.status, 302);
     assert.equal(logged.headers.get('location'), '/account/identities');
     assert.equal((await cb(login.path, anon)).status, 404);
+    anon = await h();
     const actor = await h(logged.headers.getSetCookie()[0].split(';')[0]);
     const session = await (await api.request('/v1/auth/session', { headers: actor })).json();
     assert.equal(session.business_mfa_expires_at, null);
@@ -118,11 +120,15 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
     await t.test(
       'signed identity and nonce are required; email equality cannot merge accounts',
       async () => {
-        badNonce = true;
-        const invalid = await start('LOGIN', anon);
-        assert.equal((await cb(invalid.path, anon)).status, 401);
-        badNonce = false;
-        assert.equal((await cb(invalid.path, anon)).status, 404);
+        for (const fault of ['nonce', 'signature', 'audience', 'expiry']) {
+          tokenFault = fault;
+          const refused = await start('LOGIN', anon);
+          const response = await cb(refused.path, anon);
+          assert.equal(response.status, 401, fault);
+          assert.equal(response.headers.getSetCookie().length, 0);
+          assert.equal((await cb(refused.path, anon)).status, 404);
+        }
+        tokenFault = '';
         sub = 'different';
         assert.equal((await cb((await start('LOGIN', anon)).path, anon)).status, 401);
         sub = 'sub-account';
@@ -186,6 +192,7 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
             actor,
           );
         assert.equal((await approve()).status, 200);
+        anon = await h();
         const relogin = await cb((await start('LOGIN', anon)).path, anon);
         const linked = await h(relogin.headers.getSetCookie()[0].split(';')[0]);
         assert.equal(
@@ -195,6 +202,7 @@ test('Google OIDC adapter with a signed local provider and PostgreSQL', async (t
         );
       },
     );
+    t.diagnostic(validate());
   } finally {
     await pool.end();
     await db.stop();

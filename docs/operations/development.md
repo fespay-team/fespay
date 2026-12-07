@@ -42,7 +42,7 @@ PYTHON=.venv/bin/python npm run check:design
 
 Windows PowerShellではPythonを `py -3 -m venv .venv`、`.venv/Scripts/python.exe -m pip install -r docs/design/api/validation/requirements.txt` で用意し、`$env:PYTHON='.venv/Scripts/python.exe'; npm run check:design` を使う。DB制約試験もこのpythonで実行する。DB imageが未取得ならCompose upまたは同じdigestのdocker pullを先に行う。
 
-test:integrationは新規tmpfs DB・loopbackの自動port・乱数資格情報を使い、finallyで専用containerを削除する。ComposeのDB/volumeや既存データに触れない。基盤のmigration/権限/認証試験に加え、セッションAPIのCSRF・本人分離・並行失効・期限・rollback・実応答のOpenAPI照合、認証手段一覧の本人分離/秘密非公開/公開UUID、旧schemaへの追記migrationと既存認証データの保持を確認する。配送URLはfixtureのメモリに保持し外部へメールを送らない。PythonはPYTHON指定、macOS/Linuxの.venv/bin/python、python3の順に探す。Windowsは上記のPYTHONをtest:integrationにも指定する。実メール/Google/TOTP再利用・業務MFA成立・実ブラウザーはIssue #13に残る。
+test:integrationは新規tmpfs DB・loopbackの自動port・乱数資格情報を使い、finallyで専用containerを削除する。ComposeのDB/volumeや既存データに触れない。基盤のmigration/権限/認証試験に加え、セッションAPIのCSRF・本人分離・並行失効・期限・rollback・実応答のOpenAPI照合、認証手段一覧の本人分離/秘密非公開/公開UUID、旧schemaへの追記migrationと既存認証データの保持を確認する。配送URLはfixtureのメモリに保持し外部へメールを送らない。PythonはPYTHON指定、macOS/Linuxの.venv/bin/python、python3の順に探す。Windowsは上記のPYTHONをtest:integrationにも指定する。Issue #13 で追加した SMTP・実 Google・TOTP・業務MFAの実行条件と結果は[認証試験報告](../testing/reports/2026-12-07-account-auth.md)を参照する。
 
 GitHub ActionsはLinux/macOS/Windowsの型/build/基本試験、Linuxの設計/API/DB/認証統合を同じlockfileで実行する。ワークフローを追加したことだけでは成功と呼ばず、対象headの実行結果をPRへ記録する。
 
