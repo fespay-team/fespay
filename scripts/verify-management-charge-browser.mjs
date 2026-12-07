@@ -68,6 +68,7 @@ try {
   assert.ifError(launchError); assert.ok(debugPort, 'Chrome debugging endpoint');
   let target; for (let i = 0; i < 100; i++) { try { target = (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(t => t.type === 'page'); } catch {} if (target) break; await delay(100); }
   assert.ok(target); admin = await connect(target);
+  if (process.env.FESPAY_BROWSER_ONLY_RETRY !== '1') {
   {
     const p = await page(); await p.prepare();
     assert.equal(await p.evaluate(`document.querySelector('#management-event').disabled && document.querySelector('#management-profile').disabled`), true);
@@ -374,6 +375,22 @@ try {
     await p.prepare(); await p.receipt(); await p.click('同額のチャージを確定'); await p.wait(`qaLive.c.getSnapshot().status==='succeeded'`,'saved M02 period used after original end');
     assert.equal(await p.evaluate(`qaLive.fixture.inspect().transactions.length`),1); await p.screenshot('m02-saved-period-used-1280.png');
     evidence.push({case:'R6-real-M02-save-to-M04',actualGuideAndSettingsUiSaves:true,endJst:'2026-10-17 18:00',serverJst:'2026-10-16 20:00',clockOnlyAdvanced:true,noSettingsReplacementInScript:true,chargeSucceeded:true}); await p.close();
+  }
+  }
+  {
+    const p=await page(320); await p.scenario('rate-limited'); await p.prepare(); await p.live(); const original=await p.journal();
+    await p.offline(true); await p.offline(false);
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().canonicalRequired`),true);
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`),true);
+    await p.wait(`qaLive.c.getSnapshot().retryAt===undefined`,'original prepare 429 deadline',35000);
+    await p.click('元の要求の結果を照会'); await p.wait(`qaLive.c.getSnapshot().retryOriginalAllowed`,'UNKNOWN permits only retained 429 original');
+    const waited=await p.evaluate(`performance.now()-window.qaWaits[0].observed`); assert.ok(waited>=30000);
+    assert.equal(await p.evaluate(`qaLive.c.getSnapshot().canonicalRequired`),true); assert.equal(await p.evaluate(`qaLive.fixture.inspect().writes`),1);
+    assert.equal(await p.evaluate(`${p.button('保持した同じ本文・キーで再試行')}.disabled`),false); await p.width(); await p.screenshot('prepare-429-reconnected-retry-320.png');
+    await p.click('保持した同じ本文・キーで再試行'); await p.wait(`qaLive.c.getSnapshot().status==='prepared'`,'manual fixed prepare accepted');
+    assert.equal((await p.journal()).records[0].key,original.records[0].key); assert.equal(await p.evaluate('window.qaKeys.size'),1);
+    assert.equal(await p.evaluate(`qaLive.fixture.inspect().writes`),2); assert.equal(await p.evaluate(`qaLive.fixture.inspect().transactions.length`),0);
+    evidence.push({case:'prepare-429-reconnect-UNKNOWN-manual-retry',nativeOfflineOnline:true,waitedMs:waited,canonicalRequiredRetainedUntilResource:true,noAutomaticPost:true,sameOriginalKey:true,fixedBodyCoveredByControllerTests:true,onePreparationNoCredit:true}); await p.close();
   }
   const browser = await admin.send('Browser.getVersion');
   await writeFile(resolve(out, 'results.json'), JSON.stringify({ browser, evidence }, null, 2)); console.log(JSON.stringify({ browser, evidence }, null, 2));

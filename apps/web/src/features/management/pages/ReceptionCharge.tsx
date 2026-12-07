@@ -102,7 +102,8 @@ export function ReceptionChargePage({ event, actor }: { event: EventGuide; actor
       <p className="mg-note">{state.queryOnly ? '他タブ由来の古い記録を照会専用で保持しています。共有記録の消失は未成立を意味しません。自動ポーリングは止め、手動で元の要求を確認できます。' : '10秒未応答で確認中。前面・オンライン時に元キーGETを最初30秒は2秒、その後5秒間隔で照会します。2分後も未確認記録を残し、この手動照会を利用できます。'}</p>
       <div className="mg-charge-actions"><button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.confirm()}>元の要求の結果を照会</button>
         {state.recoveryRecord?.chargeId && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead} onClick={() => void controller.refresh()}>準備IDで正本を取得</button>}
-        {state.canRetry && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.retryOriginal()}>保持した同じ本文・キーで再試行</button>}
+        {state.canRetry && <button className="mg-button" type="button" disabled={!state.retryOriginalAllowed || !canRead || !!sendMessage} onClick={() => void controller.retryOriginal()}>保持した同じ本文・キーで再試行</button>}
+        {state.canonicalRequired && state.retryOriginalAllowed && <p className="mg-note">429を受けた同じ準備要求を、保持した本文・キーで手動再送できます。UNKNOWNは未成立の証明ではありません。新しい受付は停止中です。</p>}
         {state.canConfirmRejectedUnreceived && <button className="mg-button" type="button" disabled={disabled} onClick={() => void controller.confirmRejectedUnreceived()}>現金未受領を明示確認（最終拒否済み）</button>}
         {state.canAcknowledgeRejection && <button className="mg-button" type="button" disabled={state.busy || waiting || !canRead || state.canonicalRequired || state.cashConflict || !!state.storageError} onClick={() => void controller.acknowledgeRejection()}>{charge && ['SUCCEEDED', 'CANCELLED'].includes(charge.status) ? '既存の成立・取消結果を確認して終了' : '最終拒否と未受領を確認して続ける'}</button>}</div>
     </section>}
