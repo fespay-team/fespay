@@ -31,7 +31,11 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       await Promise.all([applyDevelopmentMigrations(db.adminUrl, db.appPassword, true), applyDevelopmentMigrations(db.adminUrl, db.appPassword, true)]);
       const manifest = JSON.parse(await readFile(new URL('../../../database/migrations/manifest.json',import.meta.url),'utf8'));
       assert.deepEqual((await owner.query('SELECT id FROM fespay_meta.migrations ORDER BY id')).rows.map(r=>r.id),manifest.map((m:{id:string})=>m.id));
-      assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")).rows[0].count), 55);
+      const businessSchema = await readFile(new URL('../../../docs/design/database/sql/initial-schema-draft.sql', import.meta.url), 'utf8');
+      const expectedTables = [...businessSchema.matchAll(/^CREATE TABLE ([a-z_]+) \(/gm)].map(match => match[1]);
+      expectedTables.push('account_deletions', 'profile_preservations');
+      const actualTables = await owner.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
+      assert.deepEqual(actualTables.rows.map(row => row.table_name), expectedTables.sort());
       assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='auth' AND table_name IN ('user','session','account','twoFactor','verification')")).rows[0].count), 5);
     });
     await t.test('recorded checksum drift refuses application', async () => {

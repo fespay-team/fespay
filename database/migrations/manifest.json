@@ -28,5 +28,10 @@
     "id": "0006-google-flows",
     "file": "database/migrations/0006-google-flows.sql",
     "sha256": "23b10d7c7db4883dfcc0c80bc2d86ff5d5e8b10358fd520781c7078844d0ff2f"
+  },
+  {
+    "id": "0007-account-deletions",
+    "file": "database/migrations/0007-account-deletions.sql",
+    "sha256": "c37494ab7d2eaae5c62ee7c6a1408ecce6c2ef9b46b9822e6f17daf43484f2c4"
   }
 ]
