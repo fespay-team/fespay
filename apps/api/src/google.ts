@@ -159,7 +159,7 @@ export async function claimGoogle(db: PoolClient, secret: string, state: string,
   const row = (
     await db.query(
       `UPDATE auth.google_flows SET phase='CLAIMED' WHERE state_hash=$1 AND binding=$2 AND phase='STARTED'
-    AND expires_at>clock_timestamp() RETURNING id,intent,return_path`,
+    AND expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM auth.preauth_retirements WHERE binding=$2) RETURNING id,intent,return_path`,
       [keyed(secret, 'google-state', state), binding],
     )
   ).rows[0];
@@ -236,7 +236,7 @@ export async function finishGoogle(
     await db.query('DELETE FROM auth.google_flows WHERE id=$1', [id]);
     return {
       location: flow.return_path,
-      cookies: (await issueSession(db, config.secret, account)).cookies,
+      cookies: (await issueSession(db, config.secret, account, binding)).cookies,
     };
   }
   if (flow.intent === 'REAUTHENTICATE' && identity?.userId !== actor?.userId) throw invalid();

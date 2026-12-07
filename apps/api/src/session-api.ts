@@ -285,6 +285,16 @@ export function createSessionApi(
     c.header('X-FesPay-Contract-Revision', '1');
     c.header('X-FesPay-Min-Write-Revision', '1');
   });
+  const retiredPreauth = (value: string) =>
+    inTransaction(
+      pool,
+      async (db) =>
+        !!(
+          await db.query('SELECT 1 FROM auth.preauth_retirements WHERE binding=$1', [
+            keyed(config.secret, 'preauth', value),
+          ])
+        ).rowCount,
+    );
   router.get('/v1/auth/context', async (c) => {
     query(c.req.raw, []);
     const authenticated = await withActor(c.req.raw.headers, async (_client, actor) =>
@@ -309,7 +319,7 @@ export function createSessionApi(
     let data = readPreauth(codec, old, now);
     const cookies: string[] = [];
     let value = old;
-    if (!data) {
+    if (!data || (old && (await retiredPreauth(old)))) {
       data = { expires: now + CONTEXT_LIFETIME, nonce: randomBytes(32).toString('base64url') };
       value = codec.sign('preauth-v1', data);
       cookies.push(setCookie(PREAUTH_COOKIE, value, data.expires, now));
@@ -457,7 +467,7 @@ export function createSessionApi(
       throw new ApiError('VALIDATION_ERROR', 422);
     return Number(revision);
   }
-  function preauthWrite(request: Request, current = false) {
+  async function preauthWrite(request: Request, current = false) {
     query(request, []);
     const revision = checkWriteHeaders(request.headers);
     const preauth = cookie(request.headers, PREAUTH_COOKIE);
@@ -469,6 +479,7 @@ export function createSessionApi(
     )
       throw new ApiError('CSRF_INVALID', 403);
     if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    if (await retiredPreauth(preauth!)) throw new ApiError('CSRF_INVALID', 403);
     return preauth!;
   }
   for (const [path, purpose, consume] of [
@@ -479,7 +490,7 @@ export function createSessionApi(
   ] as const) {
     router.post('/v1/auth/email/' + path, async (c) => {
       const body = await readJson(c.req.raw);
-      preauthWrite(c.req.raw);
+      await preauthWrite(c.req.raw);
       if (consume) await consumeMail(pool, config.secret, purpose, body);
       else await requestMail(pool, config.secret, purpose, body);
       return c.json({ accepted: true, checked_at: new Date().toISOString() }, consume ? 200 : 202);
@@ -547,7 +558,7 @@ export function createSessionApi(
   router.post('/v1/auth/google/start', async (c) => {
     const input = parse(startInput, await readJson(c.req.raw));
     if (input.intent === 'LOGIN') {
-      const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+      const binding = keyed(config.secret, 'preauth', await preauthWrite(c.req.raw));
       const result = await inTransaction(pool, (db) => startGoogle(db, config, input, binding));
       if (result instanceof ApiError) throw result;
       return response(result);
@@ -614,14 +625,14 @@ export function createSessionApi(
   );
   router.post('/v1/auth/email/login', async (c) => {
     const body = await readJson(c.req.raw);
-    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw));
+    const binding = keyed(config.secret, 'preauth', await preauthWrite(c.req.raw));
     const result = await emailLogin(pool, config.secret, binding, body);
     if (result.session) return response(result.session.body, result.session.cookies);
     return response(result.challenge, [], 202);
   });
   router.post('/v1/auth/login-challenges/:id/complete', async (c) => {
     const proof = parse(proofSchema, await readJson(c.req.raw));
-    const binding = keyed(config.secret, 'preauth', preauthWrite(c.req.raw)),
+    const binding = keyed(config.secret, 'preauth', await preauthWrite(c.req.raw)),
       id = parse(z.uuid(), c.req.param('id'));
     const result = await inTransaction(pool, async (db) => {
       const actor = (
@@ -640,7 +651,7 @@ export function createSessionApi(
       const denied = await verifyFactor(db, config.secret, actor.id, actor.auth_user_ref, proof);
       if (denied) return denied;
       await db.query('DELETE FROM auth.login_challenges WHERE id=$1', [id]);
-      return issueSession(db, config.secret, actor.id);
+      return issueSession(db, config.secret, actor.id, binding);
     });
     if (result instanceof ApiError) throw result;
     return response(result.body, result.cookies);
@@ -677,7 +688,7 @@ export function createSessionApi(
   router.post('/v1/auth/email/register', async (c) => {
     const request = c.req.raw;
     const body = await readJson(request);
-    preauthWrite(request, true);
+    await preauthWrite(request, true);
     await registerEmail(body, requestIds.get(request)!);
     return c.json({ accepted: true, checked_at: new Date().toISOString() }, 202);
   });

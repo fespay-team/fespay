@@ -38,5 +38,10 @@
     "id": "0008-account-email-change",
     "file": "database/migrations/0008-account-email-change.sql",
     "sha256": "9e8c6d54be6f59e9c4ad90e4305bcc301b42b28c4356d9b673adc4824f06612d"
+  },
+  {
+    "id": "0009-preauth-retirements",
+    "file": "database/migrations/0009-preauth-retirements.sql",
+    "sha256": "ea316ccf8316a0b5c4a42434c47c893a39845f79a51d219eb94a3f345cbb5091"
   }
 ]
