@@ -28,5 +28,20 @@
     "id": "0006-google-flows",
     "file": "database/migrations/0006-google-flows.sql",
     "sha256": "23b10d7c7db4883dfcc0c80bc2d86ff5d5e8b10358fd520781c7078844d0ff2f"
+  },
+  {
+    "id": "0007-account-deletions",
+    "file": "database/migrations/0007-account-deletions.sql",
+    "sha256": "c37494ab7d2eaae5c62ee7c6a1408ecce6c2ef9b46b9822e6f17daf43484f2c4"
+  },
+  {
+    "id": "0008-account-email-change",
+    "file": "database/migrations/0008-account-email-change.sql",
+    "sha256": "9e8c6d54be6f59e9c4ad90e4305bcc301b42b28c4356d9b673adc4824f06612d"
+  },
+  {
+    "id": "0009-preauth-retirements",
+    "file": "database/migrations/0009-preauth-retirements.sql",
+    "sha256": "ea316ccf8316a0b5c4a42434c47c893a39845f79a51d219eb94a3f345cbb5091"
   }
 ]
