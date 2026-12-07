@@ -41,6 +41,10 @@ services:
       PORT: 3000
       APP_ORIGIN: ${APP_ORIGIN:?Required}
       DATABASE_URL: postgresql://fespay_app:${FESPAY_APP_PASSWORD:?Required}@db:5432/${FESPAY_DATABASE:?Required}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Required}
     networks: [frontend, database]
     depends_on:

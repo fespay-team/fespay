@@ -5,6 +5,8 @@ import type { Config } from './config.js';
 import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
 import { createEmailRegistration } from './email-registration.js';
+import { requestMail, consumeMail } from './email-actions.js';
+import { RateLimit } from './auth-db.js';
 import { listIdentities } from './identity-list.js';
 import {
   cookie,
@@ -218,6 +220,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       {
         status: failure.status,
         headers: {
+          ...(failure instanceof RateLimit && { 'Retry-After': String(failure.seconds) }),
           'Content-Type': 'application/json',
           'Cache-Control': 'no-store',
           'X-FesPay-Contract-Revision': '1',
@@ -391,9 +394,7 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       throw new ApiError('VALIDATION_ERROR', 422);
     return Number(revision);
   }
-  router.post('/v1/auth/email/register', async (c) => {
-    const request = c.req.raw;
-    const body = await readJson(request);
+  function preauthWrite(request: Request, current = false) {
     query(request, []);
     const revision = checkWriteHeaders(request.headers);
     const preauth = cookie(request.headers, PREAUTH_COOKIE);
@@ -404,7 +405,25 @@ export function createSessionApi(config: Config, auth: ReturnType<typeof createA
       !validCsrf(codec, request.headers.get('X-CSRF-Token'), 'preauth:' + preauth, now)
     )
       throw new ApiError('CSRF_INVALID', 403);
-    if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    return preauth!;
+  }
+  for (const [path, purpose, consume] of [
+    ['verification-requests','VERIFY',false], ['verify','VERIFY',true],
+    ['password-reset-requests','RESET',false], ['password-reset','RESET',true],
+  ] as const) {
+    router.post('/v1/auth/email/' + path, async c => {
+      const body = await readJson(c.req.raw);
+      preauthWrite(c.req.raw);
+      if (consume) await consumeMail(pool,config.secret,purpose,body);
+      else await requestMail(pool,config.secret,purpose,body);
+      return c.json({ accepted: true, checked_at: new Date().toISOString() }, consume ? 200 : 202);
+    });
+  }
+  router.post('/v1/auth/email/register', async (c) => {
+    const request = c.req.raw;
+    const body = await readJson(request);
+    preauthWrite(request,true);
     await registerEmail(body, requestIds.get(request)!);
     return c.json({ accepted: true, checked_at: new Date().toISOString() }, 202);
   });

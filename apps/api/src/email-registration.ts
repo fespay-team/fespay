@@ -9,15 +9,16 @@ import { ApiError } from './http-input.js';
 
 const registrationTermsVersion = '1';
 const commonPasswords = new Set(dictionary['passwords-common']);
-const registration = z.strictObject({
-  email: z.email().max(254),
-  password: z.string().refine(value => {
+export const newPassword = z.string().refine(value => {
     const length = [...value].length;
     return (
       length >= 15 && length <= 128 &&
       !commonPasswords.has(value.toLowerCase()) && !/^(.)\1+$/su.test(value)
     );
-  }),
+  });
+const registration = z.strictObject({
+  email: z.email().max(254),
+  password: newPassword,
   display_name: z.string().regex(/^[^\x00-\x1f\x7f]+$/u).refine(value => [...value].length <= 40),
   terms_version: z.string().regex(/^[1-9][0-9]*$/),
   accepted: z.literal(true),
@@ -64,8 +65,11 @@ export function createEmailRegistration(auth: ReturnType<typeof createAuth>, poo
         await sql`INSERT INTO public.audit(id, action, target_type, target_id, safe_changes, request_id)
           VALUES (gen_random_uuid(), 'EMAIL_REGISTRATION_ACCEPTED', 'ACCOUNT', ${id},
                   ${JSON.stringify({ terms_version, accepted: true })}::jsonb, ${requestId})`.execute(tx);
+        const job = randomUUID();
         await sql`INSERT INTO public.outbox(id, aggregate_type, aggregate_id, event_type, payload)
-          VALUES (gen_random_uuid(), 'ACCOUNT', ${id}, 'EMAIL_VERIFICATION_REQUESTED', '{}')`.execute(tx);
+          VALUES (${job}, 'ACCOUNT', ${id}, 'EMAIL_VERIFICATION_REQUESTED', '{}')`.execute(tx);
+        await sql`INSERT INTO auth.mail_actions(job_id,account_id,email,purpose,expires_at)
+          VALUES (${job},${id},${email},'VERIFY',clock_timestamp()+interval '24 hours')`.execute(tx);
       });
     } catch (error) {
       if (error instanceof ExistingProfile) return;
