@@ -539,9 +539,40 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grantId]);
     });
 
+    const chargeQueryPath = (chargeId: string) => `/v1/events/${eventId}/charges/${chargeId}`;
+    const assertInvestigationConflict = (result: Awaited<ReturnType<typeof call>>, chargeId: string) => {
+      assert.equal(result.response.status, 409);
+      assert.equal(result.data.code, 'INVALID_STATE');
+      assert.equal(result.data.retryable, false);
+      assert.deepEqual(result.data.current_state_or_query, {
+        resource_id: chargeId,
+        status: 'INVESTIGATING',
+        query_path: chargeQueryPath(chargeId),
+      });
+    };
+    const moneyState = async () => (await owner.query(
+      `SELECT available_amount::text,held_amount::text,refund_only_amount::text,version::text,
+              (SELECT count(*)::int FROM public.transactions WHERE event_id=$2) AS transactions,
+              (SELECT count(*)::int FROM public.ledger_entries WHERE event_id=$2) AS ledger_entries
+         FROM public.wallets WHERE id=$1`,
+      [walletId, eventId],
+    )).rows[0];
+    const investigationState = async (id: string, key: string) => (await owner.query(
+      `SELECT
+         (SELECT to_jsonb(co) FROM public.cash_operations co WHERE co.id=$1) AS charge,
+         (SELECT jsonb_agg(cc ORDER BY cc.id) FROM public.cash_cases cc WHERE cc.cash_operation_id=$1) AS cases,
+         (SELECT jsonb_agg(a ORDER BY a.id) FROM public.audit a
+           WHERE a.target_id=$1 AND a.action='CHARGE_INVESTIGATING') AS audit,
+         (SELECT jsonb_agg(o ORDER BY o.id) FROM public.outbox o
+           WHERE o.aggregate_id=$1 AND o.event_type='CHARGE_INVESTIGATING') AS outbox,
+         (SELECT to_jsonb(k) FROM public.idempotency_keys k
+           WHERE k.scope='EVENT' AND k.event_id=$2 AND k.actor_account_id=$3
+             AND k.operation='completeCharge' AND k.key=$4) AS saved`,
+      [id, eventId, operatorId, key],
+    )).rows[0];
+
     for (const stop of ['window', 'service', 'event', 'shop'] as const) {
       await t.test(`received cash is recorded once when intake stops (${stop})`, async () => {
-        const priorBalance = (await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount;
         const shopId = stop === 'shop' ? randomUUID() : null;
         const activeGrant = shopId ? randomUUID() : grantId;
         if (shopId) {
@@ -582,37 +613,60 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
           assert.equal(newPreparation.response.status, 409);
           const mismatched = await call('POST', path, { ...body, amount: '351' }, { 'Idempotency-Key': randomUUID() });
           assert.equal(mismatched.response.status, 409);
-          assert.equal((await owner.query('SELECT status FROM public.cash_operations WHERE id=$1', [chargeId])).rows[0].status, 'PREPARED');
+          const before = await investigationState(chargeId, key);
+          const moneyBefore = await moneyState();
+          assert.equal(before.charge.status, 'PREPARED');
+          assert.equal(before.cases, null);
+          assert.equal(before.audit, null);
+          assert.equal(before.outbox, null);
+          assert.equal(before.saved, null);
           const denied = await call('POST', path, body, headers);
-          assert.equal(denied.response.status, 409);
-          assert.equal(denied.data.code, 'INVALID_STATE');
-          assert.equal(denied.data.current_state_or_query.status, 'INVESTIGATING');
-          assert.equal((await call('POST', path, body, headers)).response.status, 409);
+          assertInvestigationConflict(denied, chargeId);
+          const afterFirst = await investigationState(chargeId, key);
+          assert.equal(afterFirst.charge.status, 'INVESTIGATING');
+          assert.equal(afterFirst.charge.cash_received_confirmed, true);
+          assert.equal(afterFirst.charge.transaction_id, null);
+          assert.equal(afterFirst.cases.length, 1);
+          assert.equal(afterFirst.cases[0].status, 'INVESTIGATING');
+          assert.equal(afterFirst.cases[0].cash_fact, 'RECEIVED');
+          assert.equal(afterFirst.cases[0].db_outcome, 'NOT_COMMITTED');
+          assert.equal(afterFirst.audit.length, 1);
+          assert.equal(afterFirst.outbox.length, 1);
+          assert.equal(afterFirst.saved.status, 'REJECTED');
+          assert.equal(afterFirst.saved.rejection_code, 'INVALID_STATE');
+          assert.equal(afterFirst.saved.result_kind, 'CHARGE');
+          assert.equal(afterFirst.saved.result_resource_id, chargeId);
+          assert.deepEqual(await moneyState(), moneyBefore);
+
+          const replay = await call('POST', path, body, headers);
+          assertInvestigationConflict(replay, chargeId);
+          assert.equal(replay.data.message, denied.data.message);
+          assert.match(replay.data.request_id, /^[0-9a-f-]{36}$/i);
+          assert.notEqual(replay.data.request_id, denied.data.request_id);
+          assert.deepEqual(await investigationState(chargeId, key), afterFirst);
+          assert.deepEqual(await moneyState(), moneyBefore);
           assert.deepEqual(await businessActivity(), activityBefore);
-          const operation = (await owner.query('SELECT status,cash_received_confirmed,transaction_id FROM public.cash_operations WHERE id=$1', [chargeId])).rows[0];
-          assert.deepEqual(operation, { status: 'INVESTIGATING', cash_received_confirmed: true, transaction_id: null });
-          const cases = (await owner.query('SELECT status,cash_fact,db_outcome FROM public.cash_cases WHERE cash_operation_id=$1', [chargeId])).rows;
-          assert.deepEqual(cases, [{ status: 'INVESTIGATING', cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }]);
-          const journal = (await owner.query(
-            `SELECT (SELECT count(*)::int FROM public.audit WHERE target_id=$1 AND action='CHARGE_INVESTIGATING') AS audit,
-                    (SELECT count(*)::int FROM public.outbox WHERE aggregate_id=$1 AND event_type='CHARGE_INVESTIGATING') AS outbox`,
-            [chargeId],
-          )).rows[0];
-          assert.deepEqual(journal, { audit: 1, outbox: 1 });
-          const saved = (await owner.query(
-            `SELECT status,rejection_code,result_resource_id FROM public.idempotency_keys WHERE event_id=$1 AND operation='completeCharge' AND key=$2`,
-            [eventId, key],
-          )).rows[0];
-          assert.deepEqual(saved, { status: 'REJECTED', rejection_code: 'INVALID_STATE', result_resource_id: chargeId });
-          assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, priorBalance);
-          assert.equal((await owner.query('SELECT count(*)::int AS n FROM public.transactions WHERE origin_id=$1', [chargeId])).rows[0].n, 0);
 
           const recovered = await lookup();
           assert.equal(recovered.response.status, 200);
           assert.deepEqual(recovered.data.rejection, { code: 'INVALID_STATE', message: '要求は確定的に拒否されました。' });
           if (shopId) {
+            await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [activeGrant]);
+            const revokedReplay = await call('POST', path, body, headers);
+            assert.equal(revokedReplay.response.status, 403);
+            assert.equal(revokedReplay.data.current_state_or_query, undefined);
+            assert.equal(JSON.stringify(revokedReplay.data).includes(afterFirst.cases[0].id), false);
+            assert.equal(JSON.stringify(revokedReplay.data).includes(chargeId), false);
+            assert.deepEqual(await investigationState(chargeId, key), afterFirst);
+            assert.deepEqual(await moneyState(), moneyBefore);
+            await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [activeGrant]);
+
             // Existing rejected keys with no target cannot be authorized against a single shop.
             await owner.query('UPDATE public.idempotency_keys SET result_resource_id=NULL WHERE event_id=$1 AND key=$2', [eventId, key]);
+            const legacyReplay = await call('POST', path, body, headers);
+            assert.equal(legacyReplay.response.status, 409);
+            assert.equal(legacyReplay.data.code, 'INVALID_STATE');
+            assert.equal(legacyReplay.data.current_state_or_query, undefined);
             assert.equal((await lookup()).response.status, 403);
             // The same rule applies to pending records that have no resource yet.
             await owner.query(
@@ -711,10 +765,16 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(unavailable.response.status, 503);
       assert.equal(unavailable.data.code, 'DEPENDENCY_UNAVAILABLE');
       const id = prepared.data.charge_id;
-      const received = await call('POST', `/v1/events/${eventId}/charges/${id}/complete`,
-        { expected_version: prepared.data.version, amount: '300', cash_received_confirmed: true }, { 'Idempotency-Key': randomUUID() });
-      assert.equal(received.response.status, 409);
-      assert.equal(received.data.current_state_or_query.status, 'INVESTIGATING');
+      const key = randomUUID();
+      const complete = () => call('POST', `${chargeQueryPath(id)}/complete`,
+        { expected_version: prepared.data.version, amount: '300', cash_received_confirmed: true }, { 'Idempotency-Key': key });
+      const moneyBefore = await moneyState();
+      assertInvestigationConflict(await complete(), id);
+      assert.deepEqual(await moneyState(), moneyBefore);
+      const afterFirst = await investigationState(id, key);
+      assertInvestigationConflict(await complete(), id);
+      assert.deepEqual(await investigationState(id, key), afterFirst);
+      assert.deepEqual(await moneyState(), moneyBefore);
       assert.deepEqual((await owner.query(
         'SELECT cash_fact,db_outcome FROM public.cash_cases WHERE cash_operation_id=$1', [id])).rows,
         [{ cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }]);

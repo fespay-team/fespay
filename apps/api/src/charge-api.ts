@@ -268,14 +268,14 @@ export function createChargeApi(options: {
       [id, eventId, actor.accountId, operation, idempotencyKey, requestHash],
     );
     const saved = (await client.query(
-      `SELECT id,request_hash,status,result_resource_id,rejection_code
+      `SELECT id,request_hash,status,result_kind,result_resource_id,rejection_code
          FROM public.idempotency_keys
         WHERE scope='EVENT' AND event_id=$1 AND actor_account_id=$2 AND operation=$3 AND key=$4 FOR UPDATE`,
       [eventId, actor.accountId, operation, idempotencyKey],
     )).rows[0];
     if (!saved) throw new ApiError('DB_UNAVAILABLE', 503, true);
     if (!Buffer.from(saved.request_hash).equals(requestHash)) throw conflict('IDEMPOTENCY_CONFLICT');
-    return saved as { id: string; status: string; result_resource_id: string | null; rejection_code: string | null };
+    return saved as { id: string; status: string; result_kind: string | null; result_resource_id: string | null; rejection_code: string | null };
   }
 
   function assertBody(body: Record<string, unknown>, required: string[], allowed = required) {
@@ -521,6 +521,20 @@ export function createChargeApi(options: {
     return result;
   });
 
+  function investigationConflict(request: Request, eventId: string, chargeId: string, status: string) {
+    return send({
+      code: 'INVALID_STATE',
+      message: '現在チャージを受け付けていません。現金調査を確認してください。',
+      request_id: options.requestId(request),
+      retryable: false,
+      current_state_or_query: {
+        resource_id: chargeId,
+        status,
+        query_path: `/v1/events/${eventId}/charges/${chargeId}`,
+      },
+    }, 409);
+  }
+
   router.post('/v1/events/:event_id/charges/:charge_id/complete', async (c) => {
     const eventId = pathId(c.req.param('event_id'));
     const chargeId = pathId(c.req.param('charge_id'));
@@ -538,7 +552,12 @@ export function createChargeApi(options: {
       let initial = await loadCharge(client, eventId, chargeId);
       await currentReadPermission(client, eventId, actor, initial);
       if (saved.status === 'SUCCEEDED') return send(dto(initial, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
-      if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+      if (saved.status === 'REJECTED') {
+        if (saved.rejection_code === 'INVALID_STATE' && saved.result_kind === 'CHARGE' && saved.result_resource_id === initial.id) {
+          return investigationConflict(c.req.raw, eventId, initial.id, initial.status);
+        }
+        throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+      }
       requireActiveActor(actor);
       const auth = await lockCashPermission(client, eventId, actor, initial.shop_id);
       if (initial.operator_account_id !== actor.accountId) throw forbidden();
@@ -605,17 +624,7 @@ export function createChargeApi(options: {
             WHERE id=$1 AND status='PENDING'`,
           [saved.id, now, chargeId],
         );
-        return send({
-          code: 'INVALID_STATE',
-          message: '現在チャージを受け付けていません。現金調査を確認してください。',
-          request_id: options.requestId(c.req.raw),
-          retryable: false,
-          current_state_or_query: {
-            resource_id: chargeId,
-            status: state,
-            query_path: `/v1/events/${eventId}/charges/${chargeId}`,
-          },
-        }, 409);
+        return investigationConflict(c.req.raw, eventId, chargeId, state);
       }
       if (!member || BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict();
       const transactionId = randomUUID();
