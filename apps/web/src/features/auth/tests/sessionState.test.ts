@@ -69,7 +69,27 @@ test('rechecking drops the old session immediately; a 401 requires context valid
   await controller.refresh();
   const recovered = controller.getSnapshot();
   assert.ok(recovered.status === 'ready' && recovered.context.authentication_stage === 'ANONYMOUS');
+  assert.ok(!recovered.session && recovered.loginRequired);
   assert.equal(calls, 2);
+});
+
+test('only a confirmed loss of sign-in prompts an anonymous visitor to log in again', async () => {
+  let context: AuthContext = anonymous;
+  const controller = createAuthController({
+    getContext: async () => context,
+    getMySession: async () => testSession(checked),
+  });
+  await controller.refresh();
+  assert.equal('loginRequired' in controller.getSnapshot(), false);
+  context = authenticated;
+  await controller.refresh();
+  controller.invalidate();
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
+  context = anonymous;
+  await controller.refresh();
+  const next = controller.getSnapshot();
+  assert.ok(next.status === 'ready' && !next.session && next.loginRequired);
+  assert.equal(next.context.authentication_stage, 'ANONYMOUS');
 });
 
 test('a body received after its session lifetime is exhausted is not displayed', async () => {

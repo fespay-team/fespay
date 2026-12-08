@@ -40,6 +40,7 @@ export type AuthState =
       expiresAt: number;
       challengeExpiresAt?: number;
       session?: never;
+      loginRequired?: true;
     }
   | {
       status: 'ready';

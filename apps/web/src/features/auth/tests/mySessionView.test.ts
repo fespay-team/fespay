@@ -20,16 +20,35 @@ const render = (state: AuthState) => renderToStaticMarkup(
   createElement(AuthStatus, { state, retry: async () => {}, hasForm: false }),
 );
 
-test('authenticated account view distinguishes both deadlines and formats the server times in Japan time', () => {
+test('authenticated account view shows only the owner information, without session times or recovery actions', () => {
   const html = render({ status: 'ready', context, session, expiresAt: 1000 });
   assert.match(html, /デモ利用者/);
   assert.match(html, /visitor@example\.test/);
   assert.match(html, /メール確認<\/dt><dd>確認済み/);
-  assert.match(html, /操作がない場合の有効期限/);
-  assert.match(html, /操作の有無にかかわらない最終期限/);
-  for (const time of [session.idleExpiresAt, session.absoluteExpiresAt, checked]) assert.ok(html.includes(time));
-  assert.match(html, /2026\/12\/09 1:23:42/); // 16:23 UTC is the next day in Japan.
+  assert.match(html, /アカウントの状態<\/dt><dd>有効/);
+  assert.doesNotMatch(html, /<time\b|datetime=|<button\b|現在のセッション|期限|確認日時|日本時間|2026[/-]/i);
+  for (const value of [session.idleExpiresAt, session.absoluteExpiresAt, session.checkedAt]) {
+    assert.ok(!html.includes(value));
+  }
   assert.doesNotMatch(html, /never-render-this|[0-9a-f]{8}-[0-9a-f]{4}-|MFA/i);
+});
+
+test('an unverified context offers continuation without claiming that the login expired', () => {
+  const html = render({ status: 'stale' });
+  assert.match(html, /<button[^>]*>続ける<\/button>/);
+  assert.doesNotMatch(html, /ログインし直す|失効|メールアドレス|デモ利用者/);
+});
+
+test('a 401 offers a way back to login; ordinary failures and rate limits do not', () => {
+  const markup = (kind: Parameters<typeof authIssue>[0], retryAt?: number) =>
+    render({ status: 'error', issue: authIssue(kind, retryAt) });
+  assert.match(markup('unauthorized'), /<button[^>]*>ログインし直す<\/button>/);
+  for (const kind of ['network', 'unavailable', 'forbidden'] as const) {
+    const html = markup(kind);
+    assert.match(html, /<button[^>]*>認証状態を再確認<\/button>/);
+    assert.doesNotMatch(html, /ログインし直す/);
+  }
+  assert.match(markup('rate_limited', performance.now() + 60_000), /<button[^>]*disabled[^>]*>\d+秒後/);
 });
 
 test('before session completion and after failure no personal data or login confirmation is shown', () => {

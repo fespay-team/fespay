@@ -17,7 +17,11 @@ export function AuthApp({ adapter = liveAdapter }: { adapter?: AuthAdapter }) {
     <AuthLayout>
       <AuthStatus state={state} retry={refresh} hasForm={view === 'editing' || view === 'checking'} />
       {view !== 'discard' && (
-        <AuthFormPreview view={view} recheck={state.status === 'stale' ? refresh : undefined} />
+        <AuthFormPreview
+          view={view}
+          recheck={state.status === 'stale' ? refresh : undefined}
+          loginRequired={state.status === 'ready' && !state.session && state.loginRequired}
+        />
       )}
     </AuthLayout>
   );

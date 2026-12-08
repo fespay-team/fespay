@@ -12,6 +12,7 @@ interface Props {
 
 export function AuthStatus({ state, retry, hasForm }: Props) {
   let content: ReactNode;
+  let action: string | undefined;
   switch (state.status) {
     case 'loading':
     case 'session-loading':
@@ -25,20 +26,17 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
       content = <RetryNotice issue={state.issue} retry={retry} />;
       break;
     case 'stale':
-      content = (
-        <AuthNotice title="認証状態の再確認が必要です">続けるには認証状態を再確認してください。</AuthNotice>
-      );
+      content = <AuthNotice title="続ける前にログイン状態の確認が必要です" />;
+      action = '続ける';
       break;
     case 'ready':
       if (state.context.authentication_stage === 'ANONYMOUS') return null;
-      content = state.session ? (
-        <>
-          <AuthNotice kind="success" title="ログイン済みです" />
-          <MySessionDetails session={state.session} />
-        </>
-      ) : (
-        <AuthNotice title="追加認証が必要です">ログインはまだ完了していません。追加認証の画面は準備中です。</AuthNotice>
-      );
+      if (state.session) {
+        content = <MySessionDetails session={state.session} />;
+      } else {
+        content = <AuthNotice title="追加認証が必要です">ログインはまだ完了していません。追加認証の画面は準備中です。</AuthNotice>;
+        action = '認証状態を再確認';
+      }
       break;
   }
 
@@ -46,13 +44,13 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
     <div className="auth-state">
       {!hasForm && <h1>アカウント</h1>}
       {content}
-      {(state.status === 'stale' || state.status === 'ready') && (
+      {action && (
         <button
           type="button"
           className={state.status === 'stale' ? 'auth-button' : 'auth-button auth-button--secondary'}
           onClick={() => void retry()}
         >
-          認証状態を再確認
+          {action}
         </button>
       )}
     </div>

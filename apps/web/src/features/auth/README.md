@@ -1,6 +1,6 @@
 # 利用者認証画面の基盤
 
-[Issue #28](https://github.com/fespay-team/fespay/issues/28)の共通レイアウト、入力・エラー表示、認証文脈管理と本人セッション表示を担当する。通常入口は[main.tsx](../../main.tsx)から`AuthApp`を表示する。`getAuthContext`で認証済みと確認したときだけ`getMySession`を呼び、本人情報と2種類の有効期限を表示する。
+[Issue #28](https://github.com/fespay-team/fespay/issues/28)の共通レイアウト、入力・エラー表示、認証文脈管理と本人セッション表示を担当する。通常入口は[main.tsx](../../main.tsx)から`AuthApp`を表示する。`getAuthContext`で認証済みと確認したときだけ`getMySession`を呼び、本人情報を表示する。無操作期限・最終期限・確認日時は、画面に出さず有効性の判定に使う。
 
 ## 構成
 
@@ -12,7 +12,7 @@
 - [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
 - [api.ts](api.ts)：認証文脈と本人セッションの同一Origin・Cookie・no-storeのGET、およびタイムアウト。
 - [parseAuthContext.ts](parseAuthContext.ts) / [mySession.ts](mySession.ts)：OpenAPI応答の検証。本人セッションからは画面で使う項目だけを取り出す。
-- [readAuthState.ts](readAuthState.ts) / [MySessionDetails](components/MySessionDetails.tsx)：本人照会の順序と表示期限の判定、日本時間での表示。両方の取得が成功する前に本人情報は出さない。
+- [readAuthState.ts](readAuthState.ts) / [MySessionDetails](components/MySessionDetails.tsx)：本人照会の順序・期限判定と、確認できたアカウント情報の表示。再確認が必要なときは個人情報を隠して「続ける」と案内し、401後は「ログインし直す」から認証状態を確認する。未ログインが確定したらログインフォームを表示する。
 - [controller.ts](controller.ts) / [useAuth.ts](useAuth.ts)：3段階の認証文脈、要求世代、CSRF文脈期限・challenge期限、前面復帰、429待機。
 - [styles](styles/)：共通設定、レイアウト、入力、ボタン、通知のCSS。画面は白背景・青いボタンの1列構成。
 - [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。

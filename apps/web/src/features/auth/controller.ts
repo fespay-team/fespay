@@ -16,6 +16,8 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let generation = 0;
   let pending: AbortController | undefined;
   let rateLimit: AuthIssue | undefined;
+  // Remember only that sign-in may be needed, never the previous account or its dates.
+  let promptOnNextAnonymous = false;
   const listeners = new Set<() => void>();
   const publish = (next: AuthState) => { state = next; listeners.forEach(listener => listener()); };
   return {
@@ -34,13 +36,22 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       publish(unverified('loading', state));
       try {
         const next = await readAuthState(adapter, controller.signal, now, expiresAt => {
+          promptOnNextAnonymous = true;
           publish({ status: 'session-loading', expiresAt });
         });
-        if (request === generation && !controller.signal.aborted) publish(next);
+        if (request !== generation || controller.signal.aborted) return;
+        if (next.status === 'ready' && !next.session) {
+          const showLoginPrompt = promptOnNextAnonymous && next.context.authentication_stage === 'ANONYMOUS';
+          promptOnNextAnonymous = false;
+          publish(showLoginPrompt ? { ...next, loginRequired: true } : next);
+        } else {
+          publish(next);
+        }
       } catch (error) {
         if (request !== generation || controller.signal.aborted) return;
         const issue = error instanceof AuthRequestError ? error.issue : authIssue('network');
         if (issue.kind === 'rate_limited') rateLimit = issue;
+        if (issue.kind === 'unauthorized') promptOnNextAnonymous = true;
         publish({ status: 'error', issue });
       } finally {
         if (request === generation) pending = undefined;
