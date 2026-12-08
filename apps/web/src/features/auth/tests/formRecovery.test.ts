@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AuthFormPreview } from '../AuthFormPreview';
+import { authIssue, AuthRequestError } from '../authIssues';
+import type { AuthContext } from '../contracts';
+import { createAuthController } from '../controller';
+import { formViewFor, isSubmitKey } from '../formRecovery';
+
+const context = {
+  csrf_token: 'dummy',
+  checked_at: '2026-12-07T00:00:00Z',
+  expires_at: '2026-12-07T00:30:00Z',
+} as const;
+
+test('a 503 suspends the form; even a pending retry must not show the draft until anonymous is confirmed', async () => {
+  const anonymous: AuthContext = { ...context, authentication_stage: 'ANONYMOUS', authenticated: false };
+  let fail = false;
+  const controller = createAuthController({ async getContext() {
+    if (fail) throw new AuthRequestError(authIssue('unavailable'));
+    return anonymous;
+  } });
+  const view = () => formViewFor(controller.getSnapshot());
+
+  await controller.refresh();
+  assert.equal(view(), 'editing');
+  controller.invalidate();
+  assert.equal(view(), 'checking');
+  fail = true;
+  const recheck = controller.refresh();
+  assert.equal(view(), 'checking');
+  await recheck;
+  assert.equal(view(), 'draft-only');
+  assert.equal(renderToStaticMarkup(createElement(AuthFormPreview, { view: 'draft-only' })), '');
+  fail = false;
+  const retry = controller.refresh();
+  assert.equal(view(), 'draft-only');
+  await retry;
+  assert.equal(view(), 'editing');
+});
+
+test('a credential failure or a different authentication stage discards the entire draft', () => {
+  for (const kind of ['unauthorized', 'forbidden', 'invalid_response', 'challenge_expired'] as const) {
+    assert.equal(formViewFor({ status: 'error', issue: authIssue(kind) }), 'discard');
+  }
+  const authenticated: AuthContext = { ...context, authentication_stage: 'AUTHENTICATED', authenticated: true };
+  const challenge: AuthContext = {
+    ...context, authentication_stage: 'LOGIN_CHALLENGE', authenticated: false,
+    login_challenge: { challenge_id: '00000000-0000-4000-8000-000000000001', methods: ['TOTP'], expires_at: context.expires_at },
+  };
+  for (const current of [authenticated, challenge]) {
+    assert.equal(formViewFor({ status: 'ready', context: current, expiresAt: 100 }), 'discard');
+  }
+});
+
+test('background verification leaves editing fields enabled and blocks submission and mode changes', () => {
+  const html = renderToStaticMarkup(createElement(AuthFormPreview, { view: 'checking' }));
+  assert.doesNotMatch(html, /<(?:fieldset|input)\b[^>]*\bdisabled/);
+  assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
+  assert.match(html, /<button[^>]*disabled[^>]*>新規登録<\/button>/);
+});
+
+test('only a submit Enter is blocked during recheck, not Enter accepting an IME candidate', () => {
+  const enter = { key: 'Enter', isComposing: false, keyCode: 13 };
+  assert.equal(isSubmitKey(enter), true);
+  assert.equal(isSubmitKey({ ...enter, isComposing: true }), false);
+  assert.equal(isSubmitKey({ ...enter, keyCode: 229 }), false);
+  assert.equal(isSubmitKey({ ...enter, key: 'Tab', keyCode: 9 }), false);
+});
