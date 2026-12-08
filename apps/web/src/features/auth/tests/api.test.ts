@@ -59,6 +59,12 @@ test('invalid calendar dates cannot be normalized into a valid authentication li
     expires_at: '2026-03-03T00:00:00Z' }), isIssue('invalid_response'));
 });
 
+test('the opaque CSRF token length is measured in Unicode code points, as in OpenAPI', () => {
+  const atLimit = '🔑'.repeat(1024);
+  assert.equal(parseAuthContext({ ...anonymous(), csrf_token: atLimit }).csrf_token, atLimit);
+  assert.throws(() => parseAuthContext({ ...anonymous(), csrf_token: atLimit + 'x' }), isIssue('invalid_response'));
+});
+
 test('the live adapter reads only the same-origin public context with credentials and no cache', async () => {
   let observed: { input: RequestInfo | URL; init?: RequestInit } | undefined;
   const fetcher: typeof fetch = async (input, init) => {

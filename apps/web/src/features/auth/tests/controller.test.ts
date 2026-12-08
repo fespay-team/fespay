@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { authIssue, AuthRequestError } from '../api';
+import { createAuthAdapter } from '../api';
+import { authIssue, AuthRequestError } from '../authIssues';
 import { createAuthController } from '../controller';
 import type { AuthAdapter, AuthContext, AuthState } from '../contracts';
+import { contextOnly, testSession } from './sessionFixtures';
 
 const checked = Date.parse('2026-12-04T01:00:00Z');
 const anonymous = (lifetime = 30_000): Extract<AuthContext, { authentication_stage: 'ANONYMOUS' }> => ({
@@ -11,7 +13,10 @@ const anonymous = (lifetime = 30_000): Extract<AuthContext, { authentication_sta
 });
 function deferredAdapter() {
   const requests: { signal: AbortSignal; resolve: (value: AuthContext) => void; reject: (reason: unknown) => void }[] = [];
-  const adapter: AuthAdapter = { getContext: signal => new Promise((resolve, reject) => requests.push({ signal, resolve, reject })) };
+  const adapter: AuthAdapter = {
+    getContext: signal => new Promise((resolve, reject) => requests.push({ signal, resolve, reject })),
+    getMySession: async () => testSession(checked),
+  };
   return { adapter, requests };
 }
 function ready(state: AuthState) {
@@ -86,7 +91,7 @@ test('server lifetime is mapped to local request start despite a skewed device c
   assert.equal(ready(controller.getSnapshot()).expiresAt, 10_500);
 });
 
-test('a context exhausted in transit is never published as a fresh anonymous context', async () => {
+test('a valid context that expires in transit is stale, not a malformed response', async () => {
   let localNow = 500;
   const source = deferredAdapter();
   const controller = createAuthController(source.adapter, () => localNow);
@@ -94,7 +99,7 @@ test('a context exhausted in transit is never published as a fresh anonymous con
   localNow = 10_500;
   source.requests[0].resolve(anonymous(10_000));
   await pending;
-  assert.equal(issue(controller.getSnapshot()).kind, 'invalid_response');
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
 });
 
 test('challenge lifetime is independent of CSRF lifetime and never implies authenticated state', async () => {
@@ -102,7 +107,7 @@ test('challenge lifetime is independent of CSRF lifetime and never implies authe
     login_challenge: { challenge_id: '11111111-1111-4111-8111-111111111111', methods: ['TOTP'],
       expires_at: new Date(checked + 5_000).toISOString() } };
   let now = 500;
-  const controller = createAuthController({ getContext: async () => context }, () => now);
+  const controller = createAuthController(contextOnly(async () => context), () => now);
   await controller.refresh();
   const state = ready(controller.getSnapshot());
   assert.equal(state.context.authenticated, false);
@@ -118,7 +123,7 @@ test('an already expired challenge cannot become ready even with a fresh context
   const context: AuthContext = { ...anonymous(), authentication_stage: 'LOGIN_CHALLENGE',
     login_challenge: { challenge_id: '11111111-1111-4111-8111-111111111111', methods: ['RECOVERY_CODE'],
       expires_at: new Date(checked).toISOString() } };
-  const controller = createAuthController({ getContext: async () => context }, () => 500);
+  const controller = createAuthController(contextOnly(async () => context), () => 500);
   await controller.refresh();
   assert.equal(issue(controller.getSnapshot()).kind, 'challenge_expired');
 });
@@ -142,11 +147,11 @@ test('a stale expiry callback cannot invalidate a more recent refresh', async ()
 
 test('retry attempts remain blocked until the server rate-limit deadline', async () => {
   let localNow = 500, calls = 0;
-  const controller = createAuthController({ getContext: async () => {
+  const controller = createAuthController(contextOnly(async () => {
     calls++;
     if (calls === 1) throw new AuthRequestError(authIssue('rate_limited', 5_500));
     return anonymous();
-  } }, () => localNow);
+  }), () => localNow);
   await controller.refresh();
   localNow = 5_499;
   await controller.refresh();
@@ -160,11 +165,11 @@ test('retry attempts remain blocked until the server rate-limit deadline', async
 
 test('clearing hidden-page data does not bypass the rate-limit wait on resume', async () => {
   let localNow = 500, calls = 0;
-  const controller = createAuthController({ getContext: async () => {
+  const controller = createAuthController(contextOnly(async () => {
     calls++;
     if (calls === 1) throw new AuthRequestError(authIssue('rate_limited', 5_500));
     return anonymous();
-  } }, () => localNow);
+  }), () => localNow);
   await controller.refresh();
   controller.invalidate();
   await controller.refresh();
@@ -177,18 +182,24 @@ test('clearing hidden-page data does not bypass the rate-limit wait on resume', 
 
 test('invalid and unavailable adapter results stay errors without retaining credentials', async () => {
   for (const error of [new AuthRequestError(authIssue('unavailable')), new Error('secret-internal-error')]) {
-    const controller = createAuthController({ getContext: async () => { throw error; } });
+    const controller = createAuthController(contextOnly(async () => { throw error; }));
     await controller.refresh();
     assert.equal(controller.getSnapshot().status, 'error');
     assert.doesNotMatch(JSON.stringify(controller.getSnapshot()), /secret-internal-error/);
   }
-  const controller = createAuthController({ getContext: async () => ({ ...anonymous(), authenticated: true }) as unknown as AuthContext });
+  const calls: string[] = [];
+  const adapter = createAuthAdapter(async path => {
+    calls.push(String(path));
+    return Response.json({ ...anonymous(), authentication_stage: 'AUTHENTICATED' });
+  });
+  const controller = createAuthController(adapter);
   await controller.refresh();
   assert.equal(issue(controller.getSnapshot()).kind, 'invalid_response');
+  assert.deepEqual(calls, ['/v1/auth/context'], 'an invalid context must not start a private read');
 });
 
 test('subscribers can detach without receiving later state changes', async () => {
-  const controller = createAuthController({ getContext: async () => anonymous() });
+  const controller = createAuthController(contextOnly(async () => anonymous()));
   const states: AuthState[] = [];
   const unsubscribe = controller.subscribe(() => states.push(controller.getSnapshot()));
   await controller.refresh();
