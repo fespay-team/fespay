@@ -556,12 +556,16 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         assert.equal(responseBody.code, 'DB_UNAVAILABLE');
         const unchanged = await owner.query(
           `SELECT es.version::text,es.policy_version::text,es.settings,
+                  es.financial_policy_version::text,
+                  (SELECT count(*) FROM public.event_financial_policy_versions WHERE event_id=$1)::text AS financial_count,
                   (SELECT count(*) FROM public.event_policies WHERE event_id=$1::uuid)::text AS policy_count,
                   (SELECT count(*) FROM public.audit WHERE event_id=$1::uuid AND action='EVENT_SETTINGS_UPDATED')::text AS update_audit_count
              FROM public.event_settings es WHERE es.event_id=$1::uuid`, [createdEventId]);
         assert.equal(unchanged.rows[0].version, '1');
         assert.equal(unchanged.rows[0].policy_version, '1');
         assert.equal(unchanged.rows[0].policy_count, '1');
+        assert.equal(unchanged.rows[0].financial_policy_version, '1');
+        assert.equal(unchanged.rows[0].financial_count, '1');
         assert.equal(unchanged.rows[0].update_audit_count, '0');
         assert.deepEqual(unchanged.rows[0].settings, createdRows.rows[0].settings);
         assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', [key])).rows[0].count, '0');
@@ -579,6 +583,25 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(retryAfterRollback.status, 200);
       assert.equal(retryAfterRollbackBody.version, '2');
       assert.equal(retryAfterRollbackBody.terms_version, '2');
+      const history = () => owner.query(
+        `SELECT version::text, recorded_by, reason, conditions->>'cash_refund_location' AS location
+           FROM public.event_financial_policy_versions WHERE event_id=$1 ORDER BY version::bigint`, [createdEventId]);
+      const versions = (await history()).rows;
+      assert.deepEqual(versions, [
+        { version: '1', recorded_by: ownerId, reason: 'イベント作成', location: invalidCreate.venue },
+        { version: '2', recorded_by: ownerId, reason: updateFailureBase.reason, location: updateFailureBase.cash_refund_location },
+      ]);
+      const termsOnly = { ...updateFailureBase, expected_version: '2', participation_terms: '参加条件の追記',
+        charge_window: { ...updateFailureBase.charge_window, ends_at: '2027-04-30T15:00:00.1239Z' } };
+      const changeTerms = () => api.request(`/v1/events/${createdEventId}/settings`, { method: 'PATCH',
+        headers: { ...updateHeaders, 'idempotency-key': 'settings-terms-only-001' }, body: JSON.stringify(termsOnly) });
+      for (let i = 0; i < 2; i++) {
+        const response = await changeTerms();
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).terms_version, '3');
+      }
+      assert.deepEqual((await history()).rows, versions);
+
       assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', ['rollback_idempotency_update'])).rows[0].count, '1');
       contractRecords.push({ path: '/v1/events/{event_id}/settings', method: 'PATCH', status: retryAfterRollback.status,
         headers: { 'cache-control': retryAfterRollback.headers.get('cache-control'),
@@ -902,7 +925,8 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.deepEqual(errorSignature(expiredAccess), errorSignature(nonexistentAnonymous));
       assert.equal(expiredAccess.response.headers.get('set-cookie'), null);
 
-      const originalSettings = structuredClone(settings);
+      const originalSettings = (await owner.query(
+        'SELECT settings,financial_policy_version FROM public.event_settings WHERE event_id=$1', [publishedId])).rows[0];
       const invalidSettings = [
         { ...settings, charge_window: { starts_at: '2027-05-01', ends_at: '2027-05-03T00:00:00Z' } },
         { ...settings, charge_window: { starts_at: '2027-02-30T00:00:00Z', ends_at: '2027-03-01T00:00:00Z' } },
@@ -914,7 +938,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       ];
       try {
         for (const [index, invalid] of invalidSettings.entries()) {
-          const version = index + 2;
+          const version = Number(originalSettings.financial_policy_version) + index + 1;
           await insertFinancialPolicy(owner, publishedId, ownerId, version, invalid);
           await owner.query('UPDATE public.event_settings SET settings=$1, financial_policy_version=$3 WHERE event_id=$2', [JSON.stringify(invalid), publishedId, version]);
           for (const path of ['/v1/events?name=%E5%AD%A6%E5%9C%92%E7%A5%AD1', `/v1/events/${publishedId}`]) {
@@ -924,7 +948,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
           }
         }
       } finally {
-        await owner.query('UPDATE public.event_settings SET settings=$1, financial_policy_version=1 WHERE event_id=$2', [JSON.stringify(originalSettings), publishedId]);
+        await owner.query('UPDATE public.event_settings SET settings=$1, financial_policy_version=$3 WHERE event_id=$2', [JSON.stringify(originalSettings.settings), publishedId, originalSettings.financial_policy_version]);
       }
       assert.equal((await get(api, '/v1/events/not-a-uuid')).response.status, 422);
       assert.equal((await get(api, '/v1/events/00000000-0000-4000-8000-000000000099')).response.status, 404);

@@ -125,6 +125,17 @@ function compareUtc(left: ParsedUtcDateTime, right: ParsedUtcDateTime): number {
     : compareFractions(left.fraction, right.fraction);
 }
 
+// Preserve an existing instant's spelling so a round trip through the UTC API
+// does not create a new financial policy for equivalent legacy offsets or fractions.
+function retainEquivalentInstant(previous: unknown, next: unknown) {
+  if (typeof previous !== 'string' || typeof next !== 'string' || previous === next) return next;
+  try {
+    return compareUtc(utcDateTime(previous), utcDateTime(next)) === 0 ? previous : next;
+  } catch {
+    return next;
+  }
+}
+
 function requiredBoolean(value: unknown): boolean {
   if (typeof value !== 'boolean') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
   return value;
@@ -677,8 +688,13 @@ export function createEventApi(
           }),new Date(now),accountId],
         );
         await client.query(
-          `INSERT INTO public.event_settings(id,event_id,policy_version,version,settings)
-           VALUES($1::uuid,$2::uuid,$3,1,$4)`,
+          `INSERT INTO public.event_financial_policy_versions(event_id,version,conditions,recorded_by,reason)
+           VALUES($1,1,public.financial_policy_snapshot($2::jsonb),$3,'イベント作成')`,
+          [eventId,JSON.stringify(settings),accountId],
+        );
+        await client.query(
+          `INSERT INTO public.event_settings(id,event_id,policy_version,version,settings,financial_policy_version)
+           VALUES($1::uuid,$2::uuid,$3,1,$4,1)`,
           [settingsId,eventId,'1',JSON.stringify(settings)],
         );
         const created = await client.query<EventRow>(
@@ -816,24 +832,27 @@ export function createEventApi(
           const salt = randomBytes(16);
           passwordRef = `scrypt$${salt.toString('hex')}$${scryptSync(passwordChange.password as string, salt, 64).toString('hex')}`;
         }
-        const nextSettings = {
+        const nextSettings: Record<string, unknown> = {
           ...old,
-          charge_window: body.charge_window,
-          payment_window: body.payment_window,
-          transfer_window: body.transfer_window,
           transfer_enabled: body.transfer_enabled,
           cash_refund_enabled: body.cash_refund_enabled,
-          cash_refund_window: body.cash_refund_window,
           cash_refund_location: body.cash_refund_location,
           cash_refund_contact: body.cash_refund_contact,
-          expiration_at: body.expiration_at,
+          expiration_at: retainEquivalentInstant(old.expiration_at, body.expiration_at),
           expiration_terms: body.expiration_terms,
           features: body.features,
           mobile_orders_enabled: body.mobile_orders_enabled,
-          settlement_cash_refund_window: body.settlement_cash_refund_window,
           settlement_cash_refund_location: body.settlement_cash_refund_location,
           settlement_cash_refund_contact: body.settlement_cash_refund_contact,
         };
+        for (const name of protectedWindows) {
+          const previous = old[name];
+          const next = body[name] as Record<string, unknown>;
+          nextSettings[name] = isRecord(previous) ? {
+            starts_at: retainEquivalentInstant(previous.starts_at, next.starts_at),
+            ends_at: retainEquivalentInstant(previous.ends_at, next.ends_at),
+          } : next;
+        }
         const oldTerms = requiredString(row.terms.participation_terms, 1, 4000);
         const termsChanged = oldTerms !== body.participation_terms;
         let policyVersion = row.policy_version;
@@ -844,9 +863,18 @@ export function createEventApi(
             [randomUUID(),eventId,policyVersion,JSON.stringify({ participation_terms: body.participation_terms }),new Date(now),accountId]);
         }
         await client.query(
-          `UPDATE public.event_settings SET policy_version=$2,settings=$3,participation_password_ref=$4,
+          `WITH new_policy AS (
+             INSERT INTO public.event_financial_policy_versions(event_id,version,conditions,recorded_by,reason)
+             SELECT es.event_id,coalesce(es.financial_policy_version,0)+1,public.financial_policy_snapshot($3::jsonb),$7,$8
+               FROM public.event_settings es
+              WHERE es.event_id=$1 AND (es.financial_policy_version IS NULL OR
+                    public.financial_policy_snapshot(es.settings) IS DISTINCT FROM public.financial_policy_snapshot($3::jsonb))
+             RETURNING version
+           )
+           UPDATE public.event_settings SET policy_version=$2,settings=$3::jsonb,participation_password_ref=$4,
+                  financial_policy_version=coalesce((SELECT version FROM new_policy),financial_policy_version),
                   version=version+1,updated_at=$5 WHERE event_id=$1::uuid AND version=$6::bigint`,
-          [eventId,policyVersion,JSON.stringify(nextSettings),passwordRef,new Date(now),body.expected_version]);
+          [eventId,policyVersion,JSON.stringify(nextSettings),passwordRef,new Date(now),body.expected_version,accountId,body.reason]);
         await client.query('UPDATE public.events SET participation_mode=$2,updated_at=$3 WHERE id=$1::uuid',
           [eventId,body.participation_mode,new Date(now)]);
         const updated = await client.query<SettingsRow>(
