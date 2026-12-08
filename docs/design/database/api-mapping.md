@@ -126,7 +126,7 @@
 | `prepareCharge` | `POST /v1/events/{event_id}/charges` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |
 | `listCharges` | `GET /v1/events/{event_id}/charges` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |
 | `getCharge` | `GET /v1/events/{event_id}/charges/{charge_id}` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |
-| `completeCharge` | `POST /v1/events/{event_id}/charges/{charge_id}/complete` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |
+| `completeCharge` | `POST /v1/events/{event_id}/charges/{charge_id}/complete` | cash_operations, cash_cases, cash_corrections, event_settings, event_financial_policy_versions, transactions, ledger_entries, wallets | 1準備1付与。受付判定時の金銭条件版を成立取引に保存し、台帳・残高と同一Txで確定。現金受領/未成立返却を別事実として保存 |
 | `cancelUnreceivedCharge` | `POST /v1/events/{event_id}/charges/{charge_id}/cancel` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |
 | `getCashOperation` | `GET /v1/events/{event_id}/cash-operations/{cash_operation_id}` | cash_operations, cash_corrections, cash_cases, cash_movements, cash_reconciliations, report_snapshots | 実査/訂正/現金処理の型別FK。resolve単独は価値移動なし |
 | `correctCharge` | `POST /v1/events/{event_id}/charges/{charge_id}/corrections` | cash_operations, cash_cases, cash_corrections, transactions | 1準備1付与。現金受領/未成立返却を別事実として保存 |

@@ -700,6 +700,26 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         await setFinancialSettings(original);
       }
     });
+
+    await t.test('missing financial policy blocks preparation and records already received cash for investigation', async () => {
+      const prepare = async () => call('POST', `/v1/events/${eventId}/charges`,
+        { identity_token: await seedToken(), amount: '300' }, { 'Idempotency-Key': randomUUID() });
+      const prepared = await prepare();
+      assert.equal(prepared.response.status, 201);
+      await owner.query('DELETE FROM public.event_settings WHERE event_id=$1', [eventId]);
+      const unavailable = await prepare();
+      assert.equal(unavailable.response.status, 503);
+      assert.equal(unavailable.data.code, 'DEPENDENCY_UNAVAILABLE');
+      const id = prepared.data.charge_id;
+      const received = await call('POST', `/v1/events/${eventId}/charges/${id}/complete`,
+        { expected_version: prepared.data.version, amount: '300', cash_received_confirmed: true }, { 'Idempotency-Key': randomUUID() });
+      assert.equal(received.response.status, 409);
+      assert.equal(received.data.current_state_or_query.status, 'INVESTIGATING');
+      assert.deepEqual((await owner.query(
+        'SELECT cash_fact,db_outcome FROM public.cash_cases WHERE cash_operation_id=$1', [id])).rows,
+        [{ cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' }]);
+      assert.equal((await owner.query('SELECT id FROM public.transactions WHERE origin_id=$1', [id])).rowCount, 0);
+    });
   } finally {
     await pool.end();
     await owner.end();
