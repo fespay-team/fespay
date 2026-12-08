@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
 import { ApiError, readJson } from './http-input.js';
+import { parseTimeWindow, utcDateTime } from './time-window.js';
 import { tokenCodec } from './auth-tokens.js';
 import type { EventMutationAccess, EventSettingsAccess } from './event-auth.js';
 import { eventTermsCatalog, type EventTermsCatalog } from './event-terms.js';
@@ -58,97 +59,14 @@ function requiredString(value: unknown, min: number, max: number): string {
   return value;
 }
 
-type ParsedUtcDateTime = { value: string; epochSeconds: number; fraction: string };
-
-function utcDateTime(value: unknown): ParsedUtcDateTime {
-  if (typeof value !== 'string') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
-  if (!match) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fractionText, offset] = match;
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  const second = Number(secondText);
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const monthDays = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  const maxDay = monthDays[month - 1] ?? 0;
-  if (year === 0 || day < 1 || day > maxDay || hour > 23 || minute > 59 || second > 59)
-    throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  let offsetMinutes = 0;
-  if (offset !== 'Z' && offset !== 'z') {
-    const offsetHour = Number(offset.slice(1, 3));
-    const offsetMinute = Number(offset.slice(4, 6));
-    if (offsetHour > 23 || offsetMinute > 59) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-    const sign = offset[0] === '+' ? 1 : -1;
-    offsetMinutes = sign * (offsetHour * 60 + offsetMinute);
-  }
-  const local = new Date(0);
-  local.setUTCFullYear(year, month - 1, day);
-  local.setUTCHours(hour, minute, second, 0);
-  const utcMilliseconds = local.getTime() - offsetMinutes * 60_000;
-  const utcDate = new Date(utcMilliseconds);
-  const utcYear = utcDate.getUTCFullYear();
-  if (!Number.isFinite(utcMilliseconds) || Number.isNaN(utcDate.getTime()) || utcYear < 1 || utcYear > 9999)
-    throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  const fraction = fractionText ?? '';
-  return {
-    value: `${utcDate.toISOString().slice(0, 19)}${fraction ? `.${fraction}` : ''}Z`,
-    epochSeconds: Math.floor(utcMilliseconds / 1000),
-    fraction: fraction.replace(/0+$/, ''),
-  };
-}
-
-function utcDateTimeInput(value: unknown): ParsedUtcDateTime {
-  if (typeof value !== 'string' || !value.endsWith('Z') ||
-    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value))
-    throw fail('VALIDATION_ERROR', 422);
-  try { return utcDateTime(value); }
-  catch { throw fail('VALIDATION_ERROR', 422); }
-}
-
-function compareFractions(left: string, right: string): number {
-  const width = Math.max(left.length, right.length);
-  const a = left.padEnd(width, '0');
-  const b = right.padEnd(width, '0');
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function atOrAfter(left: ParsedUtcDateTime, right: ParsedUtcDateTime): boolean {
-  return compareUtc(left, right) >= 0;
-}
-
-function compareUtc(left: ParsedUtcDateTime, right: ParsedUtcDateTime): number {
-  return left.epochSeconds !== right.epochSeconds
-    ? Math.sign(left.epochSeconds - right.epochSeconds)
-    : compareFractions(left.fraction, right.fraction);
-}
-
-// Preserve an existing instant's spelling so a round trip through the UTC API
-// does not create a new financial policy for equivalent legacy offsets or fractions.
-function retainEquivalentInstant(previous: unknown, next: unknown) {
-  if (typeof previous !== 'string' || typeof next !== 'string' || previous === next) return next;
-  try {
-    return compareUtc(utcDateTime(previous), utcDateTime(next)) === 0 ? previous : next;
-  } catch {
-    return next;
-  }
-}
-
 function requiredBoolean(value: unknown): boolean {
   if (typeof value !== 'boolean') throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
   return value;
 }
 
 function timeWindow(settings: Record<string, unknown>, key: string) {
-  const value = settings[key];
-  if (!isRecord(value))
-    throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  const startsAt = utcDateTime(value.starts_at);
-  const endsAt = utcDateTime(value.ends_at);
-  if (atOrAfter(startsAt, endsAt)) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
-  return { starts_at: startsAt.value, ends_at: endsAt.value };
+  const { start, end } = parseTimeWindow(settings[key]);
+  return { starts_at: start.value, ends_at: end.value };
 }
 
 function publicContact(value: unknown) {
@@ -356,6 +274,44 @@ const requestHash = (method: string, eventId: string | null, operation: string, 
   createHash('sha256').update(canonical({ method, event_id: eventId, operation, body })).digest();
 const versionText = (value: unknown) => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 const visibleKey = (value: string | undefined) => !!value && /^[!-~]{1,128}$/.test(value);
+type ParsedUtcDateTime = ReturnType<typeof utcDateTime>;
+
+function utcDateTimeInput(value: unknown): ParsedUtcDateTime {
+  if (typeof value !== 'string' || !value.endsWith('Z') ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value))
+    throw fail('VALIDATION_ERROR', 422);
+  try { return utcDateTime(value); }
+  catch { throw fail('VALIDATION_ERROR', 422); }
+}
+
+function compareFractions(left: string, right: string): number {
+  const width = Math.max(left.length, right.length);
+  const a = left.padEnd(width, '0');
+  const b = right.padEnd(width, '0');
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function atOrAfter(left: ParsedUtcDateTime, right: ParsedUtcDateTime): boolean {
+  return compareUtc(left, right) >= 0;
+}
+
+function compareUtc(left: ParsedUtcDateTime, right: ParsedUtcDateTime): number {
+  return left.epochSeconds !== right.epochSeconds
+    ? Math.sign(left.epochSeconds - right.epochSeconds)
+    : compareFractions(left.fraction, right.fraction);
+}
+
+// Preserve an existing instant's spelling so a round trip through the UTC API
+// does not create a new financial policy for equivalent legacy offsets or fractions.
+function retainEquivalentInstant(previous: unknown, next: unknown) {
+  if (typeof previous !== 'string' || typeof next !== 'string' || previous === next) return next;
+  try {
+    return compareUtc(utcDateTime(previous), utcDateTime(next)) === 0 ? previous : next;
+  } catch {
+    return next;
+  }
+}
+
 function validateUpdateSettings(value: Record<string, unknown>) {
   const allowed = ['expected_version','participation_mode','participation_terms','charge_window','payment_window','transfer_window',
     'transfer_enabled','cash_refund_enabled','cash_refund_window','cash_refund_location','cash_refund_contact','expiration_at',
