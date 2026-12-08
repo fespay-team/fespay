@@ -1,0 +1,28 @@
+.auth-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+  padding: .75rem;
+  border: 1px solid #cfdbf3;
+  border-radius: 8px;
+  color: #304d7d;
+  background: #f4f7fd;
+  font-size: .875rem;
+}
+.auth-notice > div { min-width: 0; }
+.auth-notice > svg { margin-top: .1rem; }
+.auth-notice-title { font-weight: 700; }
+.auth-notice-description { margin-top: .25rem; }
+
+.auth-notice--error {
+  border-color: #e8c4c4;
+  color: #a52828;
+  background: #fff7f7;
+}
+.auth-notice--success {
+  border-color: #bddcc7;
+  color: #21673b;
+  background: #f2faf4;
+}
+
+.auth-state { display: grid; gap: 1rem; margin-bottom: 1.25rem; }

@@ -13,6 +13,7 @@ import { applyDevelopmentMigrations } from '../src/migrations.js';
 import { createPrivateEventAccess } from '../src/event-auth.js';
 import { createSessionApi } from '../src/session-api.js';
 import { tokenCodec, SESSION_COOKIE } from '../src/auth-tokens.js';
+import { insertFinancialPolicy } from './financial-policy-fixture.js';
 import { startDatabase } from './database.js';
 
 test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 120000 }, async t => {
@@ -33,7 +34,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.deepEqual((await owner.query('SELECT id FROM fespay_meta.migrations ORDER BY id')).rows.map(r=>r.id),manifest.map((m:{id:string})=>m.id));
       const businessSchema = await readFile(new URL('../../../docs/design/database/sql/initial-schema-draft.sql', import.meta.url), 'utf8');
       const expectedTables = [...businessSchema.matchAll(/^CREATE TABLE ([a-z_]+) \(/gm)].map(match => match[1]);
-      expectedTables.push('account_deletions', 'profile_preservations');
+      expectedTables.push('account_deletions', 'profile_preservations', 'event_financial_policy_versions');
       const actualTables = await owner.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
       assert.deepEqual(actualTables.rows.map(row => row.table_name), expectedTables.sort());
       assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='auth' AND table_name IN ('user','session','account','twoFactor','verification')")).rows[0].count), 5);
@@ -163,8 +164,9 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
           'INSERT INTO public.event_policies(id,event_id,policy_version,terms,effective_at,created_by) VALUES(gen_random_uuid(),$1,2,$2,now(),$3)',
           [id, JSON.stringify({ participation_terms: '条件に同意してください' }), ownerId],
         );
+        await insertFinancialPolicy(owner, id, ownerId, 1, settings);
         await owner.query(
-          'INSERT INTO public.event_settings(id,event_id,policy_version,version,settings) VALUES(gen_random_uuid(),$1,2,3,$2)',
+          'INSERT INTO public.event_settings(id,event_id,policy_version,version,settings,financial_policy_version) VALUES(gen_random_uuid(),$1,2,3,$2,1)',
           [id, JSON.stringify(settings)],
         );
       };
@@ -445,8 +447,10 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         { ...settings, expiration_at: '2027-02-30T00:00:00Z' },
       ];
       try {
-        for (const invalid of invalidSettings) {
-          await owner.query('UPDATE public.event_settings SET settings=$1 WHERE event_id=$2', [JSON.stringify(invalid), publishedId]);
+        for (const [index, invalid] of invalidSettings.entries()) {
+          const version = index + 2;
+          await insertFinancialPolicy(owner, publishedId, ownerId, version, invalid);
+          await owner.query('UPDATE public.event_settings SET settings=$1, financial_policy_version=$3 WHERE event_id=$2', [JSON.stringify(invalid), publishedId, version]);
           for (const path of ['/v1/events?name=%E5%AD%A6%E5%9C%92%E7%A5%AD1', `/v1/events/${publishedId}`]) {
             const badDate = await get(api, path);
             assert.equal(badDate.response.status, 503);
@@ -454,7 +458,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
           }
         }
       } finally {
-        await owner.query('UPDATE public.event_settings SET settings=$1 WHERE event_id=$2', [JSON.stringify(originalSettings), publishedId]);
+        await owner.query('UPDATE public.event_settings SET settings=$1, financial_policy_version=1 WHERE event_id=$2', [JSON.stringify(originalSettings), publishedId]);
       }
       assert.equal((await get(api, '/v1/events/not-a-uuid')).response.status, 422);
       assert.equal((await get(api, '/v1/events/00000000-0000-4000-8000-000000000099')).response.status, 404);
