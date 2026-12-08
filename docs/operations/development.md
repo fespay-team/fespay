@@ -15,7 +15,7 @@ npm run db:status:dev
 npm run dev
 ```
 
-setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。現在の画面は準備表示のみ、業務API/ログイン画面はIssue #13/14で実装する。
+setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。通常の画面入口は[認証画面基盤](../../apps/web/src/features/auth/README.md)で、認証文脈GETと入力部品の確認用表示を提供する。登録/loginの送信や本人session表示はIssue #13/#28の後続実装。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
 
 `http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
 
