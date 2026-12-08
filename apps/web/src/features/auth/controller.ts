@@ -1,5 +1,6 @@
-import { authIssue, AuthRequestError, parseAuthContext } from './api';
+import { authIssue, AuthRequestError } from './authIssues';
 import type { AuthAdapter, AuthIssue, AuthState } from './contracts';
+import { readAuthState } from './readAuthState';
 
 /** Keep the anonymous form mounted, but never carry forward credentials. */
 function unverified(status: 'loading' | 'stale', previous: AuthState): AuthState {
@@ -30,23 +31,12 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
-      const startedAt = now();
       publish(unverified('loading', state));
       try {
-        const context = parseAuthContext(await adapter.getContext(controller.signal));
-        if (request !== generation || controller.signal.aborted) return;
-        // Server durations avoid local clock skew; request start is conservative about network latency.
-        const checkedAt = Date.parse(context.checked_at);
-        const expiresAt = startedAt + (Date.parse(context.expires_at) - checkedAt);
-        const challengeExpiresAt = context.authentication_stage === 'LOGIN_CHALLENGE'
-          ? startedAt + (Date.parse(context.login_challenge.expires_at) - checkedAt) : undefined;
-        if (challengeExpiresAt !== undefined && challengeExpiresAt <= now()) {
-          publish({ status: 'error', issue: authIssue('challenge_expired') });
-        } else if (expiresAt <= now()) {
-          publish({ status: 'error', issue: authIssue('invalid_response') });
-        } else {
-          publish({ status: 'ready', context, expiresAt, challengeExpiresAt });
-        }
+        const next = await readAuthState(adapter, controller.signal, now, expiresAt => {
+          publish({ status: 'session-loading', expiresAt });
+        });
+        if (request === generation && !controller.signal.aborted) publish(next);
       } catch (error) {
         if (request !== generation || controller.signal.aborted) return;
         const issue = error instanceof AuthRequestError ? error.issue : authIssue('network');

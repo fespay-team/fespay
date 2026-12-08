@@ -1,9 +1,11 @@
 import { authIssue, authResponseIssue, AuthRequestError } from '../authIssues';
 import type { AuthAdapter, AuthContext } from '../contracts';
+import { fixtureSession } from './sessionFixture';
 
 export const scenarios = {
   anonymous: '未ログイン',
   authenticated: 'ログイン済み',
+  session_revoked: '本人情報の取得前にセッション失効（401）',
   challenge: '追加認証待ち',
   expired: '追加認証の期限切れ',
   network: '通信失敗',
@@ -25,6 +27,7 @@ function fixtureContext(scenario: Scenario): AuthContext {
     case 'anonymous':
       return { ...base, authentication_stage: 'ANONYMOUS', authenticated: false };
     case 'authenticated':
+    case 'session_revoked':
       return { ...base, authentication_stage: 'AUTHENTICATED', authenticated: true };
     case 'challenge':
     case 'expired':
@@ -43,23 +46,34 @@ function fixtureContext(scenario: Scenario): AuthContext {
   }
 }
 
+function waitForFixture(signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, 350);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
 /** Development entry only. Does not create a session or persist credentials. */
 export function createFixtureAdapter(scenario: Scenario): AuthAdapter {
+  let revoked = false;
   return {
     async getContext(signal) {
-      signal.throwIfAborted();
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => {
-          clearTimeout(timer);
-          reject(signal.reason);
-        };
-        const timer = setTimeout(() => {
-          signal.removeEventListener('abort', abort);
-          resolve();
-        }, 350);
-        signal.addEventListener('abort', abort, { once: true });
-      });
-      return fixtureContext(scenario);
+      await waitForFixture(signal);
+      return fixtureContext(revoked ? 'anonymous' : scenario);
+    },
+    async getMySession(signal) {
+      await waitForFixture(signal);
+      if (scenario === 'session_revoked') revoked = true;
+      if (scenario !== 'authenticated') throw new AuthRequestError(authIssue('unauthorized'));
+      return fixtureSession();
     },
   };
 }

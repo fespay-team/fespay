@@ -12,8 +12,9 @@ export function observeAuth(
   const scheduleExpiry = () => {
     clearTimeout(timer);
     const snapshot = controller.getSnapshot();
-    if (snapshot.status !== 'ready') return;
-    const deadline = Math.min(snapshot.expiresAt, snapshot.challengeExpiresAt ?? Infinity);
+    if (snapshot.status !== 'ready' && snapshot.status !== 'session-loading') return;
+    const challengeDeadline = snapshot.status === 'ready' ? snapshot.challengeExpiresAt : undefined;
+    const deadline = Math.min(snapshot.expiresAt, challengeDeadline ?? Infinity);
     const expireWhenDue = () => {
       if (controller.getSnapshot() !== snapshot) return;
       const remaining = deadline - performance.now();
@@ -23,15 +24,16 @@ export function observeAuth(
     expireWhenDue();
   };
   const unsubscribe = controller.subscribe(scheduleExpiry);
-  const invalidateReady = () => {
-    if (controller.getSnapshot().status === 'ready') controller.invalidate();
+  const invalidateKnownContext = () => {
+    const { status } = controller.getSnapshot();
+    if (status === 'ready' || status === 'session-loading') controller.invalidate();
   };
   const visibilityChanged = () => {
     if (page.visibilityState === 'hidden') controller.invalidate();
-    else invalidateReady();
+    else invalidateKnownContext();
   };
-  windowEvents.addEventListener('focus', invalidateReady);
-  windowEvents.addEventListener('online', invalidateReady);
+  windowEvents.addEventListener('focus', invalidateKnownContext);
+  windowEvents.addEventListener('online', invalidateKnownContext);
   page.addEventListener('visibilitychange', visibilityChanged);
   // A restored background tab must not count as a user opening the app.
   if (page.visibilityState === 'visible') void controller.refresh();
@@ -39,8 +41,8 @@ export function observeAuth(
   return () => {
     unsubscribe();
     clearTimeout(timer);
-    windowEvents.removeEventListener('focus', invalidateReady);
-    windowEvents.removeEventListener('online', invalidateReady);
+    windowEvents.removeEventListener('focus', invalidateKnownContext);
+    windowEvents.removeEventListener('online', invalidateKnownContext);
     page.removeEventListener('visibilitychange', visibilityChanged);
     controller.invalidate();
   };

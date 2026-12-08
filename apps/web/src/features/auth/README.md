@@ -1,6 +1,6 @@
 # 利用者認証画面の基盤
 
-[Issue #28](https://github.com/fespay-team/fespay/issues/28)の共通レイアウト、入力・エラー表示、認証文脈管理を担当する。通常入口は[main.tsx](../../main.tsx)から`AuthApp`を表示し、`getAuthContext`だけを呼び出す。
+[Issue #28](https://github.com/fespay-team/fespay/issues/28)の共通レイアウト、入力・エラー表示、認証文脈管理と本人セッション表示を担当する。通常入口は[main.tsx](../../main.tsx)から`AuthApp`を表示する。`getAuthContext`で認証済みと確認したときだけ`getMySession`を呼び、本人情報と2種類の有効期限を表示する。
 
 ## 構成
 
@@ -10,8 +10,9 @@
 - [AuthForm](components/AuthForm.tsx) / [useAuthForm](useAuthForm.ts)：入力欄の組み立てとフォーム状態を分離。送信は行わず、検証と準備中の案内のみ。
 - [PasswordField](components/PasswordField.tsx) / [GoogleButton](components/GoogleButton.tsx)：表示切替とGoogleボタンの見た目。Google・再設定の実処理は未接続。
 - [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
-- [api.ts](api.ts)：同一Origin・Cookie・no-storeの`GET /v1/auth/context`と10秒タイムアウト。
-- [parseAuthContext.ts](parseAuthContext.ts) / [authIssues.ts](authIssues.ts)：応答検証とエラー分類・文言。
+- [api.ts](api.ts)：認証文脈と本人セッションの同一Origin・Cookie・no-storeのGET、およびタイムアウト。
+- [parseAuthContext.ts](parseAuthContext.ts) / [mySession.ts](mySession.ts)：OpenAPI応答の検証。本人セッションからは画面で使う項目だけを取り出す。
+- [readAuthState.ts](readAuthState.ts) / [MySessionDetails](components/MySessionDetails.tsx)：本人照会の順序と表示期限の判定、日本時間での表示。両方の取得が成功する前に本人情報は出さない。
 - [controller.ts](controller.ts) / [useAuth.ts](useAuth.ts)：3段階の認証文脈、要求世代、CSRF文脈期限・challenge期限、前面復帰、429待機。
 - [styles](styles/)：共通設定、レイアウト、入力、ボタン、通知のCSS。画面は白背景・青いボタンの1列構成。
 - [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。
@@ -29,7 +30,7 @@ npx vite apps/web --host 127.0.0.1 --port 5173
 ```
 
 - `/`：実API用入口。APIが起動していなければ確認失敗を表示する。開発APIの準備は[開発手順](../../../../../docs/operations/development.md)を参照。
-- `/auth-demo.html`：API/DBなしで見られる開発用デモ。登録/login/Google/MFAの実処理は行わない。
+- `/auth-demo.html`：API/DBなしで見られる開発用デモ。「DEMO / 表示状態を切り替える」で「ログイン済み」を選ぶと架空の本人情報を表示する。「本人情報の取得前にセッション失効（401）」では再確認後に未ログインへ戻る。登録/login/Google/MFAの実処理は行わない。
 
 Viteの通常buildは`index.html`だけを出力し、デモ入口・fixtureを成果物に含めない。デモを実認証の代替に使わない。
 
@@ -41,6 +42,6 @@ npm run build
 
 ## 次の実装
 
-登録フォームに規約版・同意と`registerEmail`を接続し、受付応答をログイン成功と区別する。本人情報表示は`getMySession`を別途接続する。メール確認/login、Google、challengeの完了、MFA・回復、認証手段の追加/解除、session失効操作、退会は後続PRで実装する。
+登録フォームの規約同意と`registerEmail`接続は正式な登録規約本文・掲載URLの確認待ち。今回の本人セッション表示には登録・ログインの送信機能は含まれない。メール確認/login、Google、challengeの完了、MFA・回復、認証手段の追加/解除、session失効操作、退会は後続範囲。
 
-型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。変更したAPI契約はない。試験範囲は[検証記録](../../../../../docs/testing/auth-ui-foundation.md)を参照。
+型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。API契約変更なし。試験範囲は[共通基盤](../../../../../docs/testing/auth-ui-foundation.md)と[本人セッション表示](../../../../../docs/testing/reports/2026-12-08-my-session-ui.md)を参照。

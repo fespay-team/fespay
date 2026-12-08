@@ -1,3 +1,5 @@
+import type { MySession } from './mySession';
+
 /** Subset of the adopted getAuthContext contract; never persist this object. */
 export interface LoginChallenge {
   challenge_id: string;
@@ -30,9 +32,24 @@ export interface AuthIssue {
 
 export type AuthState =
   | { status: 'loading' | 'stale'; checkingAnonymous?: true }
+  | { status: 'session-loading'; expiresAt: number }
   | { status: 'error'; issue: AuthIssue }
-  | { status: 'ready'; context: AuthContext; expiresAt: number; challengeExpiresAt?: number };
+  | {
+      status: 'ready';
+      context: Extract<AuthContext, { authenticated: false }>;
+      expiresAt: number;
+      challengeExpiresAt?: number;
+      session?: never;
+    }
+  | {
+      status: 'ready';
+      context: Extract<AuthContext, { authenticated: true }>;
+      expiresAt: number;
+      session: MySession;
+      challengeExpiresAt?: never;
+    };
 
 export interface AuthAdapter {
   getContext(signal: AbortSignal): Promise<AuthContext>;
+  getMySession(signal: AbortSignal): Promise<MySession>;
 }
