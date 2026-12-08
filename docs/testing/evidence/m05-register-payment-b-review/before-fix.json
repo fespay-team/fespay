@@ -1,0 +1,153 @@
+{
+  "baseline": "outputs/m05-review-baseline/",
+  "tests": 35,
+  "pass": 12,
+  "fail": 23,
+  "initialReproduction": {
+    "tests": 12,
+    "pass": 1,
+    "fail": 11
+  },
+  "cases": [
+    {
+      "passed": false,
+      "label": "P1-01 restored pending cancellation cannot replace the original key"
+    },
+    {
+      "passed": false,
+      "label": "P1-01 restored unknown cancellation cannot replace the original key"
+    },
+    {
+      "passed": true,
+      "label": "P1-01 a durably rejected cancel with canonical pending request may be explicitly cancelled again"
+    },
+    {
+      "passed": false,
+      "label": "P1-02 another valid cashier cannot substitute for the revoked originating cashier at approval"
+    },
+    {
+      "passed": false,
+      "label": "P1-02 payer participation is rechecked after asynchronous context acquisition"
+    },
+    {
+      "passed": false,
+      "label": "P2-01 first payment after a long idle screen still polls from its own start"
+    },
+    {
+      "passed": false,
+      "label": "P2-01 known approval waiting remains automatically observable past 120s until the 180s terminal state"
+    },
+    {
+      "passed": false,
+      "label": "P2-01 unresolved command polls 2s then 5s and exposes manual checking after two minutes"
+    },
+    {
+      "passed": false,
+      "label": "P2-02 accepted worker retries a transient context outage without manual flush or client GET"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 an initialized idle controller adopts a newly shared record and stays query-only on UNKNOWN"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 workspace refresh rebinds its initialized controller to an added recovery record"
+    },
+    {
+      "passed": false,
+      "label": "additional safety: PENDING once observed prevents a later UNKNOWN from reviving a 429 resend"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 create rechecks generation after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 create rechecks grant after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 create rechecks record after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 cancel rechecks generation after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 cancel rechecks grant after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 cancel rechecks record after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 retry rechecks generation after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 retry rechecks grant after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 retry rechecks record after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 open rechecks generation after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 open rechecks grant after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 open rechecks record after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 next rechecks generation after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 next rechecks grant after waiting for its lease"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 next rechecks record after waiting for its lease"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 changed same-id shared record replaces local operation without retaining resend body"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 foreign scope stays separate and blocks POST even after the originating tab closes"
+    },
+    {
+      "passed": true,
+      "label": "P2-03 stale controller cannot delete or update a replacement journal after local record removal"
+    },
+    {
+      "passed": false,
+      "label": "P2-03 observed PENDING is monotonic durable metadata across controller recreation"
+    },
+    {
+      "passed": true,
+      "label": "additional safety: distinct payers A and B never share amount, confirmation, request or transaction"
+    },
+    {
+      "passed": true,
+      "label": "additional safety: QR race uses two independently authorized shops and distinct registers"
+    },
+    {
+      "passed": false,
+      "label": "P2-02 technical retry backs off, revalidates qualification and never reruns final business rejection"
+    },
+    {
+      "passed": false,
+      "label": "P2-01 reconnect and full 429 wait preserve automatic canonical expiry verification"
+    }
+  ]
+}
