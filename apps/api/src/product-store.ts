@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { enqueueInventoryChanges } from './inventory-outbox.js';
+import { enqueueInventoryChanges } from './resource-outbox.js';
 import { ApiError } from './http-input.js';
 import { endProductRequests, type ProductScope } from './product-reservations.js';
 import { notFound } from './shop-access.js';
@@ -81,7 +81,7 @@ async function ensureStock(db: PoolClient, scope: ProductScope) {
     `WITH changed AS (
        INSERT INTO public.inventory(id,event_id,shop_id,product_id)
        VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(product_id) DO NOTHING
-       RETURNING event_id, product_id, version
+       RETURNING event_id, product_id AS resource_id, version
      ) ${enqueueInventoryChanges}`,
     [scope.eventId, scope.shopId, scope.productId],
   );
@@ -182,7 +182,7 @@ export async function recordInventoryMove(db: PoolClient, scope: ProductScope, i
     `WITH changed AS (
        UPDATE public.inventory SET on_hand=$4,version=version+1,updated_at=clock_timestamp()
         WHERE event_id=$1 AND shop_id=$2 AND product_id=$3
-        RETURNING event_id, product_id, version
+        RETURNING event_id, product_id AS resource_id, version
      ) ${enqueueInventoryChanges}`,
     [scope.eventId, scope.shopId, scope.productId, target],
   );

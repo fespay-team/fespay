@@ -214,6 +214,36 @@ test('P03 cart commands save references without changing stock or payments', { t
       await owner.query('UPDATE public.shops SET features=$2 WHERE id=$1', [mainShop, shopFeatures]);
     });
 
+    await t.test('required mobile orders still require the shop to opt in on both routes', async () => {
+      await owner.query('UPDATE public.event_settings SET settings=$2 WHERE event_id=$1', [
+        event, { ...policy, features: { ...policy.features, mobile_orders: 'REQUIRED' } },
+      ]);
+      const identifier = randomBytes(24).toString('base64url');
+      const mobile = createWith(secondShop, []);
+      const fixed = { ...mobile, key: randomUUID(), body: { ...mobile.body, fixed_shop_identifier: identifier } };
+      await owner.query('UPDATE public.shops SET features=$2,public_identifier=$3 WHERE id=$1',
+        [secondShop, { ...shopFeatures, mobile_orders: false }, identifier]);
+      assert.equal((await call(carts, buyer, 422, mobile)).code, 'FEATURE_DEPENDENCY');
+      assert.equal((await call(carts, buyer, 422, fixed)).code, 'FEATURE_DEPENDENCY');
+      await owner.query('UPDATE public.shops SET features=$2 WHERE id=$1', [secondShop, shopFeatures]);
+      assert.equal((await call(carts, buyer, 201, fixed)).route, 'FIXED_QR');
+      assert.equal((await call(carts, buyer, 201, mobile)).route, 'MOBILE');
+      await owner.query('UPDATE public.event_settings SET settings=$2 WHERE event_id=$1', [event, policy]);
+    });
+
+    await t.test('shop-scoped rejections follow current storefront visibility', async () => {
+      const rejected = createWith(mainShop, [{ product_id: stopped, quantity: 1 }]);
+      const lookup = resultPath('createCart');
+      assert.equal((await call(carts, buyer, 409, rejected)).code, 'INVALID_STATE');
+      assert.equal((await call(lookup, buyer, 200, { key: rejected.key })).status, 'REJECTED');
+      await owner.query('UPDATE public.shops SET visible=false WHERE id=$1', [mainShop]);
+      await call(carts, buyer, 404, rejected);
+      await call(lookup, buyer, 404, { key: rejected.key });
+      assert.equal((await call(lookup, buyer, 200, { key: create.key })).resource.resource_id, cartId);
+      await owner.query('UPDATE public.shops SET visible=true WHERE id=$1', [mainShop]);
+      assert.equal((await call(lookup, buyer, 200, { key: rejected.key })).rejection.code, 'INVALID_STATE');
+    });
+
     await t.test('reprice and replace open lines, preserve pending quotes and guard concurrent edits', async () => {
       await owner.query('UPDATE public.products SET price=5,version=version+1 WHERE id=$1', [item]);
       const repriced = await call(cartPath, buyer, 200);
@@ -250,6 +280,10 @@ test('P03 cart commands save references without changing stock or payments', { t
       assert.equal((await call(resultPath('updateCart'), buyer, 200, { key: update.key })).resource.version, '3');
       assert.equal((await owner.query(
         "SELECT count(*)::int AS n FROM public.audit WHERE target_id=$1 AND action='updateCart'", [cartId])).rows[0].n, 2);
+      const notifications = await owner.query(
+        `SELECT aggregate_version::text AS version FROM public.outbox
+          WHERE event_id=$1 AND aggregate_id=$2 AND aggregate_type='CART' ORDER BY aggregate_version`, [event, cartId]);
+      assert.deepEqual(notifications.rows.map(row => row.version), ['1', '2', '3']);
 
       const ready = await call(cartPath, buyer, 200, { ...update, key: 'choose-item-for-quote', body: {
         expected_version: '3', lines: [{ product_id: item, quantity: 2 }],
@@ -295,6 +329,32 @@ test('P03 cart commands save references without changing stock or payments', { t
                 (SELECT reserved::int FROM public.inventory WHERE product_id=$1) AS reserved`,
         [item])).rows[0];
       assert.deepEqual(dbState, { payments: 1, transactions: 0, reservations: 1, moves: 0, reserved: 2 });
+    });
+
+    await t.test('former participants can recover owned effects without creating new cart versions', async () => {
+      const initial = createWith(mainShop, []);
+      const created = await call(carts, other, 201, initial);
+      const owned = carts + '/' + created.cart_id;
+      const update = { method: 'PATCH', key: 'replace-own', body: {
+        expected_version: '1', lines: [{ product_id: secondItem, quantity: 1 }],
+      } } as const;
+      const edited = await call(owned, other, 200, update);
+      const stale = { ...update, key: 'stale-own' };
+      await call(owned, other, 409, stale);
+      await owner.query("UPDATE public.memberships SET status='LEFT' WHERE event_id=$1 AND account_id=$2", [event, other.id]);
+      assert.equal((await call(carts, other, 201, { ...initial, revision: '0' })).cart_id, created.cart_id);
+      assert.equal((await call(owned, other, 200, { ...update, revision: '0' })).version, edited.version);
+      assert.equal((await call(owned, other, 409, stale)).code, 'VERSION_CONFLICT');
+      assert.equal((await call(resultPath('updateCart'), other, 200, { key: stale.key })).status, 'REJECTED');
+      await call(carts, other, 404, { ...initial, key: 'new-after-leaving' });
+      await call(owned, other, 404, { ...update, key: 'edit-after-leaving', body: { expected_version: edited.version, lines: [] } });
+      const { rows } = await owner.query(
+        `SELECT aggregate_version::text AS version, payload FROM public.outbox
+          WHERE event_id=$1 AND aggregate_type='CART' AND aggregate_id=$2 AND event_type='resource.changed'
+          ORDER BY aggregate_version`, [event, created.cart_id]);
+      assert.deepEqual(rows, ['1', '2'].map(version => ({
+        version, payload: { resource_type: 'cart', resource_id: created.cart_id, version },
+      })));
     });
 
     t.diagnostic(observed.validate());

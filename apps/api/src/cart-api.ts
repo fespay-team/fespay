@@ -8,6 +8,7 @@ import {
   textLength, transactionResultPath, uuid, version, type EventCommand, type EventSession,
 } from './event-commands.js';
 import { ApiError, readJson } from './http-input.js';
+import { enqueueCartChanges } from './resource-outbox.js';
 import { getShop, isActiveMember, notFound } from './shop-access.js';
 
 const quantities = z.array(z.strictObject({ product_id: uuid, quantity: z.number().int().min(1).max(999) }))
@@ -101,8 +102,12 @@ async function insertLines(db: PoolClient, eventId: string, shopId: string, cart
   );
 }
 
-function checkCartShop(shop: Awaited<ReturnType<typeof getShop>>, route: CartRoute) {
+function requireVisibleCartShop(shop: Awaited<ReturnType<typeof getShop>>) {
   if (!shop.visible || shop.status === 'ARCHIVED' || shop.lifecycle === 'DRAFT') throw notFound();
+}
+
+function checkCartShop(shop: Awaited<ReturnType<typeof getShop>>, route: CartRoute) {
+  requireVisibleCartShop(shop);
   if (shop.lifecycle !== 'PUBLISHED' && shop.lifecycle !== 'RUNNING') throw new ApiError('INVALID_STATE', 409);
   if (!shop.products_enabled || !shop.orders_enabled || !shop.mobile_orders_enabled ||
       (route === 'FIXED_QR' && !shop.fixed_qr_enabled)) throw new ApiError('FEATURE_DEPENDENCY', 422);
@@ -113,7 +118,7 @@ async function readCommandTarget(db: PoolClient, actorId: string, eventId: strin
   if (!id) throw notFound();
   if (saved.result_kind === 'cart') return getOwnedCart(db, actorId, eventId, id, 'SHARE');
   if (saved.result_kind !== 'shop') throw notFound();
-  await getShop(db, eventId, id);
+  requireVisibleCartShop(await getShop(db, eventId, id, 'share'));
   if (!await isActiveMember(db, actorId, eventId)) throw notFound();
   return undefined;
 }
@@ -144,11 +149,11 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
     const operation = 'createCart';
     const hash = eventCommandHash(eventId, operation, c.req.method, [], body);
     return withSession(c, true, async (db, actorId, revision, requestId) => {
-      const shop = await getShop(db, eventId, shopId, 'share');
-      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
       const scope = { actorId, eventId, operation, key };
       const saved = await recoverCartCommand(db, scope, hash);
       if (saved) return readCart(db, actorId, eventId, saved);
+      const shop = await getShop(db, eventId, shopId, 'share');
+      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
       const cartId = await applyEventCommand(db, {
         ...scope, shopId, hash, revision, requestId, resourceType: 'cart',
         rejection: { resourceType: 'shop', resourceId: shopId, queryPath: shopPath(eventId, shopId) },
@@ -159,8 +164,10 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
         const referenceTotal = await priceSelection(db, eventId, shopId, body.lines);
         const id = randomUUID();
         await db.query(
-          `INSERT INTO public.carts(id,event_id,shop_id,account_id,route,status,reference_total)
-           VALUES($1,$2,$3,$4,$5,'OPEN',$6)`,
+          `WITH changed AS (
+             INSERT INTO public.carts(id,event_id,shop_id,account_id,route,status,reference_total)
+             VALUES($1,$2,$3,$4,$5,'OPEN',$6) RETURNING event_id, id AS resource_id, version
+           ) ${enqueueCartChanges}`,
           [id, eventId, shopId, actorId, route, referenceTotal],
         );
         await insertLines(db, eventId, shopId, id, body.lines);
@@ -188,11 +195,11 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
     const hash = eventCommandHash(eventId, operation, c.req.method, [cartId], body);
     return withSession(c, true, async (db, actorId, revision, requestId) => {
       const { shop_id: shopId } = await getOwnedCart(db, actorId, eventId, cartId);
-      const shop = await getShop(db, eventId, shopId, 'share');
-      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
       const scope = { actorId, eventId, operation, key };
       const saved = await recoverCartCommand(db, scope, hash);
       if (saved) return readCart(db, actorId, eventId, saved);
+      const shop = await getShop(db, eventId, shopId, 'share');
+      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
       const applied = await applyEventCommand(db, {
         ...scope, shopId, hash, revision, requestId, resourceType: 'cart',
         rejection: { resourceType: 'cart', resourceId: cartId, queryPath: cartPath(eventId, cartId) },
@@ -206,8 +213,10 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
           [eventId, shopId, cartId]);
         await insertLines(db, eventId, shopId, cartId, body.lines);
         await db.query(
-          `UPDATE public.carts SET reference_total=$4,version=version+1,updated_at=clock_timestamp()
-            WHERE event_id=$1 AND shop_id=$2 AND id=$3`,
+          `WITH changed AS (
+             UPDATE public.carts SET reference_total=$4,version=version+1,updated_at=clock_timestamp()
+              WHERE event_id=$1 AND shop_id=$2 AND id=$3 RETURNING event_id, id AS resource_id, version
+           ) ${enqueueCartChanges}`,
           [eventId, shopId, cartId, referenceTotal],
         );
         return cartId;

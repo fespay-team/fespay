@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { enqueueInventoryChanges } from './inventory-outbox.js';
+import { enqueueCartChanges, enqueueInventoryChanges } from './resource-outbox.js';
 import { ApiError } from './http-input.js';
 
 export type ProductScope = { eventId: string; shopId: string; productId: string };
@@ -63,15 +63,18 @@ export async function endProductRequests(db: PoolClient, scope: ProductScope, ca
      changed AS (
        UPDATE public.inventory i SET reserved=i.reserved-t.quantity, version=version+1, updated_at=clock_timestamp()
          FROM totals t WHERE i.event_id=$1 AND i.shop_id=$2 AND i.product_id=t.product_id
-        RETURNING i.event_id, i.product_id, i.version
+        RETURNING i.event_id, i.product_id AS resource_id, i.version
      ), notified AS (${enqueueInventoryChanges})
      SELECT (SELECT count(*) FROM totals)=(SELECT count(*) FROM notified) AS complete`,
     [eventId, shopId, endedIds, cause === 'EXPIRED' ? 'EXPIRED' : 'RELEASED'],
   );
   if (!projection.complete) throw new ApiError('DB_UNAVAILABLE', 503, true);
   await db.query(
-    `UPDATE public.carts SET status='OPEN', payment_request_id=NULL, version=version+1, updated_at=clock_timestamp()
-      WHERE event_id=$1 AND shop_id=$2 AND payment_request_id=ANY($3::uuid[]) AND status='CHECKOUT_PENDING'`,
+    `WITH changed AS (
+       UPDATE public.carts SET status='OPEN', payment_request_id=NULL, version=version+1, updated_at=clock_timestamp()
+        WHERE event_id=$1 AND shop_id=$2 AND payment_request_id=ANY($3::uuid[]) AND status='CHECKOUT_PENDING'
+        RETURNING event_id, id AS resource_id, version
+     ) ${enqueueCartChanges}`,
     [eventId, shopId, endedIds],
   );
 }

@@ -286,6 +286,12 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       assert.equal((await call(productList + '/' + otherProduct + '/inventory', organizer, 200)).reserved, 0);
       assert.equal((await owner.query('SELECT status FROM public.payment_requests WHERE id=$1', [expired.requestId])).rows[0].status, 'EXPIRED');
       assert.deepEqual(await inventoryVersions(otherProduct), ['1', '2', '3']);
+      const reopened = await owner.query(
+        `SELECT payload FROM public.outbox WHERE event_id=$1 AND aggregate_id=ANY($2::uuid[])
+           AND aggregate_type='CART' AND event_type='resource.changed' ORDER BY aggregate_id`,
+        [event, [active.cartId, expired.cartId]]);
+      assert.deepEqual(reopened.rows.map(row => row.payload), [active.cartId, expired.cartId].sort().map(resource_id =>
+        ({ resource_type: 'cart', resource_id, version: '2' })));
       const snapshotOnly = await seedRequest([unmanagedProduct], false, false);
       await call(productList + '/' + unmanagedProduct, organizer, 200, { method: 'DELETE', key: 'archive', body: {
         expected_version: '1', reason: '取り扱い終了',

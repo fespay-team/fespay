@@ -44,10 +44,8 @@ export async function getShop(db: PoolClient, eventId: string, shopId: string, l
               ELSE coalesce(s.features->'orders' = 'true'::jsonb,false)
             END AS orders_enabled,
             coalesce(es.settings->'mobile_orders_enabled' = 'true'::jsonb,false) AND
-              CASE es.settings #>> '{features,mobile_orders}'
-                WHEN 'REQUIRED' THEN true WHEN 'PROHIBITED' THEN false
-                ELSE coalesce(s.features->'mobile_orders' = 'true'::jsonb,false)
-              END AS mobile_orders_enabled,
+              coalesce(es.settings #>> '{features,mobile_orders}', 'OPTIONAL') IN ('OPTIONAL','REQUIRED') AND
+              coalesce(s.features->'mobile_orders' = 'true'::jsonb,false) AS mobile_orders_enabled,
             CASE es.settings #>> '{features,fixed_qr}'
               WHEN 'REQUIRED' THEN true WHEN 'PROHIBITED' THEN false
               ELSE coalesce(s.features->'fixed_qr' = 'true'::jsonb,false)
