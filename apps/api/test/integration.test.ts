@@ -601,6 +601,20 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         assert.equal((await response.json()).terms_version, '3');
       }
       assert.deepEqual((await history()).rows, versions);
+      const setExpiration = (expected: string, expiration: string) => api.request(`/v1/events/${createdEventId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'expiry-' + expected },
+        body: JSON.stringify({ ...termsOnly, expected_version: expected, expiration_at: expiration, expiration_terms: '有効期限後に失効' }),
+      });
+      assert.equal((await setExpiration('3', '2027-05-05T00:00:00Z')).status, 200);
+      await owner.query('UPDATE public.events SET first_charge_at=clock_timestamp() WHERE id=$1', [createdEventId]);
+      const earlierExpiry = await setExpiration('4', '2027-05-04T00:00:00Z');
+      assert.equal(earlierExpiry.status, 409);
+      assert.equal((await earlierExpiry.json()).code, 'PROTECTED_POLICY_CHANGE');
+      assert.equal((await history()).rowCount, 3);
+      assert.deepEqual((await owner.query(
+        `SELECT financial_policy_version::text,settings->>'expiration_at' AS expiry FROM event_settings WHERE event_id=$1`,
+        [createdEventId])).rows, [{ financial_policy_version: '3', expiry: '2027-05-05T00:00:00Z' }]);
+
 
       assert.equal((await owner.query('SELECT count(*) FROM public.idempotency_keys WHERE key=$1', ['rollback_idempotency_update'])).rows[0].count, '1');
       contractRecords.push({ path: '/v1/events/{event_id}/settings', method: 'PATCH', status: retryAfterRollback.status,
