@@ -17,7 +17,15 @@ npm run dev
 
 setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。通常の画面入口は[認証画面基盤](../../apps/web/src/features/auth/README.md)で、認証文脈GETと入力部品の確認用表示を提供する。登録/loginの送信や本人session表示はIssue #13/#28の後続実装。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
 
-`http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。公開APIは認証文脈・本人sessionの照会/一覧/失効と本人認証手段一覧の5経路。未認証のcontext以外は、確認済み認証ユーザーと業務アカウントの対応付けが必要で、公開の登録/ログインは未実装。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
+`http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
+
+## 公開メール登録（#13）
+
+1. 同じOriginで `GET /v1/auth/context` を呼び、事前認証Cookieと応答の `csrf_token` を取得する。
+2. `POST /v1/auth/email/register` にCookie、同じOrigin、`X-CSRF-Token`、`X-FesPay-Client-Revision: 1` を付ける。JSON本文は `email`、`password`（15～128文字）、`display_name`（1～40文字）、`terms_version: "1"`、`accepted: true`。登録規約の初版を `1` とする。
+3. 新規・登録済みともに `202` と `accepted: true`、`checked_at` が返る。登録後の認証状態は `ANONYMOUS`。初回はBetter Authの未確認ユーザーとパスワード認証手段、業務アカウント、プロフィール、規約同意の監査記録、確認メールの配送依頼が同一トランザクションで確定する。応答を受け取れず再送しても、これらは各1件で、既存のパスワード・表示名を維持する。
+
+配送依頼は `public.outbox` の `EMAIL_VERIFICATION_REQUESTED`。後続の配送処理には業務アカウントIDだけを渡す。実メールの送信、単回トークンによる確認、公開ログインは #13 の後続実装で扱う。
 
 ## 検証
 
@@ -34,7 +42,7 @@ PYTHON=.venv/bin/python npm run check:design
 
 Windows PowerShellではPythonを `py -3 -m venv .venv`、`.venv/Scripts/python.exe -m pip install -r docs/design/api/validation/requirements.txt` で用意し、`$env:PYTHON='.venv/Scripts/python.exe'; npm run check:design` を使う。DB制約試験もこのpythonで実行する。DB imageが未取得ならCompose upまたは同じdigestのdocker pullを先に行う。
 
-test:integrationは新規tmpfs DB・loopbackの自動port・乱数資格情報を使い、finallyで専用containerを削除する。ComposeのDB/volumeや既存データに触れない。基盤のmigration/権限/認証試験に加え、セッションAPIのCSRF・本人分離・並行失効・期限・rollback・実応答のOpenAPI照合、認証手段一覧の本人分離/秘密非公開/公開UUID、旧schemaへの追記migrationと既存認証データの保持を確認する。配送URLはfixtureのメモリに保持し外部へメールを送らない。PythonはPYTHON指定、macOS/Linuxの.venv/bin/python、python3の順に探す。Windowsは上記のPYTHONをtest:integrationにも指定する。実メール/Google/TOTP再利用・業務MFA成立・実ブラウザーはIssue #13に残る。
+test:integrationは新規tmpfs DB・loopbackの自動port・乱数資格情報を使い、finallyで専用containerを削除する。ComposeのDB/volumeや既存データに触れない。基盤のmigration/権限/認証試験に加え、セッションAPIのCSRF・本人分離・並行失効・期限・rollback・実応答のOpenAPI照合、認証手段一覧の本人分離/秘密非公開/公開UUID、旧schemaへの追記migrationと既存認証データの保持を確認する。配送URLはfixtureのメモリに保持し外部へメールを送らない。PythonはPYTHON指定、macOS/Linuxの.venv/bin/python、python3の順に探す。Windowsは上記のPYTHONをtest:integrationにも指定する。Issue #13 で追加した SMTP・実 Google・TOTP・業務MFAの実行条件と結果は[認証試験報告](../testing/reports/2026-12-07-account-auth.md)を参照する。
 
 GitHub ActionsはLinux/macOS/Windowsの型/build/基本試験、Linuxの設計/API/DB/認証統合を同じlockfileで実行する。ワークフローを追加したことだけでは成功と呼ばず、対象headの実行結果をPRへ記録する。
 

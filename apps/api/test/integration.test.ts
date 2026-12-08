@@ -23,15 +23,20 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
   try {
     await t.test('status before first apply is pending without creating schema', async () => {
       const state = await applyDevelopmentMigrations(db.adminUrl, '', true, true);
-      assert.deepEqual(state.map(row => row.status), ['pending', 'pending', 'pending']);
+      assert.ok(state.length >= 3 && state.every(row => row.status === 'pending'));
       assert.equal((await owner.query("SELECT to_regclass('fespay_meta.migrations') AS relation")).rows[0].relation, null);
     });
-    await t.test('first apply and simultaneous repeats preserve exactly three migrations', async () => {
+    await t.test('first apply and simultaneous repeats preserve each migration exactly once', async () => {
       await applyDevelopmentMigrations(db.adminUrl, db.appPassword, true);
       await Promise.all([applyDevelopmentMigrations(db.adminUrl, db.appPassword, true), applyDevelopmentMigrations(db.adminUrl, db.appPassword, true)]);
-      assert.equal(Number((await owner.query('SELECT count(*) FROM fespay_meta.migrations')).rows[0].count), 3);
-      assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")).rows[0].count), 55);
-      assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='auth'")).rows[0].count), 5);
+      const manifest = JSON.parse(await readFile(new URL('../../../database/migrations/manifest.json',import.meta.url),'utf8'));
+      assert.deepEqual((await owner.query('SELECT id FROM fespay_meta.migrations ORDER BY id')).rows.map(r=>r.id),manifest.map((m:{id:string})=>m.id));
+      const businessSchema = await readFile(new URL('../../../docs/design/database/sql/initial-schema-draft.sql', import.meta.url), 'utf8');
+      const expectedTables = [...businessSchema.matchAll(/^CREATE TABLE ([a-z_]+) \(/gm)].map(match => match[1]);
+      expectedTables.push('account_deletions', 'profile_preservations');
+      const actualTables = await owner.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
+      assert.deepEqual(actualTables.rows.map(row => row.table_name), expectedTables.sort());
+      assert.equal(Number((await owner.query("SELECT count(*) FROM information_schema.tables WHERE table_schema='auth' AND table_name IN ('user','session','account','twoFactor','verification')")).rows[0].count), 5);
     });
     await t.test('recorded checksum drift refuses application', async () => {
       const original = (await owner.query("SELECT sha256 FROM fespay_meta.migrations WHERE id='0001-business'")).rows[0].sha256;

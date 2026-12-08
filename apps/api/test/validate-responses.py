@@ -23,11 +23,16 @@ rows = json.load(sys.stdin)
 for index, row in enumerate(rows):
     operation = contract["paths"][row["path"]][row["method"].lower()]
     response = resolve(operation["responses"][str(row["status"])])
-    schema = {**response["content"]["application/json"]["schema"], "components": contract["components"]}
-    validator = Draft202012Validator(schema, format_checker=FormatChecker())
-    errors = list(validator.iter_errors(row["body"]))
-    # Never echo the response value: it can contain a CSRF token.
-    assert not errors, f"response {index}: schema violation at {[list(error.path) for error in errors]}"
+    if row["status"] == 302:
+        assert row["path"] == "/v1/auth/google/callback" and row["body"] is None
+        schema = response["headers"]["Location"]["schema"]
+        value = row["headers"]["location"]
+    else:
+        schema = response["content"]["application/json"]["schema"]
+        value = row["body"]
+    validator = Draft202012Validator({**schema, "components": contract["components"]}, format_checker=FormatChecker())
+    errors = list(validator.iter_errors(value))
+    assert not errors, f'{row["method"]} {row["path"]} {row["status"]}: schema violation at {[list(error.path) for error in errors]}'
     if "x-error-codes" in response:
         assert row["body"]["code"] in response["x-error-codes"], f"response {index}: undeclared error code"
     assert row["headers"]["cache-control"] == "no-store", f"response {index}: cache header"
