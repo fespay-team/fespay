@@ -10,6 +10,7 @@ import { createAuth } from '../src/auth.js';
 import { readConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
+import { financialSettings, insertFinancialPolicy } from './financial-policy-fixture.js';
 import { startDatabase } from './database.js';
 
 test('AT-006 Google operator must complete business MFA before a charge', async () => {
@@ -92,17 +93,14 @@ test('AT-006 Google operator must complete business MFA before a charge', async 
       "INSERT INTO public.event_policies(id,event_id,policy_version,terms,effective_at,created_by) VALUES(gen_random_uuid(),$1,1,'{}',now()-interval '1 day',$2)",
       [event, target],
     );
+    const settings = financialSettings({
+      starts_at: new Date(Date.now() - 3600000).toISOString(),
+      ends_at: new Date(Date.now() + 3600000).toISOString(),
+    });
+    await insertFinancialPolicy(pool, event, target, 1, settings);
     await pool.query(
-      'INSERT INTO public.event_settings(id,event_id,policy_version,settings) VALUES(gen_random_uuid(),$1,1,$2)',
-      [
-        event,
-        JSON.stringify({
-          charge_window: {
-            starts_at: new Date(Date.now() - 3600000).toISOString(),
-            ends_at: new Date(Date.now() + 3600000).toISOString(),
-          },
-        }),
-      ],
+      'INSERT INTO public.event_settings(id,event_id,policy_version,settings,financial_policy_version) VALUES(gen_random_uuid(),$1,1,$2,1)',
+      [event, JSON.stringify(settings)],
     );
     await pool.query(
       "INSERT INTO public.memberships(id,event_id,account_id,status,accepted_policy_version,joined_at) VALUES(gen_random_uuid(),$1,$2,'ACTIVE',1,now())",
