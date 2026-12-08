@@ -6,10 +6,11 @@ import { AuthRequestError, authIssue } from '../authIssues';
 import { AuthStatus } from '../components/AuthStatus';
 import type { AuthState } from '../contracts';
 import { createFixtureAdapter } from '../demo/fixtures';
-import { fixtureSession } from '../demo/sessionFixture';
+import { createFixtureSession } from '../demo/sessionFixture';
 
 const checked = '2026-12-08T16:23:42.000Z';
-const session = fixtureSession(Date.parse(checked));
+const session = createFixtureSession(() => Date.parse(checked))();
+assert.ok(session);
 const context = {
   authentication_stage: 'AUTHENTICATED', authenticated: true, csrf_token: 'never-render-this',
   checked_at: checked, expires_at: '2026-12-08T16:53:42.000Z',
@@ -54,4 +55,25 @@ test('revoked demo: authentication check precedes a 401, then a manual retry ret
   await assert.rejects(adapter.getMySession(signal), error =>
     error instanceof AuthRequestError && error.issue.kind === 'unauthorized');
   assert.equal((await adapter.getContext(signal)).authentication_stage, 'ANONYMOUS');
+});
+
+test('demo sessions expire after seven idle days and never extend their thirty-day final deadline', () => {
+  const start = Date.parse(checked);
+  const day = 86_400_000;
+  let now = start;
+  const activeSession = createFixtureSession(() => now);
+  const inactiveSession = createFixtureSession(() => now);
+  const finalDeadline = new Date(start + 30 * day).toISOString();
+
+  // Access the same session often enough to keep its idle deadline alive.
+  for (const elapsedDays of [0, 6, 7, 12, 18, 24, 29]) {
+    now = start + elapsedDays * day;
+    const current = activeSession();
+    assert.ok(current);
+    assert.equal(current.absoluteExpiresAt, finalDeadline);
+    assert.equal(current.idleExpiresAt, new Date(start + Math.min(elapsedDays + 7, 30) * day).toISOString());
+    if (elapsedDays >= 7) assert.equal(inactiveSession(), null);
+  }
+  now = start + 30 * day;
+  assert.equal(activeSession(), null);
 });

@@ -1,6 +1,6 @@
 import { authIssue, authResponseIssue, AuthRequestError } from '../authIssues';
 import type { AuthAdapter, AuthContext } from '../contracts';
-import { fixtureSession } from './sessionFixture';
+import { createFixtureSession } from './sessionFixture';
 
 export const scenarios = {
   anonymous: '未ログイン',
@@ -63,17 +63,26 @@ function waitForFixture(signal: AbortSignal) {
 
 /** Development entry only. Does not create a session or persist credentials. */
 export function createFixtureAdapter(scenario: Scenario): AuthAdapter {
-  let revoked = false;
+  const readSession = createFixtureSession();
+  let currentScenario = scenario;
   return {
     async getContext(signal) {
       await waitForFixture(signal);
-      return fixtureContext(revoked ? 'anonymous' : scenario);
+      if ((currentScenario === 'authenticated' || currentScenario === 'session_revoked') && !readSession()) {
+        currentScenario = 'anonymous';
+      }
+      return fixtureContext(currentScenario);
     },
     async getMySession(signal) {
       await waitForFixture(signal);
-      if (scenario === 'session_revoked') revoked = true;
-      if (scenario !== 'authenticated') throw new AuthRequestError(authIssue('unauthorized'));
-      return fixtureSession();
+      if (currentScenario === 'authenticated') {
+        const session = readSession();
+        if (session) return session;
+        currentScenario = 'anonymous';
+      } else if (currentScenario === 'session_revoked') {
+        currentScenario = 'anonymous';
+      }
+      throw new AuthRequestError(authIssue('unauthorized'));
     },
   };
 }

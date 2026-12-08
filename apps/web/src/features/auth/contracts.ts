@@ -50,6 +50,7 @@ export type AuthState =
     };
 
 export interface AuthAdapter {
+  /** The adapter validates the wire response before resolving either read. */
   getContext(signal: AbortSignal): Promise<AuthContext>;
   getMySession(signal: AbortSignal): Promise<MySession>;
 }

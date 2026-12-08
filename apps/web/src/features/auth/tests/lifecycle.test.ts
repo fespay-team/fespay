@@ -114,6 +114,46 @@ test('context expiry aborts an in-flight session read without another GET', asyn
   assert.equal(f.sessionRequests(), 1);
 });
 
+test('a context response overtaken by a window focus cannot start a private session read', async t => {
+  let delayed!: (context: AuthContext) => void;
+  let sessionRequests = 0;
+  const controller = createAuthController({
+    getContext: () => new Promise(resolve => { delayed = resolve; }),
+    async getMySession() { sessionRequests++; return testSession(0); },
+  });
+  const events = new EventTarget();
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
+  t.after(observeAuth(controller, events, page));
+
+  events.dispatchEvent(new Event('focus'));
+  delayed({
+    authentication_stage: 'AUTHENTICATED', authenticated: true, csrf_token: 'old-context',
+    checked_at: new Date(0).toISOString(), expires_at: new Date(halfHour).toISOString(),
+  });
+  await afterRequests();
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
+  assert.equal(sessionRequests, 0);
+});
+
+test('history navigation drops personal data, with no GET on cached-page restore', async t => {
+  const f = openPage(t, 'AUTHENTICATED');
+  await afterRequests();
+  const show = (persisted: boolean) =>
+    f.windowEvents.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+
+  show(false); // First page load is not a previous document being restored.
+  assert.equal(f.controller.getSnapshot().status, 'ready');
+  f.windowEvents.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  show(true);
+  assert.deepEqual([f.requests(), f.sessionRequests()], [1, 1]);
+
+  await f.controller.refresh();
+  show(true); // No earlier visibility notification is needed for this safeguard.
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  assert.deepEqual([f.requests(), f.sessionRequests()], [2, 2]);
+});
+
 test('a session expiring before the context drops account data without polling', async t => {
   const f = openPage(t, 'AUTHENTICATED', 'visible', async () => testSession(0, {
     idleExpiresAt: new Date(1_000).toISOString(),

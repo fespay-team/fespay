@@ -24,26 +24,28 @@ export function observeAuth(
     expireWhenDue();
   };
   const unsubscribe = controller.subscribe(scheduleExpiry);
-  const invalidateKnownContext = () => {
-    const { status } = controller.getSnapshot();
-    if (status === 'ready' || status === 'session-loading') controller.invalidate();
+  // The cookie can change even while the first context read is still pending.
+  // Never let a response started before a lifecycle change restore personal data.
+  const invalidate = () => controller.invalidate();
+  const onPageShow = (event: Event) => {
+    if ('persisted' in event && event.persisted === true) invalidate();
   };
-  const visibilityChanged = () => {
-    if (page.visibilityState === 'hidden') controller.invalidate();
-    else invalidateKnownContext();
-  };
-  windowEvents.addEventListener('focus', invalidateKnownContext);
-  windowEvents.addEventListener('online', invalidateKnownContext);
-  page.addEventListener('visibilitychange', visibilityChanged);
+  windowEvents.addEventListener('focus', invalidate);
+  windowEvents.addEventListener('online', invalidate);
+  windowEvents.addEventListener('pagehide', invalidate);
+  windowEvents.addEventListener('pageshow', onPageShow);
+  page.addEventListener('visibilitychange', invalidate);
   // A restored background tab must not count as a user opening the app.
   if (page.visibilityState === 'visible') void controller.refresh();
   else controller.invalidate();
   return () => {
     unsubscribe();
     clearTimeout(timer);
-    windowEvents.removeEventListener('focus', invalidateKnownContext);
-    windowEvents.removeEventListener('online', invalidateKnownContext);
-    page.removeEventListener('visibilitychange', visibilityChanged);
+    windowEvents.removeEventListener('focus', invalidate);
+    windowEvents.removeEventListener('online', invalidate);
+    windowEvents.removeEventListener('pagehide', invalidate);
+    windowEvents.removeEventListener('pageshow', onPageShow);
+    page.removeEventListener('visibilitychange', invalidate);
     controller.invalidate();
   };
 }

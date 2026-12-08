@@ -18,29 +18,31 @@ function isLoginChallenge(value: unknown): value is LoginChallenge {
     && value.methods.every(method => method === 'TOTP' || method === 'RECOVERY_CODE');
 }
 
-export function parseAuthContext(value: unknown): AuthContext {
+function isAuthContext(value: unknown): value is AuthContext {
   if (
     !hasOnlyKeys(value, contextKeys)
     || typeof value.csrf_token !== 'string'
     || value.csrf_token.length < 1
-    || value.csrf_token.length > 1024
+    || [...value.csrf_token].length > 1024
     || !isUtc(value.expires_at)
     || !isUtc(value.checked_at)
     || Date.parse(value.expires_at) <= Date.parse(value.checked_at)
   ) {
-    return invalidResponse();
+    return false;
   }
 
-  const stage = value.authentication_stage;
-  if (stage !== 'ANONYMOUS' && stage !== 'LOGIN_CHALLENGE' && stage !== 'AUTHENTICATED') {
-    return invalidResponse();
+  switch (value.authentication_stage) {
+    case 'LOGIN_CHALLENGE':
+      return value.authenticated === false && isLoginChallenge(value.login_challenge);
+    case 'ANONYMOUS':
+    case 'AUTHENTICATED':
+      return value.authenticated === (value.authentication_stage === 'AUTHENTICATED')
+        && !('login_challenge' in value);
+    default:
+      return false;
   }
-  if (value.authenticated !== (stage === 'AUTHENTICATED')) return invalidResponse();
+}
 
-  if (stage === 'LOGIN_CHALLENGE') {
-    if (!isLoginChallenge(value.login_challenge)) return invalidResponse();
-  } else if ('login_challenge' in value) {
-    return invalidResponse();
-  }
-  return value as unknown as AuthContext;
+export function parseAuthContext(value: unknown): AuthContext {
+  return isAuthContext(value) ? value : invalidResponse();
 }

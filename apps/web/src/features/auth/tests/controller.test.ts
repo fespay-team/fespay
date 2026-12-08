@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { authIssue, AuthRequestError } from '../api';
+import { createAuthAdapter } from '../api';
+import { authIssue, AuthRequestError } from '../authIssues';
 import { createAuthController } from '../controller';
 import type { AuthAdapter, AuthContext, AuthState } from '../contracts';
 import { contextOnly, testSession } from './sessionFixtures';
@@ -90,7 +91,7 @@ test('server lifetime is mapped to local request start despite a skewed device c
   assert.equal(ready(controller.getSnapshot()).expiresAt, 10_500);
 });
 
-test('a context exhausted in transit is never published as a fresh anonymous context', async () => {
+test('a valid context that expires in transit is stale, not a malformed response', async () => {
   let localNow = 500;
   const source = deferredAdapter();
   const controller = createAuthController(source.adapter, () => localNow);
@@ -98,7 +99,7 @@ test('a context exhausted in transit is never published as a fresh anonymous con
   localNow = 10_500;
   source.requests[0].resolve(anonymous(10_000));
   await pending;
-  assert.equal(issue(controller.getSnapshot()).kind, 'invalid_response');
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
 });
 
 test('challenge lifetime is independent of CSRF lifetime and never implies authenticated state', async () => {
@@ -186,9 +187,15 @@ test('invalid and unavailable adapter results stay errors without retaining cred
     assert.equal(controller.getSnapshot().status, 'error');
     assert.doesNotMatch(JSON.stringify(controller.getSnapshot()), /secret-internal-error/);
   }
-  const controller = createAuthController(contextOnly(async () => ({ ...anonymous(), authenticated: true }) as unknown as AuthContext));
+  const calls: string[] = [];
+  const adapter = createAuthAdapter(async path => {
+    calls.push(String(path));
+    return Response.json({ ...anonymous(), authentication_stage: 'AUTHENTICATED' });
+  });
+  const controller = createAuthController(adapter);
   await controller.refresh();
   assert.equal(issue(controller.getSnapshot()).kind, 'invalid_response');
+  assert.deepEqual(calls, ['/v1/auth/context'], 'an invalid context must not start a private read');
 });
 
 test('subscribers can detach without receiving later state changes', async () => {
