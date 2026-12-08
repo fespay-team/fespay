@@ -52,9 +52,10 @@ test('readiness rejects a DB outage without reflecting its sensitive error', asy
 });
 test('raw authentication and unimplemented business routes are not exposed', async () => {
   const app = createApp(async () => {});
-  for (const path of ['/api/auth/sign-up/email', '/v1/auth/sign-up/email', '/v1/events']) {
+  for (const path of ['/api/auth/sign-up/email', '/v1/auth/sign-up/email', '/v1/events/not-a-supported-route']) {
     assert.equal((await app.request(path, { method: 'POST' })).status, 404);
   }
+  assert.equal((await app.request('/v1/events', { method: 'POST' })).status, 415);
 });
 
 test('private event access hides only authentication failures and keeps authorized validation and dependency errors', async () => {

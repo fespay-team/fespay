@@ -11,6 +11,7 @@ import https from 'node:https';
 
 const exec = promisify(execFile);
 const setupUser = `${process.getuid()}:${process.getgid()}`;
+const setupImage = process.env.FESPAY_SETUP_IMAGE ?? 'fespay-setup:local';
 const root = fileURLToPath(new URL('../', import.meta.url));
 await mkdir(resolve(root, '.tmp'), { recursive: true });
 const tmp = await mkdtemp(resolve(root, '.tmp/docker-smoke-'));
@@ -70,7 +71,7 @@ try {
     '-f',
     'infra/docker/Dockerfile.setup',
     '-t',
-    'fespay-setup:local',
+    setupImage,
     '.',
   ]);
   for (const mode of ['local', 'staging']) {
@@ -83,7 +84,7 @@ try {
       setupUser,
       '-v',
       tmp + ':/workspace',
-      'fespay-setup:local',
+      setupImage,
       mode,
       '--project',
       project,
@@ -101,7 +102,7 @@ try {
         setupUser,
         '-v',
         tmp + ':/workspace',
-        'fespay-setup:local',
+        setupImage,
         mode,
       ]),
     );
