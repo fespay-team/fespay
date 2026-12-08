@@ -42,6 +42,63 @@ try{
     evidence.push({case:'B-amount-keyboard-success-next-visitor',exactAmount:'9007199254740993',noDebitBeforePayer:true,transactionVerified:true,scopeSwitchLocked:true,width320Text200:true,touchTargets44:true});await p.close();
   }
   if(process.env.FESPAY_REGISTER_SMOKE!=='1'){
+    for(const issue of ['R1','R2']){
+      const p=await page();
+      await prepare(p);
+      await p.evaluate(`(async()=>{
+        const {createRegisterController}=await import('/src/features/management/register/controller.ts');
+        const {createRegisterRecovery,browserRegisterLease}=await import('/src/features/management/register/recovery.ts');
+        const {registerFailure}=await import('/src/features/management/register/fixture.ts');
+        const scope=qa.c.scope, access=()=>({authenticated:true,online:navigator.onLine,currentRevision:true});
+        const recovery=createRegisterRecovery(scope.actorId,{
+          keys:()=>Object.keys(localStorage),getItem:k=>localStorage.getItem(k),
+          setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k)
+        });
+        const source=qa.server.merchant(scope,access,()=> 'lost-response');
+        const run=window.rereview={posts:0,wrongPayer:true,recovery};
+        const adapter={...source,
+          async createPaymentRequest(...args){
+            run.posts++;
+            if('${issue}'==='R1')return source.createPaymentRequest(...args);
+            if(run.posts===1)throw registerFailure(429,'RATE_LIMITED','wait','1');
+            return new Promise((_,reject)=>{run.accept=()=>reject(registerFailure(202,'REQUEST_IN_PROGRESS','accepted'));});
+          },
+          async getPaymentRequest(...args){
+            const request=await source.getPaymentRequest(...args);
+            return run.wrongPayer?{...request,payer_account_id:'00000008-0000-4000-8000-000000000002'}:request;
+          }
+        };
+        run.c=createRegisterController({scope,access,adapter,recovery,lease:browserRegisterLease(scope),poll:false});
+        await run.c.load();
+        const {token,amount}=qa.c.getSnapshot();
+        run.c.edit(token,amount);await run.c.resolve();run.c.review(true);await run.c.create();
+      })()`);
+      if(issue==='R1'){
+        await p.offline(true);await p.evaluate('rereview.c.invalidate()');await p.offline(false);
+        await p.evaluate('rereview.c.refresh()');
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().request'),undefined);
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().validated'),false);
+        await p.evaluate('rereview.wrongPayer=false;rereview.c.refresh()');
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().phase'),'awaiting');
+        assert.equal(await p.evaluate('rereview.posts'),1);
+        evidence.push({case:'rereview-reconnect-wrong-payer',rejectedMismatch:true,recoveredOriginal:true,posts:1});
+      }else{
+        await p.wait('performance.now()>=rereview.c.getSnapshot().retryAt','first 429 deadline');
+        await p.evaluate('rereview.c.refresh()');
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().retryAllowed'),true);
+        await p.evaluate('void rereview.c.retryOriginal()');
+        await p.wait('!!rereview.accept&&!rereview.c.getSnapshot().busy','10s POST timeout',15000);
+        await p.evaluate('rereview.accept()');
+        await p.wait('rereview.recovery.records()[0]?.pendingObserved===true','journal updated after timeout');
+        await p.evaluate('rereview.c.refresh()');
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().commandStatus'),'UNKNOWN');
+        assert.equal(await p.evaluate('rereview.c.getSnapshot().retryAllowed'),false);
+        await p.evaluate('rereview.c.retryOriginal()');
+        assert.equal(await p.evaluate('rereview.posts'),2);
+        evidence.push({case:'rereview-timeout-late-202',nativeTimeoutMs:10000,durablePending:true,afterUnknownRetryAllowed:false,posts:2});
+      }
+      await p.close();
+    }
     {
       const p=await page();await prepare(p);await p.evaluate(`window.reviewHold=navigator.locks.request('fespay:m05:'+qa.c.scope.actorId+':'+qa.c.scope.eventId,()=>new Promise(r=>window.reviewRelease=r));true`);await p.wait('!!window.reviewRelease','native lock held');await p.click('本人へ支払要求を送る');await p.wait('qa.c.getSnapshot().busy','queued write');
       assert.equal(await p.evaluate('(async()=>(await navigator.locks.query()).pending.length>0)()'),true);await p.evaluate('qa.c.invalidate();reviewRelease();true');await p.wait('!qa.c.getSnapshot().busy','queued write cancelled by generation');assert.equal(await p.evaluate('qa.server.inspect().writes'),0);assert.equal(await p.evaluate('qa.c.getSnapshot().record'),undefined);evidence.push({case:'review-native-Web-Locks-generation-change',queuedLockObserved:true,noPostAfterInvalidation:true});await p.close();
@@ -108,5 +165,5 @@ try{
       const p=await page();await prepare(p);await create(p);const key=await p.evaluate('qa.c.getSnapshot().record.key');await p.evaluate('window.qaReloadMarker=true');await p.send('Page.reload',{ignoreCache:true});await p.wait(`!window.qaReloadMarker&&!!document.querySelector('.mg-register')`,'hard reload M05 restoration');await p.live();await p.wait(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&!qa.c.getSnapshot().busy`,'new fixture UNKNOWN');assert.equal(await p.evaluate('qa.c.getSnapshot().record.key'),key);assert.equal(await p.evaluate('qa.server.inspect().writes'),0);await p.screen('hard-reload-unknown-320.png');evidence.push({case:'hard-reload-original-key-UNKNOWN',noReplacementPost:true,fixtureMemoryResetExplicit:true});await p.close();
     }
   }
-  assert.equal(evidence.length,process.env.FESPAY_REGISTER_SMOKE==='1'?1:21);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
+  assert.equal(evidence.length,process.env.FESPAY_REGISTER_SMOKE==='1'?1:23);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
 }finally{for(const p of connections){if(p.ws.readyState===1)p.ws.close();}chrome.kill();}

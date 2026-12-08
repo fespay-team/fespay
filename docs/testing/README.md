@@ -16,6 +16,7 @@
 | [M04の最新main統合と全件再検証](reports/2026-12-08-management-charge-final-integration.md) | #62～#65を保持した通常merge、管理485件・API単体10件・実Chrome全24ケース。認証/M04双方の証跡と正式ATの記録を維持 |
 | [M05 B方式・金額入力fixture](reports/2026-12-08-management-register-payment-b-fixture.md) | 店舗要求と別主体承認を分離。管理571件（M05追加86件）、M05実Chrome12ケース・M04回帰24ケース。実API・正式ATは未実施 |
 | [M05初回レビュー修正](reports/2026-12-08-management-register-payment-b-review.md) | 取消元キー、元担当者資格、照会開始時刻、worker自動復帰、別タブ排他。修正前再現と追加36件。初回実装の結果は履歴として保持。正式ATは未実施 |
+| [M05再レビュー修正](reports/2026-12-08-management-register-payment-b-rereview.md) | 通信復帰時の来場者照合とタイムアウト後の202。修正前後の回帰14件・実Chrome23件 |
 
 公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
 
