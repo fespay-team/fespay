@@ -19,6 +19,20 @@ Better Authのidentity/session/因子/回復コード/OAuth/challengeは認証�
 
 集計はscaleなしnumericと有限整数検査を使い、1取引の30桁制限を合計へ流用しない。DB型に実装上の有限範囲はあり、APIの「桁を限定しない」は業務上限を付けない意味とする。
 
+## 0010で追加する金銭条件履歴
+
+[0010-financial-policy-history.sql](../../../database/migrations/0010-financial-policy-history.sql) は、以下の初期スキーマに加える差分である。EVT-05 の照会経路は `ledger_entries.transaction_id → transactions.(event_id, financial_policy_version) → event_financial_policy_versions.(event_id, version)`。
+
+| 保存先 | 列と制約 |
+| --- | --- |
+| `event_financial_policy_versions` | 主キーは `(event_id, version)`。各版に `conditions`（JSONB）、`recorded_at`、`recorded_by`（業務アカウント）、`reason` を保存する。移行時の初版だけは記録者がNULL。トリガーで更新・削除を拒否する。 |
+| `event_settings.financial_policy_version` | 現行の金銭条件版。同一イベントの履歴行を外部キーで参照し、設定内の金銭条件が履歴と一致することをトリガーで検査する。既存の参加条件版 `policy_version`、排他用の設定版 `version` は独立している。 |
+| `transactions.financial_policy_version` | 新規CHARGEの成立時に必須。同一イベントの履歴行を外部キーで参照する。成立後は既存の取引不変トリガーが参照値も保護する。 |
+
+`financial_policy_snapshot(settings)` はチャージ・支払・譲渡・通常払戻し・精算専用払戻しの各期間、譲渡と通常払戻しの可否、両払戻しの場所と公開連絡先、失効日時と条件文を抽出する。期間は開始・終了、連絡先は公開メール・HTTPS URLを取り出し、保存済み日時の文字列表現を保持する。必須項目の欠落や型不一致ではSQL NULLを返す。日時の前後関係や連絡先の所有確認などの業務検証は書き込みAPIで行う。
+
+#52 の設定更新では、イベント行をロックし、金銭条件が変わる場合に履歴を追加してから同じトランザクションで現行設定を切り替える。#49 のチャージ確定では同じ順序でロックし、受付判定に使った版を成立取引のINSERT時に指定する。移行前の証跡と未特定件数の確認方法は[開発用migration](../../../database/README.md#0010-金銭条件履歴の移行)を参照する。
+
 ## テーブル・全列
 
 

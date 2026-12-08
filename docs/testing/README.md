@@ -7,7 +7,10 @@
 | [開発基盤](development-foundation.md) | PR #15時点の基盤・内部認証・開発migration・CI。検証時の件数を保持 |
 | [本人セッション](auth-session-adapter.md) | PR #19、CSRF/Origin/本人分離/失効/期限/監査Tx。認証全体は未完了 |
 | [認証手段一覧](auth-identity-list.md) | PR #23、公開UUID/本人分離/旧DBからの補完。実Googleの合格を含まない |
+| [アカウント認証と業務MFA](reports/2026-12-07-account-auth.md) | #13 の SMTP 受信、実 Google、認証とチャージの結合、退会台帳の復元。因子喪失窓口と作者外レビューは未了 |
 
-現在の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
+公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
+
+PR #23時点の通常8件・DB統合34件、実応答83件のOpenAPI照合と、設計のschema378件/wire69件/DB制約104件を、それぞれの対象範囲で参照します。ATの全条件・実ブラウザー・実機・負荷・復旧・公開条件の達成へ読み替えません。
 
 実行後は[試験報告テンプレート](../templates/test-report.md)を使い、reports/YYYY-MM-DD-topic.mdへ条件・対象commit・実結果を記録します。未実施/合格/不合格/ブロックを区別し、再試験で過去の不合格を消しません。自動試験はapps/api/testと設計検証器にあり、横断E2E/負荷/障害は未実装。現在の残件は[採択・進捗記録](../project/design-status.md)。

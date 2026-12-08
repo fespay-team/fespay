@@ -217,7 +217,7 @@ try {
       ).status,
       403,
     );
-    const count = await compose(
+    const applied = await compose(
       'exec',
       '-T',
       'db',
@@ -227,9 +227,10 @@ try {
       '-d',
       env.FESPAY_DATABASE,
       '-Atc',
-      'SELECT count(*) FROM fespay_meta.migrations',
+      "SELECT id || ':' || sha256 FROM fespay_meta.migrations ORDER BY id",
     );
-    assert.equal(count.trim(), '3');
+    const migrations = JSON.parse(await readFile(resolve(root, 'database/migrations/manifest.json'), 'utf8'));
+    assert.deepEqual(applied.trim().split(/\r?\n/), migrations.map(({ id, sha256 }) => id + ':' + sha256));
     await compose('restart', 'api');
     await compose('up', '-d', '--wait', 'api', 'gateway');
     assert.equal(

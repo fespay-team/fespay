@@ -11,6 +11,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   const host = env.HOST ?? '127.0.0.1';
   if (!['127.0.0.1', '0.0.0.0', '::1', '::'].includes(host)) throw new Error('Invalid HOST');
   if (Boolean(env.GOOGLE_CLIENT_ID) !== Boolean(env.GOOGLE_CLIENT_SECRET)) throw new Error('Both Google credentials are required');
-  return { databaseUrl, secret, origin: origin.origin, port, host, googleClientId: env.GOOGLE_CLIENT_ID, googleClientSecret: env.GOOGLE_CLIENT_SECRET };
+  if (Boolean(env.SMTP_URL) !== Boolean(env.MAIL_FROM)) throw new Error('Both SMTP_URL and MAIL_FROM are required');
+  if (env.SMTP_URL && !['smtp:', 'smtps:'].includes(new URL(env.SMTP_URL).protocol)) throw new Error('Unsupported SMTP_URL');
+  return { smtpUrl: env.SMTP_URL, mailFrom: env.MAIL_FROM, databaseUrl, secret, origin: origin.origin, port, host, googleClientId: env.GOOGLE_CLIENT_ID, googleClientSecret: env.GOOGLE_CLIENT_SECRET };
 }
 export type Config = ReturnType<typeof readConfig>;
