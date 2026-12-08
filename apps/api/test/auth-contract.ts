@@ -5,15 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 
 // Retain only synthetic test responses in memory. The validator reports paths, never secret values.
-export function observeAuthContract(app: Hono) {
+export function observeAuthContract(app: Hono, pathTemplate = (path: string) => path
+  .replace(/(\/login-challenges\/)[^/]+\/complete$/, '$1{challenge_id}/complete')
+  .replace(/(\/google\/flows\/)[^/]+$/, '$1{flow_id}')
+  .replace(/(\/identities\/)[^/]+$/, '$1{identity_id}')) {
   const records: unknown[] = [];
   const observed = new Hono();
   observed.all('*', async (c) => {
     const r = await app.fetch(c.req.raw);
-    const path = new URL(c.req.url).pathname
-      .replace(/(\/login-challenges\/)[^/]+\/complete$/, '$1{challenge_id}/complete')
-      .replace(/(\/google\/flows\/)[^/]+$/, '$1{flow_id}')
-      .replace(/(\/identities\/)[^/]+$/, '$1{identity_id}');
+    const path = pathTemplate(new URL(c.req.url).pathname);
     records.push({
       path,
       method: c.req.method,

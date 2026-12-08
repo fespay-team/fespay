@@ -3,8 +3,9 @@ export class ApiError extends Error {
     public code: string,
     public status: number,
     public retryable = false,
+    options?: ErrorOptions,
   ) {
-    super(code);
+    super(code, options);
   }
 }
 
