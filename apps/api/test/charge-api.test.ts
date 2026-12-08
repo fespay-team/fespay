@@ -7,6 +7,7 @@ import { createChargeApi } from '../src/charge-api.js';
 import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
 import { csrf, tokenCodec } from '../src/auth-tokens.js';
+import { financialSettings, insertFinancialPolicy } from './financial-policy-fixture.js';
 import { startDatabase } from './database.js';
 
 test('charge preparation, completion and cancellation preserve ledger atomicity and idempotency', { timeout: 120000 }, async (t) => {
@@ -85,6 +86,15 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
     );
     return raw;
   };
+  const setFinancialSettings = async (settings: object) => owner.query(
+    `WITH policy AS (
+       INSERT INTO public.event_financial_policy_versions(event_id,version,conditions,recorded_by,reason)
+       SELECT event_id,financial_policy_version+1,public.financial_policy_snapshot($2::jsonb),$3,'試験条件の更新'
+         FROM public.event_settings WHERE event_id=$1 RETURNING version
+     )
+     UPDATE public.event_settings SET settings=$2::jsonb,financial_policy_version=(SELECT version FROM policy)
+      WHERE event_id=$1`, [eventId, JSON.stringify(settings), eventOwnerId],
+  );
   const seedBusinessSession = (accountId: string) => owner.query(
     `INSERT INTO public.auth_contexts(id,account_id,auth_session_ref,business_mfa_verified_at,last_business_activity_at)
      VALUES($1,$2,$3,now()-interval '1 hour',now()-interval '20 minutes')`,
@@ -115,9 +125,14 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       'INSERT INTO public.event_policies(id,event_id,policy_version,terms,effective_at,created_by) VALUES($1,$2,1,$3,$4,$5)',
       [randomUUID(), eventId, '{}', eventStart, eventOwnerId],
     );
+    const settings = financialSettings({
+      starts_at: new Date(now.getTime() - 3600000).toISOString(),
+      ends_at: new Date(now.getTime() + 3600000).toISOString(),
+    });
+    await insertFinancialPolicy(owner, eventId, eventOwnerId, 1, settings);
     await owner.query(
-      'INSERT INTO public.event_settings(id,event_id,policy_version,settings) VALUES($1,$2,1,$3)',
-      [randomUUID(), eventId, JSON.stringify({ charge_window: { starts_at: new Date(now.getTime() - 3600000).toISOString(), ends_at: new Date(now.getTime() + 3600000).toISOString() } })],
+      'INSERT INTO public.event_settings(id,event_id,policy_version,settings,financial_policy_version) VALUES($1,$2,1,$3,1)',
+      [randomUUID(), eventId, JSON.stringify(settings)],
     );
     await owner.query(
       'INSERT INTO public.memberships(id,event_id,account_id,status,accepted_policy_version,joined_at) VALUES($1,$2,$3,$4,1,$5)',
@@ -298,6 +313,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(prepared.response.status, 201);
       const chargeId = prepared.data.charge_id as string;
       const body = { expected_version: prepared.data.version, amount: '900', cash_received_confirmed: true };
+      await setFinancialSettings({ ...settings, cash_refund_location: '変更後の受付' });
       const beforeComplete = await businessActivity();
       const racing = await Promise.all([
         call('POST', `/v1/events/${eventId}/charges/${chargeId}/complete`, body, { 'Idempotency-Key': 'complete-key-0002' }),
@@ -310,6 +326,11 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(Number((await owner.query('SELECT count(*) FROM public.ledger_entries WHERE transaction_id=$1', [completed.data.transaction_id])).rows[0].count), 2);
       assert.equal(Number((await owner.query("SELECT count(*) FROM public.transactions WHERE origin_kind='CHARGE' AND origin_id=$1", [chargeId])).rows[0].count), 1);
       assert.equal(Number((await owner.query("SELECT count(*) FROM public.outbox WHERE aggregate_id=$1 AND event_type='CHARGE_SUCCEEDED'", [chargeId])).rows[0].count), 1);
+      const applied = await owner.query(
+        `SELECT t.financial_policy_version::text AS version,p.conditions->>'cash_refund_location' AS location
+           FROM public.transactions t JOIN public.event_financial_policy_versions p
+             ON p.event_id=t.event_id AND p.version=t.financial_policy_version WHERE t.id=$1`, [completed.data.transaction_id]);
+      assert.deepEqual(applied.rows, [{ version: '2', location: '変更後の受付' }]);
       const retry = await call('POST', `/v1/events/${eventId}/charges/${chargeId}/complete`, body, { 'Idempotency-Key': 'complete-key-0002' });
       assert.equal(retry.response.status, 200);
       assert.equal(retry.data.transaction_id, completed.data.transaction_id);
@@ -491,6 +512,11 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         await owner.query('DROP TRIGGER reject_charge_ledger ON public.ledger_entries');
         await owner.query('DROP FUNCTION public.reject_charge_ledger()');
       }
+      const retried = await call('POST', `/v1/events/${eventId}/charges/${chargeId}/complete`, body, { 'Idempotency-Key': 'complete-key-rollback' });
+      assert.equal(retried.response.status, 200);
+      assert.deepEqual((await owner.query(
+        'SELECT financial_policy_version::text FROM public.transactions WHERE origin_id=$1', [chargeId],
+      )).rows, [{ financial_policy_version: '2' }]);
     });
 
     await t.test('expired identity tokens and missing current grant fail without creating a charge', async () => {
@@ -515,6 +541,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
 
     for (const stop of ['window', 'service', 'event', 'shop'] as const) {
       await t.test(`received cash is recorded once when intake stops (${stop})`, async () => {
+        const priorBalance = (await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount;
         const shopId = stop === 'shop' ? randomUUID() : null;
         const activeGrant = shopId ? randomUUID() : grantId;
         if (shopId) {
@@ -541,10 +568,8 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         const previous = (await owner.query('SELECT settings FROM public.event_settings WHERE event_id=$1', [eventId])).rows[0].settings;
         const suspensionId = randomUUID();
         if (stop === 'window') {
-          await owner.query(
-            `UPDATE public.event_settings SET settings=jsonb_set(settings,'{charge_window,ends_at}',to_jsonb($2::text)) WHERE event_id=$1`,
-            [eventId, new Date(Date.now() - 1000).toISOString()],
-          );
+          await setFinancialSettings({ ...previous,
+            charge_window: { ...previous.charge_window, ends_at: new Date(Date.now() - 1000).toISOString() } });
         } else if (stop === 'service') {
           await owner.query("UPDATE public.service_control SET status='EMERGENCY_STOP'");
         } else {
@@ -579,7 +604,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             [eventId, key],
           )).rows[0];
           assert.deepEqual(saved, { status: 'REJECTED', rejection_code: 'INVALID_STATE', result_resource_id: chargeId });
-          assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, '900');
+          assert.equal((await owner.query('SELECT available_amount::text FROM public.wallets WHERE id=$1', [walletId])).rows[0].available_amount, priorBalance);
           assert.equal((await owner.query('SELECT count(*)::int AS n FROM public.transactions WHERE origin_id=$1', [chargeId])).rows[0].n, 0);
 
           const recovered = await lookup();
@@ -611,7 +636,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         } finally {
           await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grantId]);
           if (stop === 'window') {
-            await owner.query('UPDATE public.event_settings SET settings=$2 WHERE event_id=$1', [eventId, previous]);
+            await setFinancialSettings(previous);
           } else if (stop === 'service') {
             await owner.query("UPDATE public.service_control SET status='ENABLED'");
           } else {
@@ -644,10 +669,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       const atEnd = await prepare();
       assert.equal(atEnd.response.status, 201);
       try {
-        await owner.query(
-          "UPDATE public.event_settings SET settings=jsonb_set(settings,'{charge_window,ends_at}',to_jsonb($2::text)) WHERE event_id=$1",
-          [eventId, endsAt],
-        );
+        await setFinancialSettings({ ...original, charge_window: { ...original.charge_window, ends_at: endsAt } });
 
         await t.test('one microsecond before the end, preparation and completion succeed', async () => {
           fixedDatabaseTime = second + '.123899Z';
@@ -675,7 +697,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         });
       } finally {
         fixedDatabaseTime = undefined;
-        await owner.query('UPDATE public.event_settings SET settings=$2 WHERE event_id=$1', [eventId, original]);
+        await setFinancialSettings(original);
       }
     });
   } finally {

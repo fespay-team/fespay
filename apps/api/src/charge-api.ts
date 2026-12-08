@@ -208,13 +208,14 @@ export function createChargeApi(options: {
     return suspensions.rowCount === 0;
   }
 
-  async function lockChargeWindow(client: PoolClient, eventId: string) {
-    const settings = (await client.query(
-      `SELECT settings->'charge_window' AS charge_window
+  async function lockChargePolicy(client: PoolClient, eventId: string) {
+    const settings = (await client.query<{ charge_window: unknown; version: string | null }>(
+      `SELECT settings->'charge_window' AS charge_window, financial_policy_version::text AS version
          FROM public.event_settings WHERE event_id=$1 FOR UPDATE`,
       [eventId],
     )).rows[0];
-    return parseTimeWindow(settings?.charge_window);
+    if (!settings?.version) return null;
+    return { window: parseTimeWindow(settings.charge_window), version: settings.version };
   }
 
   async function checkChargeWindow(client: PoolClient, window: ReturnType<typeof parseTimeWindow> | null) {
@@ -316,8 +317,9 @@ export function createChargeApi(options: {
       const auth = await lockCashPermission(client, eventId, actor);
       const assignedShops = [...new Set(auth.permissions.map((p) => p.shop_id).filter((id): id is string => id !== null))];
       if (!await intakeEnabled(client, eventId, auth.event.lifecycle, assignedShops)) throw conflict();
-      const window = await lockChargeWindow(client, eventId);
-      if (!(await checkChargeWindow(client, window)).open) throw conflict();
+      const policy = await lockChargePolicy(client, eventId);
+      if (!policy) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
+      if (!(await checkChargeWindow(client, policy.window)).open) throw conflict();
       const eventScope = auth.permissions.some((p) => p.shop_id === null);
       if (!auth.isOwner && !eventScope && assignedShops.length > 1)
         throw conflict('INVALID_STATE');
@@ -343,7 +345,7 @@ export function createChargeApi(options: {
         'SELECT id,purpose,event_id,subject_account_id,resource_id,expires_at,consumed_at,revoked_at FROM public.tokens WHERE id=$1 FOR UPDATE',
         [candidate.id],
       )).rows[0];
-      const { now, open } = await checkChargeWindow(client, window);
+      const { now, open } = await checkChargeWindow(client, policy.window);
       if (!lockedToken || lockedToken.purpose !== 'RECEPTION' || lockedToken.event_id !== eventId ||
           lockedToken.subject_account_id !== candidate.subject_account_id || lockedToken.resource_id !== null ||
           lockedToken.consumed_at || lockedToken.revoked_at || lockedToken.expires_at <= now)
@@ -563,17 +565,18 @@ export function createChargeApi(options: {
         )).rows[0];
         if (!resolution) throw conflict('CASH_FACT_UNRESOLVED');
       }
-      const window = enabled ? await lockChargeWindow(client, eventId) : null;
-      const { now, open } = await checkChargeWindow(client, window);
+      const policy = enabled ? await lockChargePolicy(client, eventId) : null;
+      const { now, open } = await checkChargeWindow(client, policy?.window ?? null);
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
-      if (!open) {
+      if (!policy || !open) {
         let state = initial.status;
         if (initial.status === 'PREPARED') {
           state = 'INVESTIGATING';
           const caseId = randomUUID();
-          const reason = enabled
+          let reason = '受付停止中に現金受領済みのチャージ確定要求を受け付けました。';
+          if (enabled) reason = policy
             ? '受付期間外に現金受領済みのチャージ確定要求を受け付けました。'
-            : '受付停止中に現金受領済みのチャージ確定要求を受け付けました。';
+            : '金銭条件版を確認できないため、現金受領済みのチャージを調査します。';
           await client.query(
             `UPDATE public.cash_operations
                 SET status='INVESTIGATING',cash_received_confirmed=true,reason=$3,version=version+1,updated_at=$4
@@ -617,9 +620,9 @@ export function createChargeApi(options: {
       if (!member || BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict();
       const transactionId = randomUUID();
       await client.query(
-        `INSERT INTO public.transactions(id,event_id,type,amount,actor_account_id,idempotency_id,origin_kind,origin_id,occurred_at)
-         VALUES($1,$2,'CHARGE',$3,$4,$5,'CHARGE',$6,$7)`,
-        [transactionId, eventId, initial.amount, actor.accountId, saved.id, chargeId, now],
+        `INSERT INTO public.transactions(id,event_id,type,amount,actor_account_id,idempotency_id,origin_kind,origin_id,occurred_at,financial_policy_version)
+         VALUES($1,$2,'CHARGE',$3,$4,$5,'CHARGE',$6,$7,$8)`,
+        [transactionId, eventId, initial.amount, actor.accountId, saved.id, chargeId, now, policy.version],
       );
       await client.query('UPDATE public.wallets SET available_amount=available_amount+$2,version=version+1,updated_at=$3 WHERE id=$1', [member.id, initial.amount, now]);
       await client.query(
