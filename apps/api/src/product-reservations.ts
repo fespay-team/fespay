@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { enqueueInventoryChanges } from './inventory-outbox.js';
 import { ApiError } from './http-input.js';
 
 export type ProductScope = { eventId: string; shopId: string; productId: string };
@@ -59,12 +60,12 @@ export async function endProductRequests(db: PoolClient, scope: ProductScope, ca
         WHERE event_id=$1 AND shop_id=$2 AND payment_request_id=ANY($3::uuid[]) AND status='RESERVED'
         RETURNING product_id, quantity
      ), totals AS (SELECT product_id, sum(quantity) AS quantity FROM released GROUP BY product_id),
-     updated AS (
+     changed AS (
        UPDATE public.inventory i SET reserved=i.reserved-t.quantity, version=version+1, updated_at=clock_timestamp()
          FROM totals t WHERE i.event_id=$1 AND i.shop_id=$2 AND i.product_id=t.product_id
-        RETURNING i.product_id
-     )
-     SELECT (SELECT count(*) FROM totals)=(SELECT count(*) FROM updated) AS complete`,
+        RETURNING i.event_id, i.product_id, i.version
+     ), notified AS (${enqueueInventoryChanges})
+     SELECT (SELECT count(*) FROM totals)=(SELECT count(*) FROM notified) AS complete`,
     [eventId, shopId, endedIds, cause === 'EXPIRED' ? 'EXPIRED' : 'RELEASED'],
   );
   if (!projection.complete) throw new ApiError('DB_UNAVAILABLE', 503, true);

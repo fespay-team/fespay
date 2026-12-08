@@ -297,9 +297,12 @@ export function createSessionApi(
           if (write) checkActorCsrf(headers, actor);
           if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
           const data = await action(db, actor.accountId, revision, requestIds.get(c.req.raw)!);
+          // Commit a saved rejection before exposing its error to the client.
+          if (data instanceof ProductCommandError) return data;
           return response(data, [sessionCookie(headers, actor)], status);
         });
         if (!result) throw unauthorized();
+        if (result instanceof ProductCommandError) throw result;
         return result;
       } catch (error) {
         // PostgreSQL has aborted these transactions. Retry from a fresh session

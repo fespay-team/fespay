@@ -103,8 +103,20 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       return id;
     };
     await giveGrant(cashier, 'CREATE_PAYMENT_REQUEST');
-    await giveGrant(productManager, 'MANAGE_PRODUCTS');
+    const productGrant = await giveGrant(productManager, 'MANAGE_PRODUCTS');
     const stockGrant = await giveGrant(stockManager, 'MANAGE_INVENTORY');
+
+    async function inventoryVersions(productId: string): Promise<string[]> {
+      const { rows } = await owner.query(
+        `SELECT aggregate_version::text AS version, payload FROM public.outbox
+          WHERE event_id=$1 AND aggregate_type='INVENTORY' AND aggregate_id=$2 AND event_type='resource.changed'
+          ORDER BY aggregate_version`, [event, productId],
+      );
+      for (const row of rows) {
+        assert.deepEqual(row.payload, { resource_type: 'inventory', resource_id: productId, version: row.version });
+      }
+      return rows.map(row => row.version);
+    }
 
     async function call(path: string, actor: Actor | null, status: number, options: {
       method?: 'POST' | 'PATCH' | 'DELETE'; body?: object; key?: string; revision?: string; csrf?: string;
@@ -189,6 +201,10 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       assert.deepEqual([one.stock.on_hand, one.stock.reserved, one.stock.available, one.stock.version], [10, 0, 10, '2']);
       await call(moves, stockManager, 409, { ...add, body: { ...add.body, quantity: 11 } });
       await call(moves, stockManager, 409, { ...add, key: 'stale' });
+      const rejected = await call(resultAt('createInventoryMove'), stockManager, 200, { key: 'stale' });
+      assert.equal(rejected.status, 'REJECTED');
+      assert.equal(rejected.rejection.code, 'VERSION_CONFLICT');
+      assert.deepEqual(await inventoryVersions(product), ['1', '2']);
       assert.equal((await call(moves, stockManager, 422, { ...add, key: 'overflow',
         body: { ...add.body, expected_version: '2', quantity: 2147483647 } })).code, 'VALIDATION_ERROR');
       const zero = await call(moves, stockManager, 201, { ...add, key: 'correction', body: {
@@ -218,6 +234,7 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       await call(moves, stockManager, 404, add);
       await call(moves + '/' + moveId, stockManager, 404);
       await call(resultAt('createInventoryMove'), stockManager, 404, resultKey);
+      await call(resultAt('createInventoryMove'), stockManager, 404, { key: 'stale' });
       assert.equal((await owner.query(
         "SELECT count(*)::int AS n FROM public.audit WHERE target_id=$1 AND action='createInventoryMove'", [moveId])).rows[0].n, 1);
     });
@@ -262,6 +279,8 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       const rejection = await call(moves, organizer, 409, waste);
       assert.equal(rejection.code, 'INSUFFICIENT_STOCK');
       assert.equal(rejection.current_state_or_query.query_path, item + '/inventory');
+      assert.equal((await call(resultAt('createInventoryMove'), organizer, 200, { key: waste.key })).rejection.code,
+        'INSUFFICIENT_STOCK');
       const update = { method: 'PATCH', key: 'price-1', body: {
         ...fields, price: '1200', reason: '価格改定', status: 'ON_SALE', expected_version: '1',
       } } as const;
@@ -289,9 +308,20 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       assert.equal((await call(item, productManager, 200, { ...update, revision: '0' })).status, 'STOPPED');
       assert.equal((await call(resultAt('updateProduct'), productManager, 200, { key: update.key })).resource.version, '3');
 
+      assert.deepEqual(await inventoryVersions(product), ['1', '2', '3', '4', '5']);
+      assert.deepEqual(await inventoryVersions(otherProduct), ['1', '2']);
+      // Releasing the reservation does not change the saved reason to a version conflict.
+      assert.equal((await call(moves, organizer, 409, waste)).code, 'INSUFFICIENT_STOCK');
       const expired = await seedRequest([otherProduct], true, true);
+      const staleMove = { ...waste, key: 'expiry-conflict', body: { ...waste.body, product_id: otherProduct,
+        expected_version: '2', quantity: 1 } };
+      assert.equal((await call(moves, organizer, 409, staleMove)).code, 'VERSION_CONFLICT');
+      assert.equal((await owner.query('SELECT status FROM public.payment_requests WHERE id=$1', [expired.requestId]))
+        .rows[0].status, 'AWAITING_APPROVAL');
+      assert.deepEqual(await inventoryVersions(otherProduct), ['1', '2']);
       assert.equal((await call(productList + '/' + otherProduct + '/inventory', organizer, 200)).reserved, 0);
       assert.equal((await owner.query('SELECT status FROM public.payment_requests WHERE id=$1', [expired.requestId])).rows[0].status, 'EXPIRED');
+      assert.deepEqual(await inventoryVersions(otherProduct), ['1', '2', '3']);
       const snapshotOnly = await seedRequest([unmanagedProduct], false, false);
       await call(productList + '/' + unmanagedProduct, organizer, 200, { method: 'DELETE', key: 'archive', body: {
         expected_version: '1', reason: '取り扱い終了',
@@ -300,6 +330,27 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       assert.equal((await call(productList + '/' + unmanagedProduct, cashier, 200)).status, 'ARCHIVED');
       assert.ok((await owner.query('SELECT count(*)::int AS n FROM public.stock_moves WHERE product_id=$1', [product])).rows[0].n >= 3);
       assert.equal((await owner.query('SELECT count(*)::int AS n FROM public.transactions')).rows[0].n, 0);
+    });
+
+    await t.test('original product commands remain readable with a current cashier grant', async () => {
+      const stale = { method: 'PATCH', key: 'manager-stale', body: {
+        ...fields, status: 'ON_SALE', reason: '価格改定', expected_version: '1',
+      } } as const;
+      assert.equal((await call(item, productManager, 409, stale)).code, 'VERSION_CONFLICT');
+      const cashierGrant = await giveGrant(productManager, 'CREATE_PAYMENT_REQUEST');
+      await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [productGrant]);
+      assert.equal((await call(resultAt('createProduct'), productManager, 200, { key: create.key })).resource.resource_id, product);
+      assert.equal((await call(productList, productManager, 201, { ...create, revision: '0' })).product_id, product);
+      const rejected = await call(resultAt('updateProduct'), productManager, 200, { key: stale.key });
+      assert.equal(rejected.rejection.code, 'VERSION_CONFLICT');
+      assert.equal((await call(item, productManager, 409, stale)).current_state_or_query.query_path, item);
+      assert.equal((await call(item, productManager, 409, { ...stale, body: { ...stale.body, expected_version: '3' } }))
+        .code, 'IDEMPOTENCY_CONFLICT');
+      await call(productList, productManager, 404, { ...create, key: 'cashier-new' });
+      await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [cashierGrant]);
+      await call(resultAt('createProduct'), productManager, 404, { key: create.key });
+      await call(resultAt('updateProduct'), productManager, 404, { key: stale.key });
+      await call(productList, productManager, 404, create);
     });
 
     await t.test('event policy takes precedence and manual waste accepts the 32-bit boundary', async () => {
@@ -327,6 +378,34 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       await call(listAt(shop), attendee, 404);
       assert.equal((await call(moves, organizer, 201, add)).inventory_move_id,
         (await call(resultAt('createInventoryMove'), organizer, 200, { key: add.key })).resource.resource_id);
+    });
+
+    await t.test('event completion blocks new catalog and stock effects and preserves saved results', async () => {
+      await owner.query(
+        `UPDATE public.event_settings SET settings=jsonb_set(settings,'{features,products}','"REQUIRED"')
+          WHERE event_id=$1`, [event]);
+      await owner.query("UPDATE public.events SET lifecycle='COMPLETED' WHERE id=$1", [event]);
+      const productAt = productList + '/' + otherProduct;
+      const before = await call(productAt, organizer, 200);
+      const stock = await call(productAt + '/inventory', organizer, 200);
+      const reason = { expected_version: before.version, reason: '棚卸し' };
+      const versions = await inventoryVersions(otherProduct);
+      const createAfterClose = { ...create, key: 'completed-create' };
+      assert.equal((await call(productList, organizer, 409, createAfterClose)).code, 'INVALID_STATE');
+      assert.equal((await call(resultAt('createProduct'), organizer, 200, { key: createAfterClose.key })).rejection.code,
+        'INVALID_STATE');
+      assert.equal((await call(productAt, organizer, 409, { method: 'PATCH', key: 'completed-update',
+        body: { ...fields, ...reason, status: 'STOPPED' } })).code, 'INVALID_STATE');
+      assert.equal((await call(productAt, organizer, 409, { method: 'DELETE', key: 'completed-archive',
+        body: reason })).code, 'INVALID_STATE');
+      assert.equal((await call(moves, organizer, 409, { method: 'POST', key: 'completed-add', body: {
+        product_id: otherProduct, expected_version: stock.version, kind: 'ADD', quantity: 1, reason: '入荷',
+      } })).code, 'INVALID_STATE');
+      assert.deepEqual(await inventoryVersions(otherProduct), versions);
+      assert.equal((await call(productAt, organizer, 200)).version, before.version);
+      const original = { ...create, key: 'create-b', body: { ...create.body, name: '飲み物', display_order: 2 } };
+      assert.equal((await call(productList, organizer, 201, original)).product_id, otherProduct);
+      assert.equal((await call(resultAt('createProduct'), organizer, 200, { key: original.key })).status, 'SUCCEEDED');
     });
 
     t.diagnostic(observed.validate());

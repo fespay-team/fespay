@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { enqueueInventoryChanges } from './inventory-outbox.js';
 import { ApiError } from './http-input.js';
 import { endProductRequests, type ProductScope } from './product-reservations.js';
 import { notFound } from './shop-access.js';
@@ -77,8 +78,11 @@ export async function listProducts(db: PoolClient, input: {
 
 async function ensureStock(db: PoolClient, scope: ProductScope) {
   await db.query(
-    `INSERT INTO public.inventory(id,event_id,shop_id,product_id)
-      VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(product_id) DO NOTHING`,
+    `WITH changed AS (
+       INSERT INTO public.inventory(id,event_id,shop_id,product_id)
+       VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(product_id) DO NOTHING
+       RETURNING event_id, product_id, version
+     ) ${enqueueInventoryChanges}`,
     [scope.eventId, scope.shopId, scope.productId],
   );
 }
@@ -175,8 +179,11 @@ export async function recordInventoryMove(db: PoolClient, scope: ProductScope, i
   if (target < stock.reserved) throw new ApiError('INSUFFICIENT_STOCK', 409);
   if (target > MAX_STOCK) throw new ApiError('VALIDATION_ERROR', 422);
   await db.query(
-    `UPDATE public.inventory SET on_hand=$4,version=version+1,updated_at=clock_timestamp()
-      WHERE event_id=$1 AND shop_id=$2 AND product_id=$3`,
+    `WITH changed AS (
+       UPDATE public.inventory SET on_hand=$4,version=version+1,updated_at=clock_timestamp()
+        WHERE event_id=$1 AND shop_id=$2 AND product_id=$3
+        RETURNING event_id, product_id, version
+     ) ${enqueueInventoryChanges}`,
     [scope.eventId, scope.shopId, scope.productId, target],
   );
   await db.query(

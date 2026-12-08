@@ -20,8 +20,8 @@ type CatalogSession = <T>(
 ) => Promise<Response>;
 
 export class ProductCommandError extends ApiError {
-  constructor(error: ApiError, readonly resource: { resource_id: string; query_path: string }) {
-    super(error.code, error.status, error.retryable);
+  constructor(code: string, readonly resource: { resource_id: string; query_path: string }) {
+    super(code, 409);
   }
 }
 
@@ -75,17 +75,34 @@ type Command = {
   id: string;
   status: 'PENDING' | 'SUCCEEDED' | 'REJECTED';
   request_hash: Buffer;
+  result_kind: string | null;
   result_resource_id: string | null;
   rejection_code: string | null;
 };
 
 async function findCommand(db: PoolClient, actorId: string, eventId: string, operation: Operation, key: string) {
   const { rows: [command] } = await db.query<Command>(
-    `SELECT id,status,request_hash,result_resource_id,rejection_code FROM public.idempotency_keys
+    `SELECT id,status,request_hash,result_kind,result_resource_id,rejection_code FROM public.idempotency_keys
       WHERE scope='EVENT' AND actor_account_id=$1 AND event_id=$2 AND operation=$3 AND key=$4`,
     [actorId, eventId, operation, key],
   );
   return command;
+}
+
+function resultPermissions(operation: Operation) {
+  return operation === 'createInventoryMove' ? ['MANAGE_INVENTORY'] as const : productReadPermissions;
+}
+
+async function readCommandTarget(db: PoolClient, actorId: string, eventId: string, operation: Operation, saved: Command) {
+  const id = saved.result_resource_id;
+  if (!id) throw notFound();
+  const product = saved.result_kind === 'product' ? await getProduct(db, eventId, id) : undefined;
+  const move = saved.result_kind === 'inventory_move' ? await getMove(db, eventId, id) : undefined;
+  const shopId = product?.shop_id ?? move?.shop_id ?? (saved.result_kind === 'shop' ? id : undefined);
+  if (!shopId) throw notFound();
+  const shop = await getShop(db, eventId, shopId);
+  if (!await canUseShop(db, actorId, eventId, shopId, shop, resultPermissions(operation))) throw notFound();
+  return product;
 }
 
 async function dbTime(db: PoolClient): Promise<string> {
@@ -200,13 +217,25 @@ export function registerProductRoutes(router: Hono, withSession: CatalogSession,
     return withSession(c, true, async (db, actorId, revision, requestId) => {
       const shopId = target.shopId ?? (await getProduct(db, eventId, target.productId!)).shop_id;
       const shop = await getShop(db, eventId, shopId, true);
-      if (!await canUseShop(db, actorId, eventId, shopId, shop, [permission])) throw notFound();
       const saved = await findCommand(db, actorId, eventId, operation, key);
+      const permissions = saved ? resultPermissions(operation) : [permission] as const;
+      if (!await canUseShop(db, actorId, eventId, shopId, shop, permissions)) throw notFound();
+      const targetId = target.productId ?? shopId;
+      const rejection = (code: string) => new ProductCommandError(code, {
+        resource_id: targetId,
+        query_path: target.productId
+          ? `/v1/events/${eventId}/products/${targetId}${inventory ? '/inventory' : ''}`
+          : `/v1/events/${eventId}/shops/${shopId}`,
+      });
       let resourceId;
       if (saved) {
-        if (!saved.request_hash.equals(hash)) throw new ApiError('IDEMPOTENCY_CONFLICT', 409);
+        if (!saved.request_hash.equals(hash)) {
+          // A different body may name another shop. Check access to the saved target too.
+          await readCommandTarget(db, actorId, eventId, operation, saved);
+          throw new ApiError('IDEMPOTENCY_CONFLICT', 409);
+        }
         if (saved.status === 'PENDING') throw new ApiError('REQUEST_IN_PROGRESS', 202, true);
-        if (saved.status === 'REJECTED') throw new ApiError(saved.rejection_code ?? 'INVALID_STATE', 409);
+        if (saved.status === 'REJECTED') throw rejection(saved.rejection_code ?? 'INVALID_STATE');
         resourceId = saved.result_resource_id!;
       } else {
         if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
@@ -216,15 +245,21 @@ export function registerProductRoutes(router: Hono, withSession: CatalogSession,
            VALUES($1,'EVENT',$2,$3,$4,$5,$6,'PENDING')`,
           [id, eventId, actorId, operation, key, hash],
         );
+        await db.query('SAVEPOINT catalog_effect');
         try {
+          if (shop.lifecycle === 'COMPLETED') throw new ApiError('INVALID_STATE', 409);
           resourceId = await apply(db, id, shop, actorId);
         } catch (error) {
-          if (!(error instanceof ApiError) || !target.productId ||
-              !['VERSION_CONFLICT', 'INSUFFICIENT_STOCK'].includes(error.code)) throw error;
-          throw new ProductCommandError(error, {
-            resource_id: target.productId,
-            query_path: `/v1/events/${eventId}/products/${target.productId}${inventory ? '/inventory' : ''}`,
-          });
+          if (!(error instanceof ApiError) ||
+              !['VERSION_CONFLICT', 'INSUFFICIENT_STOCK', 'INVALID_STATE'].includes(error.code)) throw error;
+          // Expiry processing may already have released reservations and queued notifications.
+          await db.query('ROLLBACK TO SAVEPOINT catalog_effect');
+          await db.query(
+            `UPDATE public.idempotency_keys SET status='REJECTED',rejection_code=$2,result_kind=$3,
+               result_resource_id=$4,version=version+1,updated_at=clock_timestamp() WHERE id=$1`,
+            [id, error.code, target.productId ? 'product' : 'shop', targetId],
+          );
+          return rejection(error.code);
         }
         await db.query(
           `INSERT INTO public.audit(id,event_id,shop_id,actor_account_id,action,target_type,target_id,reason,request_id)
@@ -308,18 +343,16 @@ export function registerProductRoutes(router: Hono, withSession: CatalogSession,
     return withSession(c, false, async (db, actorId) => {
       const saved = await findCommand(db, actorId, eventId, operation, key);
       const checked_at = await dbTime(db);
-      if (!saved) return { status: 'UNKNOWN', checked_at };
-      // Catalog commands create the record and effect in one transaction.
-      if (saved.status !== 'SUCCEEDED' || !saved.result_resource_id)
-        return { status: 'UNKNOWN', checked_at };
+      if (!saved?.result_resource_id) return { status: 'UNKNOWN', checked_at };
+      const product = await readCommandTarget(db, actorId, eventId, operation, saved);
+      if (saved.status === 'REJECTED') return {
+        status: 'REJECTED', checked_at,
+        rejection: { code: saved.rejection_code, message: '要求は拒否されました。現在の状態を確認してください。' },
+      };
+      if (saved.status === 'PENDING') return { status: 'PENDING', checked_at };
 
       const resource_id = saved.result_resource_id;
       const inventory = operation === 'createInventoryMove';
-      const product = inventory ? undefined : await getProduct(db, eventId, resource_id);
-      const shopId = product?.shop_id ?? (await getMove(db, eventId, resource_id)).shop_id;
-      const shop = await getShop(db, eventId, shopId);
-      if (!await canUseShop(db, actorId, eventId, shopId, shop, [inventory ? 'MANAGE_INVENTORY' : 'MANAGE_PRODUCTS']))
-        throw notFound();
       return {
         status: 'SUCCEEDED',
         checked_at,
