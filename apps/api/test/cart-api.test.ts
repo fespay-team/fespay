@@ -65,15 +65,15 @@ test('P03 cart commands save references without changing stock or payments', { t
       [mainShop, secondShop, foreignShop, privateShop, event, otherEvent, shopFeatures, fixedIdentifier],
     );
     await owner.query(
-      `INSERT INTO public.products(id,event_id,shop_id,name,price,status,version) VALUES
-        ($1,$7,$9,'たこ焼き',9007199254740993,'ON_SALE',9007199254740993),
-        ($2,$7,$9,'飲み物',10,'ON_SALE',1),($3,$7,$10,'別店舗商品',30,'ON_SALE',1),
-        ($4,$8,$11,'他イベント商品',50,'ON_SALE',1),($5,$7,$9,'販売停止',30,'STOPPED',1),
-        ($6,$7,$9,'価格上限',999999999999999999999999999999,'ON_SALE',1)`,
+      `INSERT INTO public.products(id,event_id,shop_id,name,price,status,version,inventory_managed) VALUES
+        ($1,$7,$9,'たこ焼き',9007199254740993,'ON_SALE',9007199254740993,true),
+        ($2,$7,$9,'飲み物',10,'ON_SALE',1,false),($3,$7,$10,'別店舗商品',30,'ON_SALE',1,false),
+        ($4,$8,$11,'他イベント商品',50,'ON_SALE',1,false),($5,$7,$9,'販売停止',30,'STOPPED',1,false),
+        ($6,$7,$9,'価格上限',999999999999999999999999999999,'ON_SALE',1,false)`,
       [item, secondItem, otherShopItem, foreignItem, stopped, expensive, event, otherEvent, mainShop, secondShop, foreignShop],
     );
     await owner.query(
-      'INSERT INTO public.inventory(id,event_id,shop_id,product_id,on_hand) VALUES(gen_random_uuid(),$1,$2,$3,0)',
+      'INSERT INTO public.inventory(id,event_id,shop_id,product_id,on_hand) VALUES(gen_random_uuid(),$1,$2,$3,2)',
       [event, mainShop, item],
     );
 
@@ -147,7 +147,7 @@ test('P03 cart commands save references without changing stock or payments', { t
       assert.equal(saved.version, '1');
       assert.equal(saved.payment_request_id, undefined);
       assert.deepEqual((await owner.query('SELECT on_hand::int, reserved::int FROM public.inventory WHERE product_id=$1',
-        [item])).rows[0], { on_hand: 0, reserved: 0 });
+        [item])).rows[0], { on_hand: 2, reserved: 0 });
       assert.equal((await call(carts, buyer, 201, { ...create, revision: '0',
         body: { lines: [{ quantity: 2, product_id: item }, { quantity: 1, product_id: secondItem }], shop_id: mainShop },
       })).cart_id, cartId);
@@ -166,8 +166,8 @@ test('P03 cart commands save references without changing stock or payments', { t
       const max = await call(carts, buyer, 201, createWith(mainShop, [{ product_id: expensive, quantity: 1 }], 'max'));
       assert.equal(max.reference_total, '9'.repeat(30));
       const many = await owner.query<{ id: string }>(
-        `INSERT INTO public.products(id,event_id,shop_id,name,price,status)
-         SELECT gen_random_uuid(),$1,$2,'追加商品',1,'ON_SALE' FROM generate_series(1,50) RETURNING id`,
+        `INSERT INTO public.products(id,event_id,shop_id,name,price,status,inventory_managed)
+         SELECT gen_random_uuid(),$1,$2,'追加商品',1,'ON_SALE',false FROM generate_series(1,50) RETURNING id`,
         [event, mainShop]);
       const maxLines = await call(carts, buyer, 201,
         createWith(mainShop, many.rows.map(({ id }) => ({ product_id: id, quantity: 999 })), 'many'));
@@ -183,6 +183,48 @@ test('P03 cart commands save references without changing stock or payments', { t
       } });
       assert.equal(reduced.reference_total, '9'.repeat(30));
       await owner.query('UPDATE public.products SET price=10 WHERE id=$1', [secondItem]);
+    });
+
+    await t.test('only new or increased managed quantities must fit available stock; carts never hold it', async () => {
+      const limited = randomUUID();
+      await owner.query(
+        `INSERT INTO public.products(id,event_id,shop_id,name,price,status,inventory_managed)
+         VALUES($1,$2,$3,'数量限定商品',10,'ON_SALE',true)`, [limited, event, mainShop]);
+      const line = (quantity: number) => ({ product_id: limited, quantity });
+      const buyOne = createWith(mainShop, [line(1)]);
+      assert.equal((await call(carts, buyer, 409, buyOne)).code, 'INSUFFICIENT_STOCK');
+      await owner.query(
+        'INSERT INTO public.inventory(id,event_id,shop_id,product_id,on_hand) VALUES(gen_random_uuid(),$1,$2,$3,0)',
+        [event, mainShop, limited]);
+      const fixed = { ...buyOne, key: randomUUID(), body: { ...buyOne.body, fixed_shop_identifier: fixedIdentifier } };
+      assert.equal((await call(carts, buyer, 409, fixed)).code, 'INSUFFICIENT_STOCK');
+
+      const empty = await call(carts, buyer, 201, createWith(mainShop, []));
+      const path = carts + '/' + empty.cart_id;
+      const edit = (expected_version: string, lines: Array<{ product_id: string; quantity: number }>) =>
+        ({ method: 'PATCH', key: randomUUID(), body: { expected_version, lines } }) as const;
+      const unmanaged = { product_id: secondItem, quantity: 1 };
+      assert.equal((await call(path, buyer, 409, edit(empty.version, [unmanaged, line(1)]))).code, 'INSUFFICIENT_STOCK');
+      assert.deepEqual((await call(path, buyer, 200)).lines, []);
+
+      await owner.query('UPDATE public.inventory SET on_hand=2 WHERE product_id=$1', [limited]);
+      assert.equal((await call(carts, buyer, 409, fixed)).code, 'INSUFFICIENT_STOCK');
+      assert.equal((await call(resultPath('createCart'), buyer, 200, { key: fixed.key })).rejection.code, 'INSUFFICIENT_STOCK');
+      await call(carts, other, 201, createWith(mainShop, [line(2)]));
+      const one = await call(path, buyer, 200, edit(empty.version, [line(1)]));
+      const tooMany = edit(one.version, [line(3)]);
+      assert.equal((await call(path, buyer, 409, tooMany)).code, 'INSUFFICIENT_STOCK');
+      assert.equal((await call(resultPath('updateCart'), buyer, 200, { key: tooMany.key })).rejection.code, 'INSUFFICIENT_STOCK');
+      const two = await call(path, buyer, 200, edit(one.version, [line(2)]));
+      assert.deepEqual((await owner.query('SELECT on_hand::int,reserved::int FROM public.inventory WHERE product_id=$1',
+        [limited])).rows[0], { on_hand: 2, reserved: 0 });
+
+      await owner.query('UPDATE public.inventory SET on_hand=0 WHERE product_id=$1', [limited]);
+      const retained = await call(path, buyer, 200, edit(two.version, [line(2), unmanaged]));
+      const reduced = await call(path, buyer, 200, edit(retained.version, [line(1), unmanaged]));
+      const removed = await call(path, buyer, 200, edit(reduced.version, [unmanaged]));
+      assert.deepEqual(removed.lines.map((row: { product_id: string }) => row.product_id), [secondItem]);
+      assert.equal((await call(path, buyer, 409, edit(removed.version, [line(1), unmanaged]))).code, 'INSUFFICIENT_STOCK');
     });
 
     await t.test('fixed shop identity, current features and no bypass of either mobile permission', async () => {
@@ -329,6 +371,15 @@ test('P03 cart commands save references without changing stock or payments', { t
                 (SELECT reserved::int FROM public.inventory WHERE product_id=$1) AS reserved`,
         [item])).rows[0];
       assert.deepEqual(dbState, { payments: 1, transactions: 0, reservations: 1, moves: 0, reserved: 2 });
+
+      const select = (quantity: number) => createWith(mainShop, [{ product_id: item, quantity }]);
+      assert.equal((await call(carts, other, 409, select(1))).code, 'INSUFFICIENT_STOCK');
+      await owner.query('UPDATE public.inventory SET on_hand=3 WHERE product_id=$1', [item]);
+      assert.equal((await call(carts, other, 409, select(2))).code, 'INSUFFICIENT_STOCK');
+      await call(carts, other, 201, select(1));
+      await owner.query("UPDATE public.stock_reservations SET expires_at=now()-interval '1 second' WHERE payment_request_id=$1", [payment]);
+      await call(carts, other, 201, select(3));
+      assert.equal((await owner.query('SELECT reserved::int FROM public.inventory WHERE product_id=$1', [item])).rows[0].reserved, 2);
     });
 
     await t.test('former participants can recover owned effects without creating new cart versions', async () => {

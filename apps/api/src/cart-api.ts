@@ -8,6 +8,7 @@ import {
   textLength, transactionResultPath, uuid, version, type EventCommand, type EventSession,
 } from './event-commands.js';
 import { ApiError, readJson } from './http-input.js';
+import { itemRequestExpired } from './product-reservations.js';
 import { enqueueCartChanges } from './resource-outbox.js';
 import { getShop, isActiveMember, notFound } from './shop-access.js';
 
@@ -77,19 +78,32 @@ async function readCart(db: PoolClient, actorId: string, eventId: string, cartId
   };
 }
 
-async function priceSelection(db: PoolClient, eventId: string, shopId: string, chosen: CartInput) {
+async function priceSelection(db: PoolClient, eventId: string, shopId: string, chosen: CartInput, cartId?: string) {
   if (!chosen.length) return '0';
-  const { rows } = await db.query<{ product_id: string; reference_unit_price: string; status: string }>(
-    `SELECT id AS product_id,price::text AS reference_unit_price,status
-       FROM public.products WHERE event_id=$1 AND shop_id=$2 AND id=ANY($3::uuid[])`,
-    [eventId, shopId, chosen.map(line => line.product_id)],
+  const { rows } = await db.query<{ reference_unit_price: string; quantity: number; status: string; has_stock: boolean }>(
+    `SELECT p.price::text AS reference_unit_price, selected.quantity, p.status,
+            CASE WHEN NOT p.inventory_managed OR selected.quantity <= coalesce(saved.quantity, 0) THEN true
+                 WHEN selected.quantity <= i.on_hand - i.reserved THEN true
+                 WHEN i.on_hand IS NULL OR selected.quantity > i.on_hand THEN false
+                 ELSE selected.quantity <= i.on_hand - i.reserved + (
+                   SELECT coalesce(sum(hold.quantity), 0)
+                     FROM public.stock_reservations hold
+                     JOIN public.payment_requests r ON r.event_id=hold.event_id AND r.shop_id=hold.shop_id
+                       AND r.id=hold.payment_request_id
+                    WHERE hold.event_id=p.event_id AND hold.shop_id=p.shop_id AND hold.product_id=p.id
+                      AND hold.status='RESERVED' AND r.basis='ITEMS' AND r.status IN ('CREATED','AWAITING_APPROVAL')
+                      AND (${itemRequestExpired})
+                 ) END AS has_stock
+       FROM unnest($3::uuid[], $4::integer[]) AS selected(product_id,quantity)
+       JOIN public.products p ON p.event_id=$1 AND p.shop_id=$2 AND p.id=selected.product_id
+       LEFT JOIN public.inventory i ON i.event_id=p.event_id AND i.shop_id=p.shop_id AND i.product_id=p.id
+       LEFT JOIN public.cart_lines saved ON saved.cart_id=$5::uuid AND saved.product_id=p.id`,
+    [eventId, shopId, chosen.map(line => line.product_id), chosen.map(line => line.quantity), cartId ?? null],
   );
   if (rows.length !== chosen.length) throw notFound();
   if (rows.some(product => product.status !== 'ON_SALE')) throw new ApiError('INVALID_STATE', 409);
-  const unitPrices = new Map(rows.map(product => [product.product_id, product.reference_unit_price]));
-  return referenceAmounts(chosen.map(line => ({
-    reference_unit_price: unitPrices.get(line.product_id)!, quantity: line.quantity,
-  }))).reference_total;
+  if (rows.some(product => !product.has_stock)) throw new ApiError('INSUFFICIENT_STOCK', 409);
+  return referenceAmounts(rows).reference_total;
 }
 
 async function insertLines(db: PoolClient, eventId: string, shopId: string, cartId: string, lines: CartInput) {
@@ -208,7 +222,7 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
         if (cart.status !== 'OPEN') throw new ApiError('INVALID_STATE', 409);
         if (cart.version !== body.expected_version) throw new ApiError('VERSION_CONFLICT', 409);
         checkCartShop(shop, cart.route);
-        const referenceTotal = await priceSelection(db, eventId, shopId, body.lines);
+        const referenceTotal = await priceSelection(db, eventId, shopId, body.lines, cartId);
         await db.query('DELETE FROM public.cart_lines WHERE event_id=$1 AND shop_id=$2 AND cart_id=$3',
           [eventId, shopId, cartId]);
         await insertLines(db, eventId, shopId, cartId, body.lines);
