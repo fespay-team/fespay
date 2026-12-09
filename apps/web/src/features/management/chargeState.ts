@@ -4,7 +4,7 @@ import { chargeAccessMessage, chargeCashConflict, chargeDeadline, hasCashPermiss
 import type { ChargeLease, ChargeRecovery, ChargeRecoveryRecord, ChargeWait } from './chargeRecovery';
 
 type Attempt = { record: ChargeRecoveryRecord; body?: ChargeBody; outcome: 'uncertain' | 'rate-limited' | 'rejected'; rejectionRead?: boolean;
-  postRateLimited?: boolean; pendingObserved?: boolean; retryReadEpoch?: number };
+  retryReason?: 'before-first-post' | 'post-429'; pendingObserved?: boolean; retryReadEpoch?: number };
 export interface ChargeState {
   status: 'input' | 'prepared' | 'checking' | 'succeeded' | 'cancelled' | 'investigating';
   token: string; amount: string; target?: ParticipantPreview; qrExpiresAt?: string; charge?: Charge; transaction?: ChargeTransaction;
@@ -29,6 +29,7 @@ export function createChargeController(options: {
   let record: ChargeRecoveryRecord | undefined, attempt: Attempt | undefined;
   // Actor-local memory survives hidden personal display, never persisted or shared with another actor.
   let knownCharge: Charge | undefined, resumeFlight: Promise<void> | undefined, resumeRequested = false;
+  let resolvedToken: string | undefined;
   const environment = () => {
     const a = options.access();
     return JSON.stringify([a.authenticated, a.online, a.authority.accountId, a.businessMfa, hasCashPermission(a.authority, eventId, 'CHARGE'), hasCashPermission(a.authority, eventId, 'CORRECT_CASH'), foreground()]);
@@ -94,8 +95,8 @@ export function createChargeController(options: {
         'expected_version' in body && body.expected_version === charge.version &&
         (record.operation === 'completeCharge' ? state.cash === 'received' && charge.assigned_operator_account_id === actorId && 'amount' in body && body.amount === charge.amount : state.cash === 'unreceived');
     }
-    // UNKNOWN does not prove noncommit. This is solely permission to resend the exact in-memory 429 request.
-    return !state.canonicalRequired || (original.postRateLimited === true && original.retryReadEpoch === sequence &&
+    // Only a locally withheld POST or an actual POST 429 permits sending the held request.
+    return (!state.canonicalRequired && original.retryReason === 'post-429') || (!!original.retryReason && original.retryReadEpoch === sequence &&
       !record.chargeId && !original.record.chargeId && !knownCharge && !state.charge && state.cash === 'unreceived');
   }
   const invalidateCanonical = () => {
@@ -104,7 +105,10 @@ export function createChargeController(options: {
   };
   const mergeWaits = () => {
     for (const receipt of recovery.waits(eventId)) {
-      if (!waitReceipts.has(receipt.id)) waitReceipts.set(receipt.id, { receipt, deadline: chargeDeadline(receipt.seconds, performance.now()) });
+      if (!waitReceipts.has(receipt.id)) {
+        waitReceipts.set(receipt.id, { receipt, deadline: chargeDeadline(receipt.seconds, performance.now()) });
+        if (attempt) attempt.retryReadEpoch = undefined;
+      }
     }
     let retryAt = state.retryAt ?? 0;
     for (const wait of waitReceipts.values()) retryAt = Math.max(retryAt, wait.deadline);
@@ -119,10 +123,11 @@ export function createChargeController(options: {
     // Removal by another tab is not proof of a cash outcome: keep our unresolved request for GET.
     if (!current || JSON.stringify(current) === JSON.stringify(record)) return !waiting();
     record = current; detached = false; attempt = current.phase === 'pending' ? { record: current, outcome: 'uncertain' } : undefined;
-    knownCharge = undefined;
+    const sameCharge = knownCharge !== undefined && knownCharge.charge_id === current.chargeId;
+    if (!sameCharge) knownCharge = undefined;
     sequence++; firstUncertainAt = performance.now();
     publish({ status: 'checking', token: '', target: undefined, qrExpiresAt: undefined, charge: undefined, transaction: undefined,
-      amount: '', cash: 'unknown', reviewed: false, canonicalRequired: true, cashConflict: false, cashUnverified: false, message: '別タブの復帰記録を確認しました。排他解除は未成立を意味しません。元キー・準備IDで確認し、現金状態を推測しないでください。' });
+      amount: '', cash: sameCharge ? state.cash : 'unknown', reviewed: false, canonicalRequired: true, cashConflict: false, cashUnverified: false, message: '別タブの復帰記録を確認しました。排他解除は未成立を意味しません。元キー・準備IDで確認し、現金状態を推測しないでください。' });
     return false;
   };
   const preflight = (mutation = false, current = false, retry?: Attempt) => {
@@ -161,12 +166,14 @@ export function createChargeController(options: {
       timer = setTimeout(() => { if (foreground()) void controller.confirm(); else schedule(); }, performance.now() - firstUncertainAt < 30000 ? 2000 : 5000);
     }
   };
-  const failed = (error: unknown) => {
+  const failed = (error: unknown, stale = false) => {
     if (error instanceof ManagementReadError && error.status === 429) {
+      if (attempt) attempt.retryReadEpoch = undefined;
       const seconds = retrySeconds(error.retryAfter);
       const deadline = chargeDeadline(seconds, performance.now());
       // Preserve the local maximum even if persistence fails; other tabs merge all immutable receipts.
-      publish({ retryAt: Math.max(state.retryAt ?? 0, deadline), message: '要求が集中しています。取得・送信は待機中です。現金と元の要求を保持しています。', requestId: error.body.request_id });
+      publish({ retryAt: Math.max(state.retryAt ?? 0, deadline), ...(!stale && {
+        message: '要求が集中しています。取得・送信は待機中です。現金と元の要求を保持しています。', requestId: error.body.request_id }) });
       stored(() => {
         const receipt = recovery.addWait(eventId, seconds);
         waitReceipts.set(receipt.id, { receipt, deadline }); mergeWaits();
@@ -186,15 +193,20 @@ export function createChargeController(options: {
     const expectedTarget = knownCharge?.target.account_id ?? state.target?.account_id;
     if ((expectedAmount && charge.amount !== expectedAmount) || (expectedTarget && charge.target.account_id !== expectedTarget)) throw new Error('要求と返却対象が一致しません。');
     if (knownCharge && BigInt(charge.version) < BigInt(knownCharge.version)) throw new Error('古い版の応答です。');
+    if (knownCharge?.status === 'SUCCEEDED' && (charge.status !== 'SUCCEEDED' || charge.transaction_id !== knownCharge.transaction_id)) throw new Error('成立済みの取引と一致しません。');
     return charge;
   };
-  const acceptCanonical = (charge: Charge) => {
+  const acceptCanonical = (charge: Charge, fromList = false) => {
+    // A list entry carries no local observation. Keep the physical fact only for the same preparation.
+    if (knownCharge ? knownCharge.charge_id !== charge.charge_id : fromList) {
+      state = { ...state, cash: 'unknown', transaction: undefined, reviewed: false };
+    }
     knownCharge = charge;
     const otherCharges = state.charges.filter(item => item.charge_id !== charge.charge_id);
     state = { ...state, charges: charge.assigned_operator_account_id === actorId ? [charge, ...otherCharges] : otherCharges };
     const cashConflict = chargeCashConflict(charge, state.cash);
     const cashUnverified = !!record && state.cash === 'unknown' && charge.status === 'CANCELLED' && !charge.cash_returned_confirmed;
-    publish({ canonicalRequired: false, cashConflict, cashUnverified });
+    publish({ canonicalRequired: false, accessBlocked: false, cashConflict, cashUnverified });
     if (cashConflict || cashUnverified) {
       publish({ charge, target: charge.target, amount: charge.amount, status: 'checking', reviewed: false,
         message: cashConflict ? '正本はCANCELLEDですが、端末では現金受領済みで返却記録がありません。元の準備・要求・受領事実を保持します。再受領・即時返却・別ID付与をせず、管理者の現金調査へ進んでください。'
@@ -202,8 +214,8 @@ export function createChargeController(options: {
     }
     return !cashConflict && !cashUnverified;
   };
-  const displayResource = (charge: Charge, confirmedCommand: boolean, restored = false) => {
-    if (!acceptCanonical(charge)) return;
+  const displayResource = (charge: Charge, confirmedCommand: boolean, fromList = false) => {
+    if (!acceptCanonical(charge, fromList)) return;
     state = { ...state, qrExpiresAt: undefined };
     if (charge.status === 'PREPARED') {
       if (confirmedCommand && record?.operation !== 'prepareCharge') throw new Error('元の要求の完了状態を確認できません。');
@@ -212,7 +224,7 @@ export function createChargeController(options: {
         attempt = undefined; sequence++;
       }
       publish({ charge, target: charge.target, amount: charge.amount, token: '', status: attempt ? 'checking' : 'prepared',
-        cash: restored ? 'unknown' : state.cash, reviewed: false,
+        reviewed: false,
         message: attempt ? '現在のPREPAREDを取得しましたが、元要求の未成立・現金未受領は断定できません。元キー照会を続けてください。'
           : '準備済みです。残高はまだ増えていません。対象者・照合番号・同額を確認してください。' });
     } else if (charge.status === 'SUCCEEDED' || charge.status === 'CANCELLED') {
@@ -249,11 +261,11 @@ export function createChargeController(options: {
       if (record && !detached && !(await claim())) return;
       if (!syncRecovery() || ticket !== sequence || !preflight()) return;
       if (detached && !cashLease) lease.release();
-      await action(ticket); if (!chargeAccessMessage(options.access(), actorId, eventId)) publish({ accessBlocked: false });
+      await action(ticket); if (ticket === sequence && !chargeAccessMessage(options.access(), actorId, eventId)) publish({ accessBlocked: false });
     } catch (error) {
       // A stale financial response cannot replace data, but its actor/event Retry-After still applies.
       if (ticket === sequence || (error instanceof ManagementReadError && error.status === 429)) {
-        failed(error); if (ticket === sequence && failurePrefix) publish({ message: `${failurePrefix} ${state.message}` });
+        failed(error, ticket !== sequence); if (ticket === sequence && failurePrefix) publish({ message: `${failurePrefix} ${state.message}` });
       }
     }
     finally { reading = false; if (!cashLease) lease.release(); publish({}); schedule(); if (resumeRequested) void resumeCanonical(); }
@@ -270,15 +282,19 @@ export function createChargeController(options: {
     return resumeFlight;
   };
   const send = async (original: Attempt, manualRetry = false) => {
-    if (!original.body || waiting() || state.busy || state.storageError || !preflight(true, original.record.operation === 'prepareCharge', manualRetry ? original : undefined)) return;
+    if (!original.body || state.busy || state.storageError || !preflight(true, original.record.operation === 'prepareCharge', manualRetry ? original : undefined)) return;
     expireWait();
     syncRecovery();
-    if (waiting() && attempt === original) { original.outcome = 'rate-limited'; publish({ message: '共有された待機期限まで送信を止めています。期限後に保持した元の本文・キーで手動再試行してください。' }); }
+    if (waiting() && attempt === original && !manualRetry) {
+      original.outcome = 'rate-limited'; original.retryReason = 'before-first-post';
+      publish({ status: 'checking', message: '初回送信の前に共有待機を確認しました。期限後に元の要求を照会してから、保持した本文・キーで手動送信してください。' });
+      schedule();
+    }
     if (state.storageError || detached || waiting() || attempt !== original) return;
     if (manualRetry && !canRetryOriginal()) return;
     if (original.record.operation === 'completeCharge' && state.charge?.assigned_operator_account_id !== actorId) return;
     if (!mutationAllowed(original.record.operation)) return;
-    original.postRateLimited = false; original.retryReadEpoch = undefined;
+    original.retryReason = undefined; original.retryReadEpoch = undefined;
     writeFlight = original; timedOut = false; clearTimer(); publish({ status: 'checking', requestId: undefined });
     const ticket = sequence;
     const timeout = setTimeout(() => {
@@ -295,10 +311,12 @@ export function createChargeController(options: {
       displayResource(checkResource(resource), true);
     } catch (error) {
       if (attempt === original) {
-        original.outcome = error instanceof ManagementReadError && error.status === 429 ? 'rate-limited' : 'uncertain';
-        original.postRateLimited = original.outcome === 'rate-limited' && !original.pendingObserved;
+        if (original.outcome !== 'rejected') {
+          original.outcome = error instanceof ManagementReadError && error.status === 429 && !original.pendingObserved ? 'rate-limited' : 'uncertain';
+          original.retryReason = original.outcome === 'rate-limited' ? 'post-429' : undefined;
+        }
         firstUncertainAt = performance.now(); failed(error);
-      } else if (error instanceof ManagementReadError && error.status === 429) failed(error);
+      } else if (error instanceof ManagementReadError && error.status === 429) failed(error, true);
     } finally {
       clearTimeout(timeout); if (writeFlight === original) writeFlight = undefined;
       publish({}); schedule(); if (resumeRequested) void resumeCanonical();
@@ -308,15 +326,17 @@ export function createChargeController(options: {
     if (state.busy || waiting() || detached || attempt || state.storageError || !preflight(true, operation === 'prepareCharge')) return;
     if (!mutationAllowed(operation)) return;
     // Set the synchronous guard before awaiting the cross-tab lock.
+    const ticket = sequence;
     reading = true; publish({});
     try {
-      if (!(await claim()) || !preflight(true, operation === 'prepareCharge')) return;
+      if (!(await claim()) || ticket !== sequence || !preflight(true, operation === 'prepareCharge')) return;
       if (!syncRecovery() || detached) return;
       const records = recovery.records();
       if (records.some(r => r.id !== record?.id)) { publish({ message: '別の未確認要求が残っています。元のイベント・要求の結果を先に確認してください。' }); return; }
       const next: ChargeRecoveryRecord = { id: record?.id ?? crypto.randomUUID(), actorId, eventId, operation, key: crypto.randomUUID(),
         ...(state.charge ? { chargeId: state.charge.charge_id } : {}), phase: 'pending' };
       if (!put(next)) { if (!record) lease.release(); return; }
+      if (operation === 'prepareCharge') resolvedToken = undefined;
       cashLease = true;
       attempt = { record: next, body: structuredClone(body), outcome: 'uncertain' }; sequence++; firstUncertainAt = performance.now();
     } catch { stored(() => { throw new Error('Recovery unavailable'); }); }
@@ -340,12 +360,17 @@ export function createChargeController(options: {
       if (reason !== 'storage' && (changed || (reason === 'lifecycle' && !state.canonicalRequired))) {
         lastEnvironment = currentEnvironment;
         if (record || knownCharge) { invalidateCanonical(); resumeRequested = true; }
+        else if (state.status === 'input') {
+          sequence++; resolvedToken = undefined;
+          publish({ target: undefined, qrExpiresAt: undefined, reviewed: false });
+        }
       }
       syncRecovery(); preflight(); publish({}); schedule();
       if (reason !== 'storage') await resumeCanonical();
     },
     edit(token: string, amount: string) {
       if (state.status !== 'input' || record || attempt || state.busy || !preflight()) return;
+      if (token !== state.token) resolvedToken = undefined;
       publish({ token, amount, ...(token !== state.token ? { target: undefined, qrExpiresAt: undefined } : {}), message: '' });
     },
     async resolve() {
@@ -353,13 +378,14 @@ export function createChargeController(options: {
       const token = state.token;
       await readTask(async ticket => {
         const qr = await adapter.resolveQrToken({ event_id: eventId, purpose: 'RECEPTION_IDENTITY', token });
-        if (ticket !== sequence || !preflight()) return;
+        if (ticket !== sequence || token !== state.token || !preflight(true, true)) return;
         if (qr.purpose !== 'RECEPTION_IDENTITY' || qr.event_id !== eventId || !qr.subject.account_id || !qr.subject.display_name || !qr.subject.verification_code || !Number.isFinite(Date.parse(qr.expires_at))) throw new Error('受付QRの対象を確認できません。');
+        resolvedToken = token;
         publish({ target: structuredClone(qr.subject), qrExpiresAt: qr.expires_at, message: '受付用QRを照合しました。金額を入力して準備してください。読取だけではチャージされません。' });
       });
     },
     async prepare() {
-      if (state.status !== 'input' || record || attempt || !state.target || !validChargeAmount(state.amount)) { if (!validChargeAmount(state.amount)) publish({ message: '金額は先頭ゼロのない1〜30桁の正の整数で入力してください。' }); return; }
+      if (state.status !== 'input' || record || attempt || !state.target || !state.token || state.token !== resolvedToken || !validChargeAmount(state.amount)) { if (!validChargeAmount(state.amount)) publish({ message: '金額は先頭ゼロのない1〜30桁の正の整数で入力してください。' }); return; }
       await start('prepareCharge', { identity_token: state.token, amount: state.amount });
     },
     review(value: boolean) { if (!state.canonicalRequired && !state.cashConflict && state.charge?.status === 'PREPARED' && !attempt && !state.busy) publish({ reviewed: value }); },
@@ -406,7 +432,7 @@ export function createChargeController(options: {
         publish({ canonicalRequired: true });
         const charge = checkResource(await adapter.getCharge(eventId, chargeId));
         if (ticket !== sequence || !preflight()) return;
-        displayResource(charge, false, state.cash === 'unknown');
+        displayResource(charge, false);
       });
     },
     async confirm() {
@@ -444,10 +470,10 @@ export function createChargeController(options: {
           const charge = checkResource(await adapter.getCharge(eventId, chargeId));
           if (ticket !== sequence || !preflight()) return;
           if (result.transaction && (charge.status !== 'SUCCEEDED' || charge.transaction_id !== result.transaction.transaction_id || charge.amount !== result.transaction.amount)) throw new Error('取引とチャージが一致しません。');
-          displayResource(charge, true, state.cash === 'unknown');
+          displayResource(charge, true);
         } else {
-          if (original && result.status === 'PENDING') { original.outcome = 'uncertain'; original.pendingObserved = true; original.postRateLimited = false; }
-          else if (original?.postRateLimited && !original.pendingObserved) original.retryReadEpoch = sequence;
+          if (original && result.status === 'PENDING') { original.outcome = 'uncertain'; original.pendingObserved = true; original.retryReason = undefined; }
+          else if (original?.retryReason && !original.pendingObserved && syncRecovery() && ticket === sequence) original.retryReadEpoch = sequence;
           publish({ message: `元の要求は${result.status === 'PENDING' ? '処理中' : '結果不明'}です。未成立とは断定できません。元キーで照会を続けてください。` });
         }
       });
@@ -513,7 +539,7 @@ export function createChargeController(options: {
       });
     },
     async open(charge: Charge) {
-      if (record || attempt || state.busy || !preflight() || charge.assigned_operator_account_id !== actorId) return;
+      if (record || attempt || state.busy || state.canonicalRequired || state.cashConflict || !preflight() || charge.assigned_operator_account_id !== actorId) return;
       const reference = verifyCharge(charge, eventId);
       await readTask(async ticket => {
         const current = verifyCharge(await adapter.getCharge(eventId, reference.charge_id), eventId, reference.charge_id);
