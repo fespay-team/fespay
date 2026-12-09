@@ -6,7 +6,7 @@
 
 全70件はATの全条件を満たした受入判定が未実施。行の受入管理窓口はnatuki53です。実装・担当領域の試験は[担当表](../team/ownership.md)と#13/#14/#28～#32の担当者が進めます（認証=yamadahanako2、金銭/台帳=marron46）。管理窓口は実装担当、受入合格や作者以外のレビューの代用ではありません。
 共通設計書は[EPP-DES-001](../design/basic-design.md)。[Issue #2](https://github.com/fespay-team/fespay/issues/2)は基本設計導入の完了済み履歴で、実装/受入の残件は認証の[Issue #13](https://github.com/fespay-team/fespay/issues/13)と業務/運用の[Issue #14](https://github.com/fespay-team/fespay/issues/14)で管理します。各行の欄に追加記載がある場合は、その個別の設計書・Issueも併せて参照します。#14は業務/運用の実装計画の参照先です。分割した画面は#28～#30、イベント/権限は#31、商品/注文/CSVは#32を併せて参照します。
-詳細な実装・競合試験の計画は[EPP-DES-002](../design/detailed-design.md)を参照し、レビュー指摘の具体的な検証条件は同書20.1に記載します。試験状態は未実施のままです。報告欄の「部分検証」は基盤/認証の実装に対する限定的な証跡であり、そのATの全条件・実画面・外部連携・運用の合格を示しません。
+詳細な実装・競合試験の計画は[EPP-DES-002](../design/detailed-design.md)を参照し、レビュー指摘の具体的な検証条件は同書20.1に記載します。試験状態は未実施のままです。報告欄の「部分検証」は基盤・認証・業務APIの実装に対する限定的な証跡であり、そのATの全条件・実画面・外部連携・運用の合格を示しません。
 
 | 試験ID | 対象要件（現行要件書表記） | 状態 | 受入管理窓口 | 追加の設計書 / Issue（共通対応は上記） | 試験報告 / 証跡 |
 | --- | --- | --- | --- | --- | --- |
@@ -19,7 +19,7 @@
 | AT-007 | SEC-02 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [部分検証](auth-session-adapter.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-008 | JOIN-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-009 | JOIN-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） |
+| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) |
 | AT-011 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-012 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-013 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
@@ -59,15 +59,15 @@
 | AT-047 | REF-03/EXP-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-048 | EXP-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-049 | INV-01/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-050 | INV-01/02 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-051 | INV-04/PRD-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-050 | INV-01/02 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) |
+| AT-051 | INV-04/PRD-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) |
 | AT-052 | ORD-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-053 | ORD-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-054 | EVT-06/ORD-06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-055 | LED-01/05/RPT-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-056 | RPT-02/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-057 | RPT-03/04 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-058 | DAT-01/ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-058 | DAT-01/ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) |
 | AT-059 | SEC-07/10 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [部分検証](auth-session-adapter.md) / [認証画面基盤](auth-ui-foundation.md)（生エラー/秘密の非表示等。全条件未完了） / [認証の実施結果](reports/2026-12-07-account-auth.md) / [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) |
 | AT-060 | SEC-08/PERF-11 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-061 | SEC-09 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
