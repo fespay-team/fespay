@@ -74,11 +74,11 @@ export function ManagementDemo() {
       <div className="mg-field"><label htmlFor="management-scenario">データ・取得状態のfixture</label><select id="management-scenario" value={scenario} disabled={chargeState.locked} onChange={e => { if (!chargeActor.getSnapshot().locked) setScenario(e.target.value as ScenarioId); }}>
         {scenarios.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
       </select></div>
-      <div className="mg-field"><label htmlFor="management-settings-scenario">M02 保存・取得のfixture</label><select id="management-settings-scenario" value={settingsScenario} disabled={chargeState.locked} onChange={e => {
-        if (chargeActor.getSnapshot().locked) return;
+      <div className="mg-field"><label htmlFor="management-settings-scenario">M02 保存・取得のfixture</label><select id="management-settings-scenario" value={settingsScenario} disabled={chargeState.locked && settingsScenario !== 'load-error'} onChange={e => {
         const value = e.target.value as SettingsScenario;
+        if (chargeActor.getSnapshot().locked && !(settingsScenario === 'load-error' && value === 'success')) return;
         settingsWorkspace.fixture.setScenario(value); setSettingsScenario(value);
-      }}>{settingsScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
+      }}>{settingsScenarios.map(([id, label]) => <option key={id} value={id} disabled={chargeState.locked && id !== 'success' && id !== settingsScenario}>{label}</option>)}</select></div>
       <div className="mg-field"><label htmlFor="management-shop-scenario">M03 店舗操作のfixture</label><select id="management-shop-scenario" value={shopScenario} disabled={chargeState.locked} onChange={e => {
         if (chargeActor.getSnapshot().locked) return;
         const value = e.target.value as ShopScenario;
