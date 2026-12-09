@@ -16,7 +16,7 @@
     "typecheck": "npm run typecheck --workspaces",
     "build": "npm run build --workspaces",
     "test": "tsx --test apps/api/test/unit.test.ts apps/api/test/http-input.test.ts",
-    "test:integration": "tsx --test --test-concurrency=1 apps/api/test/integration.test.ts apps/api/test/session-api.test.ts apps/api/test/identity-list.test.ts apps/api/test/account-auth.test.ts apps/api/test/google-auth.test.ts apps/api/test/financial-policy-migration.test.ts apps/api/test/product-api.test.ts",
+    "test:integration": "tsx --test --test-concurrency=1 apps/api/test/integration.test.ts apps/api/test/session-api.test.ts apps/api/test/identity-list.test.ts apps/api/test/account-auth.test.ts apps/api/test/google-auth.test.ts apps/api/test/financial-policy-migration.test.ts apps/api/test/product-api.test.ts apps/api/test/cart-api.test.ts",
     "test:docker": "node scripts/test-docker.mjs",
     "check:design": "node scripts/check-design.mjs",
     "db:migrate:dev": "node --env-file-if-exists=.env --import tsx database/migrate.ts --development",

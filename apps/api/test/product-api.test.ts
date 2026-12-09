@@ -2,13 +2,9 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { createApp } from '../src/app.js';
-import { createAuth } from '../src/auth.js';
-import { SESSION_COOKIE } from '../src/auth-tokens.js';
-import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
-import { createSessionApi } from '../src/session-api.js';
 import { observeAuthContract } from './auth-contract.js';
+import { createBusinessSessionFixture } from './business-session-fixture.js';
 import { financialSettings, insertFinancialPolicy } from './financial-policy-fixture.js';
 import { startDatabase } from './database.js';
 
@@ -18,44 +14,12 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
   const pool = new Pool({ connectionString: database.appUrl });
   try {
     await applyDevelopmentMigrations(database.adminUrl, database.appPassword, true);
-    const config = readConfig({
-      DATABASE_URL: database.appUrl,
-      BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
-      APP_ORIGIN: 'https://fespay.test',
-    });
-    const delivered = new Map<string, string>();
-    const auth = createAuth(config, pool, async mail => { delivered.set(mail.email, mail.url); });
-    const app = createApp(async () => {}, createSessionApi(config, auth, pool));
+    const { app, login, config } = createBusinessSessionFixture(owner, pool, database.appUrl);
     const observed = observeAuthContract(app, path => path
       .replace(/(\/events\/)[^/]+/, '$1{event_id}')
       .replace(/(\/products\/)[^/]+/, '$1{product_id}')
       .replace(/(\/inventory-moves\/)[^/]+/, '$1{inventory_move_id}'));
 
-    async function login(name: string) {
-      const email = `${name}@example.test`;
-      const password = randomBytes(24).toString('hex');
-      const internal = (path: string, body: object) => auth.handler(new Request(config.origin + '/api/auth/' + path, {
-        method: 'POST',
-        headers: { origin: config.origin, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      }));
-      assert.equal((await internal('sign-up/email', { name, email, password })).status, 200);
-      assert.ok((await auth.handler(new Request(delivered.get(email)!))).status < 400);
-      const signedIn = await internal('sign-in/email', { email, password });
-      assert.equal(signedIn.status, 200);
-      const cookie = signedIn.headers.getSetCookie().find(value => value.startsWith(SESSION_COOKIE + '='))!.split(';')[0];
-      const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
-      assert.ok(session);
-      const id = randomUUID();
-      await owner.query('INSERT INTO public.accounts(id,auth_user_ref) VALUES($1,$2)', [id, session.user.id]);
-      await owner.query(
-        'INSERT INTO public.account_profiles(id,account_id,email,display_name,email_verified_at) VALUES(gen_random_uuid(),$1,$2,$3,now())',
-        [id, email, name],
-      );
-      const response = await app.request('/v1/auth/context', { headers: { cookie } });
-      assert.equal(response.status, 200);
-      return { id, cookie, csrf: String((await response.json()).csrf_token) };
-    }
     const [organizer, attendee, cashier, productManager, stockManager] = await Promise.all(
       ['organizer', 'attendee', 'cashier', 'products', 'stock'].map(login),
     );
@@ -322,6 +286,12 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       assert.equal((await call(productList + '/' + otherProduct + '/inventory', organizer, 200)).reserved, 0);
       assert.equal((await owner.query('SELECT status FROM public.payment_requests WHERE id=$1', [expired.requestId])).rows[0].status, 'EXPIRED');
       assert.deepEqual(await inventoryVersions(otherProduct), ['1', '2', '3']);
+      const reopened = await owner.query(
+        `SELECT payload FROM public.outbox WHERE event_id=$1 AND aggregate_id=ANY($2::uuid[])
+           AND aggregate_type='CART' AND event_type='resource.changed' ORDER BY aggregate_id`,
+        [event, [active.cartId, expired.cartId]]);
+      assert.deepEqual(reopened.rows.map(row => row.payload), [active.cartId, expired.cartId].sort().map(resource_id =>
+        ({ resource_type: 'cart', resource_id, version: '2' })));
       const snapshotOnly = await seedRequest([unmanagedProduct], false, false);
       await call(productList + '/' + unmanagedProduct, organizer, 200, { method: 'DELETE', key: 'archive', body: {
         expected_version: '1', reason: '取り扱い終了',

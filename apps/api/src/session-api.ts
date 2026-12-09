@@ -39,7 +39,9 @@ import {
   proofSchema,
 } from './mfa.js';
 import { listIdentities } from './identity-list.js';
-import { ProductCommandError, registerProductRoutes, transactionResultPath } from './product-api.js';
+import { registerCartRoutes } from './cart-api.js';
+import { registerProductRoutes } from './product-api.js';
+import { EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
 import {
   cookie,
   csrf,
@@ -260,7 +262,7 @@ export function createSessionApi(
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
         ...(failure instanceof AccountNotSettled && { blockers: failure.blockers }),
-        ...(failure instanceof ProductCommandError && { current_state_or_query: failure.resource }),
+        ...(failure instanceof EventCommandError && { current_state_or_query: failure.resource }),
         ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
           update_hint: {
             minimum_write_revision: 1,
@@ -288,7 +290,7 @@ export function createSessionApi(
     c.header('X-FesPay-Contract-Revision', '1');
     c.header('X-FesPay-Min-Write-Revision', '1');
   });
-  registerProductRoutes(router, async (c, write, action, status) => {
+  const withEventSession: EventSession = async (c, write, action, status) => {
     const headers = c.req.raw.headers;
     const revision = write ? checkWriteHeaders(headers) : 0;
     for (let attempt = 1; ; attempt++) {
@@ -298,11 +300,11 @@ export function createSessionApi(
           if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
           const data = await action(db, actor.accountId, revision, requestIds.get(c.req.raw)!);
           // Commit a saved rejection before exposing its error to the client.
-          if (data instanceof ProductCommandError) return data;
+          if (data instanceof EventCommandError) return data;
           return response(data, [sessionCookie(headers, actor)], status);
         });
         if (!result) throw unauthorized();
-        if (result instanceof ProductCommandError) throw result;
+        if (result instanceof EventCommandError) throw result;
         return result;
       } catch (error) {
         // PostgreSQL has aborted these transactions. Retry from a fresh session
@@ -313,7 +315,9 @@ export function createSessionApi(
         await delay(randomInt(5, 25));
       }
     }
-  }, config.secret);
+  };
+  registerProductRoutes(router, withEventSession, config.secret);
+  registerCartRoutes(router, withEventSession);
   const retiredPreauth = (value: string) =>
     inTransaction(
       pool,

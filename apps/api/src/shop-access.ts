@@ -13,14 +13,21 @@ type Shop = {
   visible: boolean;
   products_enabled: boolean;
   inventory_enabled: boolean;
+  orders_enabled: boolean;
+  mobile_orders_enabled: boolean;
+  fixed_qr_enabled: boolean;
+  public_identifier: string | null;
 };
 
-// All catalog/stock writes take the event and shop locks before product, stock
-// and payment request locks. Ownership changes conflict with the event lock.
-export async function getShop(db: PoolClient, eventId: string, shopId: string, write = false) {
-  if (write) {
+// Catalog and cart writes take event and shop locks before product, stock,
+// payment request and cart locks. Cart edits share the catalog's shop lock.
+export async function getShop(db: PoolClient, eventId: string, shopId: string, lock?: 'share' | 'update') {
+  if (lock) {
     await db.query('SELECT id FROM public.events WHERE id=$1 FOR SHARE', [eventId]);
-    await db.query('SELECT id FROM public.shops WHERE event_id=$1 AND id=$2 FOR UPDATE', [eventId, shopId]);
+    await db.query(
+      `SELECT id FROM public.shops WHERE event_id=$1 AND id=$2 FOR ${lock === 'update' ? 'UPDATE' : 'SHARE'}`,
+      [eventId, shopId],
+    );
   }
   const { rows: [shop] } = await db.query<Shop>(
     `SELECT e.owner_account_id, e.lifecycle, s.status, s.visible,
@@ -31,7 +38,19 @@ export async function getShop(db: PoolClient, eventId: string, shopId: string, w
             CASE es.settings #>> '{features,inventory}'
               WHEN 'REQUIRED' THEN true WHEN 'PROHIBITED' THEN false
               ELSE coalesce(s.features->'inventory' = 'true'::jsonb,false)
-            END AS inventory_enabled
+            END AS inventory_enabled,
+            CASE es.settings #>> '{features,orders}'
+              WHEN 'REQUIRED' THEN true WHEN 'PROHIBITED' THEN false
+              ELSE coalesce(s.features->'orders' = 'true'::jsonb,false)
+            END AS orders_enabled,
+            coalesce(es.settings->'mobile_orders_enabled' = 'true'::jsonb,false) AND
+              coalesce(es.settings #>> '{features,mobile_orders}', 'OPTIONAL') IN ('OPTIONAL','REQUIRED') AND
+              coalesce(s.features->'mobile_orders' = 'true'::jsonb,false) AS mobile_orders_enabled,
+            CASE es.settings #>> '{features,fixed_qr}'
+              WHEN 'REQUIRED' THEN true WHEN 'PROHIBITED' THEN false
+              ELSE coalesce(s.features->'fixed_qr' = 'true'::jsonb,false)
+            END AS fixed_qr_enabled,
+            s.public_identifier
        FROM public.shops s JOIN public.events e ON e.id=s.event_id
        LEFT JOIN public.event_settings es ON es.event_id=e.id
       WHERE s.event_id=$1 AND s.id=$2`,
@@ -68,6 +87,10 @@ export async function canUseShop(
 export async function canBrowseCatalog(db: PoolClient, actorId: string, eventId: string, shop: Shop) {
   if (!shop.visible || !shop.products_enabled || shop.lifecycle === 'DRAFT' || shop.status === 'ARCHIVED')
     return false;
+  return isActiveMember(db, actorId, eventId);
+}
+
+export async function isActiveMember(db: PoolClient, actorId: string, eventId: string) {
   const { rowCount } = await db.query(
     `SELECT 1 FROM public.memberships WHERE event_id=$1 AND account_id=$2 AND status='ACTIVE' FOR SHARE`,
     [eventId, actorId],

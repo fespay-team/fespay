@@ -1,8 +1,14 @@
 import type { PoolClient } from 'pg';
-import { enqueueInventoryChanges } from './inventory-outbox.js';
+import { enqueueCartChanges, enqueueInventoryChanges } from './resource-outbox.js';
 import { ApiError } from './http-input.js';
 
 export type ProductScope = { eventId: string; shopId: string; productId: string };
+
+export const itemRequestExpired = `r.approval_expires_at<=statement_timestamp()
+  OR r.reservation_expires_at<=statement_timestamp()
+  OR EXISTS (SELECT 1 FROM public.stock_reservations sibling
+              WHERE sibling.event_id=r.event_id AND sibling.shop_id=r.shop_id AND sibling.payment_request_id=r.id
+                AND sibling.status='RESERVED' AND sibling.expires_at<=statement_timestamp())`;
 
 // Called while holding the shop lock, before locking payment requests or
 // reservations. A terminal request releases every line, including other products.
@@ -16,11 +22,7 @@ export async function endProductRequests(db: PoolClient, scope: ProductScope, ca
           OR EXISTS (SELECT 1 FROM public.stock_reservations sr
                       WHERE sr.event_id=r.event_id AND sr.shop_id=r.shop_id
                         AND sr.payment_request_id=r.id AND sr.product_id=$3::uuid AND sr.status='RESERVED'))
-        AND ($4='CANCELLED' OR r.approval_expires_at<=statement_timestamp()
-          OR r.reservation_expires_at<=statement_timestamp()
-          OR EXISTS (SELECT 1 FROM public.stock_reservations sr
-                      WHERE sr.event_id=r.event_id AND sr.shop_id=r.shop_id AND sr.payment_request_id=r.id
-                        AND sr.status='RESERVED' AND sr.expires_at<=statement_timestamp()))
+        AND ($4='CANCELLED' OR ${itemRequestExpired})
       ORDER BY r.id`,
     [eventId, shopId, productId, cause],
   );
@@ -44,11 +46,7 @@ export async function endProductRequests(db: PoolClient, scope: ProductScope, ca
     `UPDATE public.payment_requests r SET status=$4, version=version+1, updated_at=clock_timestamp()
       WHERE r.event_id=$1 AND r.shop_id=$2 AND r.id=ANY($3::uuid[])
         AND r.status IN ('CREATED','AWAITING_APPROVAL')
-        AND ($4='CANCELLED' OR r.approval_expires_at<=statement_timestamp()
-          OR r.reservation_expires_at<=statement_timestamp()
-          OR EXISTS (SELECT 1 FROM public.stock_reservations sr
-                      WHERE sr.event_id=r.event_id AND sr.shop_id=r.shop_id AND sr.payment_request_id=r.id
-                        AND sr.status='RESERVED' AND sr.expires_at<=statement_timestamp()))
+        AND ($4='CANCELLED' OR ${itemRequestExpired})
       RETURNING id`,
     [eventId, shopId, ids, cause],
   );
@@ -63,15 +61,18 @@ export async function endProductRequests(db: PoolClient, scope: ProductScope, ca
      changed AS (
        UPDATE public.inventory i SET reserved=i.reserved-t.quantity, version=version+1, updated_at=clock_timestamp()
          FROM totals t WHERE i.event_id=$1 AND i.shop_id=$2 AND i.product_id=t.product_id
-        RETURNING i.event_id, i.product_id, i.version
+        RETURNING i.event_id, i.product_id AS resource_id, i.version
      ), notified AS (${enqueueInventoryChanges})
      SELECT (SELECT count(*) FROM totals)=(SELECT count(*) FROM notified) AS complete`,
     [eventId, shopId, endedIds, cause === 'EXPIRED' ? 'EXPIRED' : 'RELEASED'],
   );
   if (!projection.complete) throw new ApiError('DB_UNAVAILABLE', 503, true);
   await db.query(
-    `UPDATE public.carts SET status='OPEN', payment_request_id=NULL, version=version+1, updated_at=clock_timestamp()
-      WHERE event_id=$1 AND shop_id=$2 AND payment_request_id=ANY($3::uuid[]) AND status='CHECKOUT_PENDING'`,
+    `WITH changed AS (
+       UPDATE public.carts SET status='OPEN', payment_request_id=NULL, version=version+1, updated_at=clock_timestamp()
+        WHERE event_id=$1 AND shop_id=$2 AND payment_request_id=ANY($3::uuid[]) AND status='CHECKOUT_PENDING'
+        RETURNING event_id, id AS resource_id, version
+     ) ${enqueueCartChanges}`,
     [eventId, shopId, endedIds],
   );
 }
