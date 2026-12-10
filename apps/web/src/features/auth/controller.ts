@@ -1,4 +1,4 @@
-import { authIssue, AuthRequestError } from './authIssues';
+import { authIssue, AuthRequestError, needsLoginAction } from './authIssues';
 import type { AuthAdapter, AuthIssue, AuthState } from './contracts';
 import { readAuthState } from './readAuthState';
 
@@ -20,6 +20,11 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let promptOnNextAnonymous = false;
   const listeners = new Set<() => void>();
   const publish = (next: AuthState) => { state = next; listeners.forEach(listener => listener()); };
+  function publishIssue(issue: AuthIssue) {
+    if (issue.kind === 'rate_limited') rateLimit = issue;
+    if (needsLoginAction(issue.kind)) promptOnNextAnonymous = true;
+    publish({ status: 'error', issue });
+  }
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -41,18 +46,16 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
         });
         if (request !== generation || controller.signal.aborted) return;
         if (next.status === 'ready' && !next.session) {
-          const showLoginPrompt = promptOnNextAnonymous && next.context.authentication_stage === 'ANONYMOUS';
-          promptOnNextAnonymous = false;
+          const awaitingChallenge = next.context.authentication_stage === 'LOGIN_CHALLENGE';
+          const showLoginPrompt = !awaitingChallenge && promptOnNextAnonymous;
+          promptOnNextAnonymous = awaitingChallenge;
           publish(showLoginPrompt ? { ...next, loginRequired: true } : next);
         } else {
           publish(next);
         }
       } catch (error) {
         if (request !== generation || controller.signal.aborted) return;
-        const issue = error instanceof AuthRequestError ? error.issue : authIssue('network');
-        if (issue.kind === 'rate_limited') rateLimit = issue;
-        if (issue.kind === 'unauthorized') promptOnNextAnonymous = true;
-        publish({ status: 'error', issue });
+        publishIssue(error instanceof AuthRequestError ? error.issue : authIssue('network'));
       } finally {
         if (request === generation) pending = undefined;
       }
@@ -63,7 +66,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       pending?.abort();
       pending = undefined;
       if (state.status === 'ready' && state.challengeExpiresAt !== undefined && state.challengeExpiresAt <= now()) {
-        publish({ status: 'error', issue: authIssue('challenge_expired') });
+        publishIssue(authIssue('challenge_expired'));
       } else {
         publish(unverified('stale', state));
       }

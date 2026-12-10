@@ -19,7 +19,7 @@ export type AuthContext = ContextBase & (
   | { authentication_stage: 'LOGIN_CHALLENGE'; authenticated: false; login_challenge: LoginChallenge }
 );
 
-export type AuthIssueKind = 'network' | 'timeout' | 'unauthorized' | 'forbidden'
+export type AuthIssueKind = 'network' | 'timeout' | 'context_unauthorized' | 'unauthorized' | 'forbidden'
   | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired';
 
 export interface AuthIssue {

@@ -43,7 +43,8 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
   const markup = (kind: Parameters<typeof authIssue>[0], retryAt?: number) =>
     render({ status: 'error', issue: authIssue(kind, retryAt) });
   assert.match(markup('unauthorized'), /<button[^>]*>ログインし直す<\/button>/);
-  for (const kind of ['network', 'unavailable', 'forbidden'] as const) {
+  assert.match(markup('challenge_expired'), /<button[^>]*>ログインし直す<\/button>/);
+  for (const kind of ['context_unauthorized', 'network', 'unavailable', 'forbidden'] as const) {
     const html = markup(kind);
     assert.match(html, /<button[^>]*>認証状態を再確認<\/button>/);
     assert.doesNotMatch(html, /ログインし直す/);

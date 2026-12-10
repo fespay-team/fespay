@@ -1,5 +1,5 @@
 import type { AuthAdapter } from './contracts';
-import { authIssue, authResponseIssue, AuthRequestError } from './authIssues';
+import { authIssue, authResponseIssue, AuthRequestError, type AuthRead } from './authIssues';
 import { parseMySession } from './mySession';
 import { parseAuthContext } from './parseAuthContext';
 import { invalidResponse } from './responseChecks';
@@ -7,9 +7,9 @@ import { invalidResponse } from './responseChecks';
 export { authIssue, AuthRequestError } from './authIssues';
 export { parseAuthContext } from './parseAuthContext';
 
-async function readPayload(response: Response): Promise<unknown> {
+async function readPayload(read: AuthRead, response: Response): Promise<unknown> {
   if (response.status !== 200) {
-    const issue = authResponseIssue(response.status, response.headers.get('Retry-After'));
+    const issue = authResponseIssue(read, response.status, response.headers.get('Retry-After'));
     throw new AuthRequestError(issue);
   }
   const mediaType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
@@ -26,7 +26,7 @@ async function readPayload(response: Response): Promise<unknown> {
 
 /** Same-origin FesPay adapter only. Better Auth's internal handler is not exposed. */
 export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
-  async function get<T>(path: string, signal: AbortSignal, parse: (value: unknown) => T): Promise<T> {
+  async function get<T>(read: AuthRead, signal: AbortSignal, parse: (value: unknown) => T): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
     const abort = () => controller.abort();
@@ -38,7 +38,7 @@ export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
     }, 10_000);
 
     try {
-      const response = await fetcher(path, {
+      const response = await fetcher(`/v1/auth/${read}`, {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -46,7 +46,7 @@ export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      return parse(await readPayload(response));
+      return parse(await readPayload(read, response));
     } catch (error) {
       if (signal.aborted) throw error;
       if (timedOut) throw new AuthRequestError(authIssue('timeout'));
@@ -58,7 +58,7 @@ export function createAuthAdapter(fetcher: typeof fetch = fetch): AuthAdapter {
     }
   }
   return {
-    getContext: signal => get('/v1/auth/context', signal, parseAuthContext),
-    getMySession: signal => get('/v1/auth/session', signal, parseMySession),
+    getContext: signal => get('context', signal, parseAuthContext),
+    getMySession: signal => get('session', signal, parseMySession),
   };
 }

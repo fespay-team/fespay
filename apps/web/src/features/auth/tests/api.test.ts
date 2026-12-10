@@ -82,7 +82,7 @@ test('the live adapter reads only the same-origin public context with credential
   assert.equal(observed?.init?.body, undefined);
 });
 
-for (const [status, kind] of [[401, 'unauthorized'], [403, 'forbidden'], [429, 'rate_limited'], [503, 'unavailable']] as const) {
+for (const [status, kind] of [[401, 'context_unauthorized'], [403, 'forbidden'], [429, 'rate_limited'], [503, 'unavailable']] as const) {
   test(`HTTP ${status} is ${kind} and never exposes a raw server body`, async () => {
     const secret = 'password=private-value&csrf_token=private-token';
     const adapter = createAuthAdapter(fetchResponse(Response.json({ code: secret, message: secret, request_id: secret },

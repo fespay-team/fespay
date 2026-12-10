@@ -39,9 +39,8 @@
 .auth-heading p { margin-top: .25rem; color: var(--auth-muted); font-size: .875rem; }
 
 .auth-details h2 { margin: 0 0 .5rem; font-size: 1.125rem; }
-.auth-details dt { color: var(--auth-muted); font-size: .875rem; }
 .auth-details dl { margin: .5rem 0 0; }
-.auth-details dt { margin-top: .75rem; }
+.auth-details dt { margin-top: .75rem; color: var(--auth-muted); font-size: .875rem; }
 .auth-details dd { margin: .125rem 0 0; }
 
 .auth-switch {

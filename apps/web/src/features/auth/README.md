@@ -12,7 +12,8 @@
 - [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
 - [api.ts](api.ts)：認証文脈と本人セッションの同一Origin・Cookie・no-storeのGET、およびタイムアウト。
 - [parseAuthContext.ts](parseAuthContext.ts) / [mySession.ts](mySession.ts)：OpenAPI応答の検証。本人セッションからは画面で使う項目だけを取り出す。
-- [readAuthState.ts](readAuthState.ts) / [MySessionDetails](components/MySessionDetails.tsx)：本人照会の順序・期限判定と、確認できたアカウント情報の表示。再確認が必要なときは個人情報を隠して「続ける」と案内し、401後は「ログインし直す」から認証状態を確認する。未ログインが確定したらログインフォームを表示する。
+- [readAuthState.ts](readAuthState.ts) / [MySessionDetails](components/MySessionDetails.tsx)：本人照会の順序・期限判定と、確認できたアカウント情報の表示。再確認が必要なときは個人情報を隠して「続ける」と案内する。
+- [authIssues.ts](authIssues.ts)：認証文脈を取得できない401なら「認証状態を再確認」、本人照会の401や追加認証の期限切れなら「ログインし直す」を案内する。いずれも文脈から再確認し、未ログインが確定したらログインフォームに戻る。
 - [controller.ts](controller.ts) / [useAuth.ts](useAuth.ts)：3段階の認証文脈、要求世代、CSRF文脈期限・challenge期限、前面復帰、429待機。
 - [styles](styles/)：共通設定、レイアウト、入力、ボタン、通知のCSS。画面は白背景・青いボタンの1列構成。
 - [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。

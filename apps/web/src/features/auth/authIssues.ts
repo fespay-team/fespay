@@ -9,6 +9,10 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
     '確認に時間がかかっています',
     '接続を確認して、もう一度お試しください。',
   ],
+  context_unauthorized: [
+    'ログイン状態を確認できませんでした',
+    'もう一度お試しください。繰り返す場合は運営へお問い合わせください。',
+  ],
   unauthorized: [
     '現在のログインでは本人情報を表示できません',
     'ログイン状態を確認し、必要な場合はログイン画面に戻ります。',
@@ -47,8 +51,14 @@ export class AuthRequestError extends Error {
   }
 }
 
-export function authResponseIssue(status: number, retryAfter: string | null): AuthIssue {
-  if (status === 401) return authIssue('unauthorized');
+export type AuthRead = 'context' | 'session';
+
+export function needsLoginAction(kind: AuthIssueKind): boolean {
+  return kind === 'unauthorized' || kind === 'challenge_expired';
+}
+
+export function authResponseIssue(read: AuthRead, status: number, retryAfter: string | null): AuthIssue {
+  if (status === 401) return authIssue(read === 'context' ? 'context_unauthorized' : 'unauthorized');
   if (status === 403) return authIssue('forbidden');
   if (status !== 429) return authIssue('unavailable');
 

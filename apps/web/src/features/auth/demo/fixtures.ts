@@ -9,19 +9,18 @@ export const scenarios = {
   challenge: '追加認証待ち',
   expired: '追加認証の期限切れ',
   network: '通信失敗',
-  unauthorized: '認証切れ（401）',
+  unauthorized: '認証状態の取得失敗（401）',
   forbidden: '利用不可（403）',
   unavailable: 'サービス停止（503）',
   rate_limited: '回数制限（429）',
 } as const;
 export type Scenario = keyof typeof scenarios;
 
-function fixtureContext(scenario: Scenario): AuthContext {
-  const now = Date.now();
+function fixtureContext(scenario: Scenario, checkedAt: number, challengeExpiresAt: number): AuthContext {
   const base = {
     csrf_token: 'demo-only-no-session',
-    checked_at: new Date(now).toISOString(),
-    expires_at: new Date(now + 60_000).toISOString(),
+    checked_at: new Date(checkedAt).toISOString(),
+    expires_at: new Date(checkedAt + 60_000).toISOString(),
   };
   switch (scenario) {
     case 'anonymous':
@@ -36,11 +35,13 @@ function fixtureContext(scenario: Scenario): AuthContext {
         login_challenge: {
           challenge_id: '12345678-1234-4234-8234-123456789abc',
           methods: ['TOTP', 'RECOVERY_CODE'],
-          expires_at: new Date(now + (scenario === 'expired' ? -1000 : 30_000)).toISOString(),
+          expires_at: new Date(challengeExpiresAt).toISOString(),
         },
       };
     case 'rate_limited':
-      throw new AuthRequestError(authResponseIssue(429, '5'));
+      throw new AuthRequestError(authResponseIssue('context', 429, '5'));
+    case 'unauthorized':
+      throw new AuthRequestError(authIssue('context_unauthorized'));
     default:
       throw new AuthRequestError(authIssue(scenario));
   }
@@ -64,17 +65,27 @@ function waitForFixture(signal: AbortSignal) {
 /** Development entry only. Does not create a session or persist credentials. */
 export function createFixtureAdapter(scenario: Scenario): AuthAdapter {
   const readSession = createFixtureSession();
+  const challengeExpiresAt = Date.now() + (scenario === 'expired' ? -1000 : 30_000);
   let currentScenario = scenario;
   return {
     async getContext(signal) {
       await waitForFixture(signal);
+      signal.throwIfAborted();
+      const checkedAt = Date.now();
+      if (currentScenario === 'challenge' && checkedAt >= challengeExpiresAt) {
+        currentScenario = 'anonymous';
+      }
       if ((currentScenario === 'authenticated' || currentScenario === 'session_revoked') && !readSession()) {
         currentScenario = 'anonymous';
       }
-      return fixtureContext(currentScenario);
+      const shown = currentScenario;
+      // The first response demonstrates the failure; a deliberate retry sees the signed-out state.
+      if (shown === 'expired' || shown === 'unauthorized') currentScenario = 'anonymous';
+      return fixtureContext(shown, checkedAt, challengeExpiresAt);
     },
     async getMySession(signal) {
       await waitForFixture(signal);
+      signal.throwIfAborted();
       if (currentScenario === 'authenticated') {
         const session = readSession();
         if (session) return session;

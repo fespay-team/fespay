@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { AuthIssue } from '../contracts';
+import { needsLoginAction } from '../authIssues';
 import { AuthNotice } from './AuthNotice';
 
 function retryLabel(seconds: number, kind: AuthIssue['kind']) {
   if (!Number.isFinite(seconds)) return '再確認は待機中です';
   if (seconds > 0) return `${seconds}秒後に再確認できます`;
-  if (kind === 'unauthorized' || kind === 'challenge_expired') return 'ログインし直す';
+  if (needsLoginAction(kind)) return 'ログインし直す';
   return '認証状態を再確認';
 }
 
