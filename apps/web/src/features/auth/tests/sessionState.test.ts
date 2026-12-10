@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { authIssue, AuthRequestError } from '../authIssues';
+import { createAuthAdapter } from '../api';
 import { createAuthController } from '../controller';
 import type { AuthContext } from '../contracts';
 import { testSession } from './sessionFixtures';
@@ -13,6 +14,38 @@ const common = {
 };
 const anonymous: AuthContext = { ...common, authentication_stage: 'ANONYMOUS', authenticated: false };
 const authenticated: AuthContext = { ...common, authentication_stage: 'AUTHENTICATED', authenticated: true };
+
+test('a valid context with less than a millisecond left requests rechecking, not login or a private read', async () => {
+  for (const expires of ['.123950Z', '.124100Z']) {
+    const calls: string[] = [];
+    const controller = createAuthController(createAuthAdapter(async path => {
+      calls.push(String(path));
+      return Response.json({
+        ...authenticated,
+        checked_at: '2026-12-10T10:10:20.123900Z',
+        expires_at: '2026-12-10T10:10:20' + expires,
+      });
+    }), () => 0);
+    await controller.refresh();
+    assert.deepEqual(controller.getSnapshot(), { status: 'stale' });
+    assert.deepEqual(calls, ['/v1/auth/context']);
+  }
+});
+
+test('session lifetime is never rounded up past the server deadline', async () => {
+  const controller = createAuthController({
+    getContext: async () => authenticated,
+    getMySession: async () => testSession(checked, {
+      checkedAt: '2026-12-10T10:10:20.123900Z',
+      idleExpiresAt: '2026-12-10T10:10:20.125100Z',
+      absoluteExpiresAt: '2026-12-10T11:10:20Z',
+    }),
+  }, () => 0);
+  await controller.refresh();
+  const state = controller.getSnapshot();
+  assert.ok(state.status === 'ready' && state.session);
+  assert.equal(state.expiresAt, 1); // 1.2 ms of usable time, not 2 ms.
+});
 
 function defer() {
   let resolve!: () => void;

@@ -1,5 +1,6 @@
 import type { AuthContext, LoginChallenge } from './contracts';
-import { hasOnlyKeys, invalidResponse, isUtc, isUuid } from './responseChecks';
+import { hasOnlyKeys, invalidResponse, isUuid } from './responseChecks';
+import { isBeforeUtc, isUtc } from './utcTime';
 
 const contextKeys = [
   'csrf_token', 'expires_at', 'checked_at',
@@ -26,7 +27,7 @@ function isAuthContext(value: unknown): value is AuthContext {
     || [...value.csrf_token].length > 1024
     || !isUtc(value.expires_at)
     || !isUtc(value.checked_at)
-    || Date.parse(value.expires_at) <= Date.parse(value.checked_at)
+    || !isBeforeUtc(value.checked_at, value.expires_at)
   ) {
     return false;
   }

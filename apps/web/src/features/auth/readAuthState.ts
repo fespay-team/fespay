@@ -1,10 +1,11 @@
 import { authIssue, AuthRequestError } from './authIssues';
 import type { AuthAdapter, AuthState } from './contracts';
 import { invalidResponse } from './responseChecks';
+import { wholeMillisecondsBetween } from './utcTime';
 
 /** A server lifetime measured from request start, independent of the device's wall clock. */
 function deadline(start: number, checked: string, expires: string) {
-  return start + (Date.parse(expires) - Date.parse(checked));
+  return start + wholeMillisecondsBetween(checked, expires);
 }
 
 export async function readAuthState(
