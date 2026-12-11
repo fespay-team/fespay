@@ -46,7 +46,7 @@ test('charge HTTP validation reuses the shared request, CSRF and revision contra
           if (sql.includes('INSERT INTO public.idempotency_keys')) {
             idempotencyId = String(values[0]);
             requestHash = values[5] as Buffer;
-            return { rows: [], rowCount: 1 };
+            return { rows: [{ id: idempotencyId }], rowCount: 1 };
           }
           if (sql.includes('FROM public.idempotency_keys')) {
             return {
