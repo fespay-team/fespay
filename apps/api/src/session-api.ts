@@ -39,6 +39,8 @@ import {
   proofSchema,
 } from './mfa.js';
 import { listIdentities } from './identity-list.js';
+import { createChargeApi } from './charge-api.js';
+import { createWalletApi } from './wallet-api.js';
 import { registerCartRoutes } from './cart-api.js';
 import { registerProductRoutes } from './product-api.js';
 import { EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
@@ -243,7 +245,7 @@ export function createSessionApi(
     for (const value of cookies) headers.append('Set-Cookie', value);
     return new Response(JSON.stringify(data), { status, headers });
   }
-  function sessionCookie(headers: Headers, actor: Actor) {
+  function sessionCookie(headers: Headers, actor: Pick<Actor, 'expires' | 'now'>) {
     return setCookie(SESSION_COOKIE, cookie(headers, SESSION_COOKIE)!, actor.expires, actor.now);
   }
   function query(request: Request, allowed: string[]) {
@@ -786,6 +788,20 @@ export function createSessionApi(
     if (!result) throw unauthorized();
     return result;
   });
+  router.route('/', createChargeApi({
+    withActor,
+    config,
+    codec,
+    sessionCookie,
+    requestId: (request) => requestIds.get(request) ?? randomUUID(),
+  }));
+  router.route('/', createWalletApi({
+    withActor,
+    config,
+    codec,
+    sessionCookie,
+    requestId: (request) => requestIds.get(request) ?? randomUUID(),
+  }));
   const authorizeOwnerEvent = (headers: Headers, eventId: string, afterAuthorization: () => void) =>
     withActor(headers, async (client, actor) => {
       const owner = await client.query(
