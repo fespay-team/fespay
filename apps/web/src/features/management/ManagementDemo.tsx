@@ -26,6 +26,10 @@ import './register/register.css';
 
 export function ManagementDemo() {
   const [profile, setProfile] = useState<ProfileId>(initialRegisterProfile);
+  useEffect(() => {
+    // Preserve this tab's demo selector on reload while another actor has a journal.
+    window.history.replaceState({ ...window.history.state, managementDemoProfile: profile }, '');
+  }, [profile]);
   const [scenario, setScenario] = useState<ScenarioId>('normal');
   const [settingsScenario, setSettingsScenario] = useState<SettingsScenario>('success');
   const [shopScenario, setShopScenario] = useState<ShopScenario>('success');
@@ -90,8 +94,8 @@ export function ManagementDemo() {
         const value = e.target.value as ShopScenario;
         shopFixture.setScenario(value); setShopScenario(value);
       }}>{shopScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
-      <div className="mg-field"><label htmlFor="management-charge-scenario">M04 チャージのfixture</label><select id="management-charge-scenario" value={chargeScenario} disabled={registerDemo.state.locked} onChange={e => {
-        if(registerDemo.workspace.getSnapshot().locked)return;
+      <div className="mg-field"><label htmlFor="management-charge-scenario">M04 チャージのfixture</label><select id="management-charge-scenario" value={chargeScenario} disabled={registerDemo.state.locked && !chargeState.eventId} onChange={e => {
+        if(registerDemo.workspace.getSnapshot().locked && !chargeActor.getSnapshot().eventId)return;
         const value = e.target.value as ChargeScenario; chargeActor.setScenario(value); setChargeScenario(value);
       }}>{chargeScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
       <p className="mg-muted">実ログイン・権限変更は行いません。未実装の管理画面はナビに明記しています。</p>
@@ -103,13 +107,14 @@ function ManagementWorkspace({ adapter, accountId, settingsWorkspace, shopWorksp
   const [retry, setRetry] = useState(0);
   const [guideOverrides, setGuideOverrides] = useState<Record<string, EventGuide>>({});
   const onGuideSaved = useCallback((guide: EventGuide) => setGuideOverrides(previous => previous[guide.event_id]?.version === guide.version ? previous : { ...previous, [guide.event_id]: guide }), []);
-  const [selection, setSelection] = useState<ManagementSelection>(() => ({ eventId: registerDemo.state.scope?.eventId ?? chargeActor.getSnapshot().eventId ?? null, shopId: registerDemo.state.scope?.shopId ?? null }));
+  const chargeEventId = chargeActor.getSnapshot().eventId;
+  const registerRecovery = !chargeEventId && registerDemo.state.locked ? registerDemo.state.scope : undefined;
+  const [selection, setSelection] = useState<ManagementSelection>({ eventId: chargeEventId ?? registerRecovery?.eventId ?? null, shopId: registerRecovery?.shopId ?? null });
   const load = useCallback((signal: AbortSignal) => loadBootstrap(adapter, signal), [adapter]);
   const bootstrap = useManagementRead(`events:${retry}`, load);
   const events = useMemo(() => bootstrap.status === 'ready' ? bootstrap.data.events.map(event => guideOverrides[event.event_id] ?? event) : [], [bootstrap, guideOverrides]);
-  const recoveryContext = chargeActor.getSnapshot();
-  const registerRecovery = registerDemo.state.locked ? registerDemo.state.scope : undefined;
-  const event = registerRecovery ? events.find(e => e.event_id === registerRecovery.eventId) : events.find(e => e.event_id === (recoveryContext.locked && recoveryContext.eventId ? recoveryContext.eventId : selection.eventId)) ?? events[0];
+  const recoveryEventId = chargeEventId ?? registerRecovery?.eventId;
+  const event = recoveryEventId ? events.find(e => e.event_id === recoveryEventId) : events.find(e => e.event_id === selection.eventId) ?? events[0];
   const selectEvent = (id: string) => { if (!chargeActor.getSnapshot().locked && !registerDemo.workspace.getSnapshot().locked && events.some(e => e.event_id === id)) setSelection(changeEvent(id)); };
   if (registerRecovery && (registerRecovery.actorId !== accountId || bootstrap.status === 'ready' && !event)) return <ManagementLayout navigation={[]} activeId="context" onNavigate={() => {}} selectors={null}><p role="alert">別の担当者または現在の権限外のM05復帰記録があります。対象を置換せず送信を停止しています。元の担当者・イベントで再確認してください。</p></ManagementLayout>;
   if (bootstrap.status !== 'ready' || !event) return <ManagementLayout navigation={[]} activeId="context" onNavigate={() => {}}
@@ -129,7 +134,7 @@ function SelectedEventWorkspace({ adapter, accountId, events, event, ownedEvents
   registerDemo:RegisterDemo;
 }) {
   const [retry, setRetry] = useState(0);
-  const [page, setPage] = useState(() => registerDemo.state.locked ? 'M05' : chargeActor.getSnapshot().locked ? 'M04' : 'M01');
+  const [page, setPage] = useState(() => chargeActor.getSnapshot().eventId ? 'M04' : registerDemo.state.locked ? 'M05' : 'M01');
   const chargeState = useSyncExternalStore(chargeActor.subscribe, chargeActor.getSnapshot, chargeActor.getSnapshot);
   const [shopOverrides, setShopOverrides] = useState<Record<string, Shop>>({});
   const appliedShopSaves = useRef(new Map<string, string>());
@@ -158,7 +163,7 @@ function SelectedEventWorkspace({ adapter, accountId, events, event, ownedEvents
   }, [context, event.event_id]);
   const navigation = context ? managementNavigation(context.authority, event.event_id, selectedShopId) : [];
   const interactionLocked = chargeState.locked || registerDemo.state.locked;
-  const activeId = chargeState.locked ? 'M04' : registerDemo.state.locked ? 'M05' : navigation.some(item => item.id === page && item.available) ? page : 'context';
+  const activeId = chargeState.eventId ? 'M04' : registerDemo.state.locked ? 'M05' : chargeState.locked ? 'M04' : navigation.some(item => item.id === page && item.available) ? page : 'context';
   return <ManagementLayout navigation={navigation} activeId={activeId} interactionLocked={interactionLocked} onNavigate={id => { if (!chargeActor.getSnapshot().locked && !registerDemo.workspace.getSnapshot().locked) setPage(id); }} selectors={
     <ContextSelectors events={events} ownedEventIds={ownedEvents.map(e => e.event_id)} eventId={event.event_id} shops={shops} shopId={selectedShopId} loading={result.status === 'loading'} interactionLocked={interactionLocked}
       onEventChange={onEventChange} onShopChange={id => onShopChange(validShopId(event.event_id, id, shops))} />

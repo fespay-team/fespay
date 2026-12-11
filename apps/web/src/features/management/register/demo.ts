@@ -5,10 +5,12 @@ import type { SettingsWorkspace } from '../settingsState';
 import type { createShopFixture } from '../shopAdapter';
 import { assignedRegisters, createRegisterWorkspace } from './workspace';
 import { createRegisterFixture, type RegisterScenario } from './fixture';
-import type { RegisterStorage } from './recovery';
+import { activeRegisterRecords, type RegisterStorage } from './recovery';
 const storage=():RegisterStorage=>({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k),keys:()=>Object.keys(localStorage)});
 export function initialRegisterProfile():ProfileId {
-  try {for(const key of Object.keys(localStorage).filter(k=>k.startsWith('fespay:m05:v1:')&&k.includes(':record:'))){const r=JSON.parse(localStorage.getItem(key)!);const p=profiles.find(p=>p.accountId===r.actorId);if(p)return p.id;}}catch{/* Workspace fails closed on invalid storage. */}return 'owner';
+  const tabProfile = typeof window !== 'undefined' && window.history.state?.managementDemoProfile;
+  if (profiles.some(p => p.id === tabProfile)) return tabProfile;
+  try {for(const r of activeRegisterRecords(storage())){const p=profiles.find(p=>p.accountId===r.actorId);if(p)return p.id;}}catch{/* Workspace fails closed on invalid storage. */}return 'owner';
 }
 /** Demo-only composition from committed M02/M03 sources. No initial-value fallback. */
 export function useRegisterDemo(profile:ProfileId,settings:SettingsWorkspace,shops:ReturnType<typeof createShopFixture>) {

@@ -29,10 +29,154 @@ async function connect(target){
 async function page(actor='owner'){const target=await(await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'})).json();const p=await connect(target);await p.send('Emulation.setDeviceMetricsOverride',{width:320,height:1000,deviceScaleFactor:1,mobile:false});await p.send('Page.navigate',{url:'http://127.0.0.1:5182/management-demo.html'});await p.wait('!!document.querySelector("#management-shop")&&!document.querySelector("#management-shop").disabled','management');if(actor!=='owner'){await p.select('#management-profile',actor);await p.wait('!!document.querySelector("#management-shop")&&!document.querySelector("#management-shop").disabled','actor context');}await p.select('#management-shop','00000002-0000-4000-8000-000000000001');await p.wait(`!!${p.button('スマホレジ')}&&!${p.button('スマホレジ')}.disabled`,'M05 nav');await p.click('スマホレジ');await p.live();await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','current access');return p;}
 async function prepare(p,amount='1000'){await p.click('DEMO店舗の緊急停止を解除');await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','stop released');await p.evaluate(`document.querySelector('.mg-register-qa').open=true`);await p.click('来場者fixtureからB tokenを受け取る');await p.fill('#register-amount',amount);await p.click('B支払tokenを照合');await p.wait('!!qa.c.getSnapshot().preview','payer preview');await p.evaluate(`document.querySelector('#register-reviewed').focus()`);await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' '});await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space'});await p.wait('qa.c.getSnapshot().reviewed','keyboard review');}
 async function create(p){await p.click('本人へ支払要求を送る');await p.wait('!!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy','submitted');}
+const teamCase = process.env.FESPAY_REGISTER_TEAM_CASE;
+async function teamReview() {
+  for (const crossEvent of [false, true]) {
+    if (teamCase && teamCase !== 'R1') continue;
+    const owner = await page(), cashier = await page('cashier');
+    await owner.send('Page.bringToFront');
+    await owner.click('受付');
+    await owner.wait(`!!document.querySelector('#charge-token')`, 'M04 mounted');
+    await owner.evaluate(`document.querySelector('.mg-reception details').open=true`);
+    await owner.click('DEMO用受付tokenを生成'); await owner.click('受付QRを照合');
+    await owner.wait(`!!${owner.button('チャージを準備')} && !${owner.button('チャージを準備')}.matches(':disabled')`,'verified QR');
+    await owner.click('チャージを準備');
+    await owner.evaluate(`document.querySelector('#charge-reviewed').click()`); await owner.click('現金を受領したことを確認');
+    const journal = () => owner.evaluate(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('fespay:m04:v1:')))).records`);
+    const [charge] = await journal();
+    await cashier.send('Page.bringToFront');
+    if (crossEvent) {
+      // The second fixture event has no open register. Inject only its recovery metadata.
+      await cashier.evaluate(`(() => {
+        const r={...qa.c.scope,eventId:'00000001-0000-4000-8000-000000000002',shopId:'00000002-0000-4000-8000-000000000004',operation:'createPaymentRequest',id:crypto.randomUUID(),key:crypto.randomUUID()};
+        localStorage.setItem('fespay:m05:v1:'+r.actorId+':record:'+r.id,JSON.stringify(r));
+      })()`);
+    } else { await prepare(cashier); await create(cashier); }
+    await owner.send('Page.bringToFront');
+    await owner.wait('qa.workspace.getSnapshot().locked && !qa.c.getSnapshot().busy', 'foreign journal arrived');
+    assert.ok(await owner.evaluate(`!!document.querySelector('.mg-reception') && !document.querySelector('.mg-register')`), 'M04 remains visible after foreign M05');
+    assert.equal(await owner.evaluate(`document.querySelector('#management-event').value`),charge.eventId);
+    assert.ok(await owner.evaluate(`['#management-profile','#management-event','#management-shop'].every(s=>document.querySelector(s).disabled)`));
+    assert.ok(await owner.evaluate(`!document.querySelector('#management-charge-scenario').disabled`));
+    await owner.offline(true); await owner.offline(false);
+    await owner.wait(`!!${owner.button('準備IDで正本を取得')} && !${owner.button('準備IDで正本を取得')}.disabled`, 'cash recovery GET');
+    await owner.click('準備IDで正本を取得'); assert.deepEqual(await journal(),[charge]);
+    assert.ok(await owner.evaluate(`document.body.innerText.includes('受領確認済み')`));
+    await owner.evaluate(`document.querySelector('#charge-reviewed').click()`); await owner.click('同額のチャージを確定');
+    await owner.wait(`document.body.innerText.includes('権限外のM05復帰記録')`, 'foreign scope still locked');
+    assert.deepEqual(await journal(),[]);
+    assert.ok(await owner.evaluate(`!document.querySelector('.mg-register') && !document.querySelector('#charge-token')`));
+    assert.equal(await cashier.evaluate(`Object.keys(localStorage).filter(k=>k.includes(':record:')).length`),1);
+    evidence.push({case:crossEvent?'team-R1-foreign-event-journal':'team-R1-two-actor-payments',nativeTabs:2,sameChargeAndKey:true,receivedCashRetained:true,foreignRecordRetained:true});
+    await owner.close(true); await cashier.close();
+  }
+  if (!teamCase || teamCase === 'R2') {
+    const origin=await page('cashier'), observer=await page('cashier');
+    await origin.send('Page.bringToFront');
+    await prepare(origin); await create(origin);
+    await observer.wait('qa.c.getSnapshot().record?.requestId && !qa.c.getSnapshot().busy','observer imported request ID');
+    assert.deepEqual(await observer.evaluate('qa.c.getSnapshot().record'),await origin.evaluate('qa.c.getSnapshot().record'));
+    await origin.click('別主体の来場者fixtureが承認'); await origin.click('元要求と正本を照会');
+    await origin.wait(`qa.c.getSnapshot().phase==='succeeded' && !qa.c.getSnapshot().busy`,'matched transaction');
+    await origin.click('終端を再確認して次の会計へ');
+    await observer.wait(`!qa.workspace.getSnapshot().locked && !document.querySelector('#management-profile').disabled`,'matching terminal unlocks observer',4000);
+    assert.equal(await observer.evaluate('qa.c.getSnapshot().phase'),'input');
+    assert.equal(await observer.evaluate('qa.server.inspect().transactions.length'),0);
+    assert.equal(await observer.evaluate('qa.server.inspect().writes'),0);
+    assert.equal(await origin.evaluate('qa.server.inspect().transactions.length'),1);
+    evidence.push({case:'team-R2-observer-unlocked',nativeTabs:2,observerPosts:0,observerTransactions:0,originTransactions:1});
+    await observer.close(true); await origin.close();
+  }
+  if (!teamCase || teamCase === 'R2-A') {
+    const origin=await page(), observer=await page('cashier');
+    await origin.send('Page.bringToFront');
+    await origin.evaluate(`(() => {
+      const merchant=qa.server.merchant;
+      qa.server.merchant=(...args)=>{
+        const adapter=merchant(...args), post=adapter.createPaymentRequest;
+        adapter.createPaymentRequest=async (...query)=>{
+          await new Promise(resolve=>window.qaReleaseCreate=resolve);
+          return post(...query);
+        };
+        return adapter;
+      };
+    })()`);
+    await origin.select('#management-profile','cashier');
+    await origin.wait(`document.querySelector('#management-shop') && !document.querySelector('#management-shop').disabled`,'cashier context');
+    await origin.select('#management-shop','00000002-0000-4000-8000-000000000001'); await origin.click('スマホレジ'); await origin.live();
+    await origin.wait('qa.c.getSnapshot().validated && !qa.c.getSnapshot().busy','cashier ready');
+    await prepare(origin); await origin.click('本人へ支払要求を送る');
+    await origin.wait('!!window.qaReleaseCreate','create held before fixture POST');
+    await observer.wait('qa.c.getSnapshot().record?.key && !qa.c.getSnapshot().busy','early journal imported');
+    const early=await observer.evaluate('qa.c.getSnapshot().record');
+    assert.equal(early.requestId,undefined); assert.deepEqual(early,await origin.evaluate('qa.c.getSnapshot().record'));
+    await observer.offline(true);
+    // Suppress the observer's notification handler while disconnected. Reconnect reads the slot itself.
+    await observer.evaluate(`(() => {
+      const resume=qa.workspace.revalidate;
+      qa.workspace.revalidate=async()=>{};
+      window.qaRestoreNotifications=()=>{qa.workspace.revalidate=resume;};
+    })()`);
+    await origin.evaluate('qaReleaseCreate()');
+    await origin.wait('qa.c.getSnapshot().record?.requestId && !qa.c.getSnapshot().busy','origin learned ID');
+    await origin.click('別主体の来場者fixtureが承認'); await origin.click('元要求と正本を照会');
+    await origin.wait(`qa.c.getSnapshot().phase==='succeeded' && !qa.c.getSnapshot().busy`,'origin matched transaction');
+    await origin.click('終端を再確認して次の会計へ');
+    await origin.wait('!qa.workspace.getSnapshot().locked','origin finished');
+    assert.deepEqual(await observer.evaluate('qa.c.getSnapshot().record'),early);
+    await observer.evaluate('qaRestoreNotifications()'); await observer.offline(false); await observer.send('Page.bringToFront');
+    await observer.wait(`!qa.workspace.getSnapshot().locked && !document.querySelector('#management-profile').disabled`,'early journal unlocked after reconnect',4000);
+    assert.equal(await observer.evaluate('qa.c.getSnapshot().phase'),'input');
+    assert.equal(await observer.evaluate('!!qa.c.getSnapshot().transaction'),false);
+    assert.equal(await observer.evaluate('qa.server.inspect().writes'),0);
+    assert.equal(await origin.evaluate('qa.server.inspect().writes'),1);
+    assert.equal(await origin.evaluate('qa.server.inspect().transactions.length'),1);
+    evidence.push({case:'team-R2-A-missed-request-ID',nativeTabs:2,observerHadOnlyOriginalKey:true,originTransactions:1,originPosts:1,observerPosts:0,observerDisplayedTransaction:false});
+    await observer.close(true); await origin.close();
+  }
+  if (!teamCase || teamCase === 'R3') for (const persistent of [false,true]) {
+    const p=await page();
+    // Wrap the next mounted cashier's adapter; only its transaction GET is affected.
+    await p.evaluate(`(async()=>{
+      const {registerFailure}=await import('/src/features/management/register/fixture.ts');
+      const merchant=qa.server.merchant;
+      window.qaTx={reads:0,fail:true};
+      qa.server.merchant=(...args)=>{
+        const adapter=merchant(...args),get=adapter.getTransaction;
+        adapter.getTransaction=async(...query)=>{
+          qaTx.reads++;
+          if(qaTx.fail && (${persistent} || qaTx.reads===1))throw registerFailure(503,'DEPENDENCY_UNAVAILABLE','temporary');
+          return get(...query);
+        };
+        return adapter;
+      };
+    })()`);
+    await p.select('#management-profile','cashier');
+    await p.wait(`document.querySelector('#management-shop') && !document.querySelector('#management-shop').disabled`,'cashier context');
+    await p.select('#management-shop','00000002-0000-4000-8000-000000000001'); await p.click('スマホレジ'); await p.live();
+    await p.wait('qa.c.getSnapshot().validated && !qa.c.getSnapshot().busy','cashier ready');
+    await prepare(p); await create(p); const key=await p.evaluate('qa.c.getSnapshot().record.key');
+    await p.click('別主体の来場者fixtureが承認'); await p.click('元要求と正本を照会');
+    await p.wait('qaTx.reads===1 && !qa.c.getSnapshot().busy','transaction 503');
+    assert.ok(await p.evaluate(`qa.c.getSnapshot().phase==='checking' && !qa.c.getSnapshot().transaction && ${p.button('終端を再確認して次の会計へ')}.disabled`));
+    if (persistent) {
+      await p.wait('qa.c.getSnapshot().manualCheck','120s budget exhausted',130000);
+      const reads=await p.evaluate('qaTx.reads'); assert.ok(reads>2);
+      await delay(5200); assert.equal(await p.evaluate('qaTx.reads'),reads);
+      await p.evaluate('qaTx.fail=false'); await p.click('元要求と正本を照会');
+    }
+    await p.wait(`qa.c.getSnapshot().phase==='succeeded'`,'matching transaction');
+    assert.equal(await p.evaluate('qa.c.getSnapshot().record.key'),key);
+    assert.equal(await p.evaluate('qa.c.getSnapshot().transaction.transaction_id===qa.c.getSnapshot().request.transaction_id'),true);
+    assert.equal(await p.evaluate('qa.server.inspect().writes'),1);
+    evidence.push({case:persistent?'team-R3-persistent-503-manual':'team-R3-single-503-automatic',transactionReads:await p.evaluate('qaTx.reads'),sameKey:true,matchedTransaction:true,posts:1});
+    await p.close();
+  }
+}
 try{
   for(let i=0;i<100;i++){try{port=Number((await readFile(resolve(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);}catch{}if(port)break;await delay(100);}assert.ifError(launchError);assert.ok(port);
   const targets=await(await fetch(`http://127.0.0.1:${port}/json`)).json();admin=await connect(targets.find(t=>t.type==='page'));
-  {
+  if (!teamCase) {
     const p=await page('cashier');assert.equal(await p.evaluate(`qa.c.getSnapshot().context.stopped`),true);
     await prepare(p,'9007199254740993');const targets=await p.evaluate(`Array.from(document.querySelectorAll('.mg-register button,.mg-register select,.mg-register input:not([type=checkbox]),.mg-register-check')).filter(e=>e.getClientRects().length).map(e=>({tag:e.tagName,w:e.getBoundingClientRect().width,h:e.getBoundingClientRect().height}))`);assert.ok(targets.every(x=>x.w>=44&&x.h>=44),JSON.stringify(targets));await create(p);assert.equal(await p.evaluate('qa.c.getSnapshot().phase'),'awaiting');assert.equal(await p.evaluate('qa.server.inspect().transactions.length'),0);
     assert.equal(await p.evaluate(`['#management-profile','#management-event','#management-shop','#register-id'].every(s=>document.querySelector(s).disabled)`),true);
@@ -41,7 +185,7 @@ try{
     assert.equal(await p.evaluate('qa.server.inspect().transactions.length'),1);await p.click('終端を再確認して次の会計へ');await p.wait(`qa.c.getSnapshot().phase==='input'&&!qa.c.getSnapshot().busy`,'fresh next payment');assert.equal(await p.evaluate('qa.c.getSnapshot().amount'),'');assert.equal(await p.evaluate('qa.c.getSnapshot().transaction'),undefined);
     evidence.push({case:'B-amount-keyboard-success-next-visitor',exactAmount:'9007199254740993',noDebitBeforePayer:true,transactionVerified:true,scopeSwitchLocked:true,width320Text200:true,touchTargets44:true});await p.close();
   }
-  if(process.env.FESPAY_REGISTER_SMOKE!=='1'){
+  if(!teamCase && process.env.FESPAY_REGISTER_SMOKE!=='1'){
     for(const issue of ['R1','R2']){
       const p=await page();
       await prepare(p);
@@ -165,5 +309,7 @@ try{
       const p=await page();await prepare(p);await create(p);const key=await p.evaluate('qa.c.getSnapshot().record.key');await p.evaluate('window.qaReloadMarker=true');await p.send('Page.reload',{ignoreCache:true});await p.wait(`!window.qaReloadMarker&&!!document.querySelector('.mg-register')`,'hard reload M05 restoration');await p.live();await p.wait(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&!qa.c.getSnapshot().busy`,'new fixture UNKNOWN');assert.equal(await p.evaluate('qa.c.getSnapshot().record.key'),key);assert.equal(await p.evaluate('qa.server.inspect().writes'),0);await p.screen('hard-reload-unknown-320.png');evidence.push({case:'hard-reload-original-key-UNKNOWN',noReplacementPost:true,fixtureMemoryResetExplicit:true});await p.close();
     }
   }
-  assert.equal(evidence.length,process.env.FESPAY_REGISTER_SMOKE==='1'?1:23);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
+  if (process.env.FESPAY_REGISTER_SMOKE!=='1') await teamReview();
+  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:29;
+  assert.equal(evidence.length,expected);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
 }finally{for(const p of connections){if(p.ws.readyState===1)p.ws.close();}chrome.kill();}

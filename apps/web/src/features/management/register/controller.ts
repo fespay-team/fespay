@@ -2,7 +2,7 @@ import { ManagementReadError } from '../adapter';
 import type { Page } from '../contracts';
 import type { AmountPaymentRequest, CancelPayment, CreateAmountPayment, PaymentTransaction, RegisterAccess, RegisterAdapter, RegisterContext, RegisterOperation, RegisterScope, ResolvedPaymentB } from './contracts';
 import { canonical, contextProblem, positiveMoney, terminal, uuid, verifyPayment, verifyPreview, verifyResult, verifyTransaction } from './model';
-import type { RegisterLease, RegisterRecord, RegisterRecovery } from './recovery';
+import { continuesCommand, type RegisterLease, type RegisterRecord, type RegisterRecovery } from './recovery';
 
 export interface RegisterState {
   phase: 'input'|'checking'|'awaiting'|'succeeded'|'ended'; token:string;amount:string;reviewed:boolean;
@@ -17,15 +17,10 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
   let epoch=0, active=false, initialized=false, subscribed=false, timer:ReturnType<typeof setTimeout>|undefined;
   let record:RegisterRecord|undefined, attempt:{operation:RegisterOperation;body:CreateAmountPayment|CancelPayment;key:string;hash:string;payerId?:string;rateLimited:boolean}|undefined;
   let started=now(), pendingObserved=false, queuedRefresh=false;
-  let evidence:{identity:string;ticket:number;status:RegisterState['commandStatus']}|undefined;
+  let evidence:{identity:string;ticket:number;status:RegisterState['commandStatus'];resolvedCreateId?:string}|undefined;
   const waits=new Map<string,number>(), listeners=new Set<()=>void>(), observed429=new WeakSet<object>();
   const identity=(r:RegisterRecord)=>canonical([r.id,r.operation,r.key,r.requestId]);
   const sameScope=(r:RegisterScope)=>r.actorId===scope.actorId&&r.eventId===scope.eventId&&r.shopId===scope.shopId&&r.registerId===scope.registerId;
-  // Learning a request ID from the original key refines the same command.
-  function continuesCommand(original:RegisterRecord, next:RegisterRecord) {
-    return sameScope(next) && original.id===next.id && original.operation===next.operation && original.key===next.key &&
-      (original.requestId===undefined || original.requestId===next.requestId);
-  }
   function publish(patch:Partial<RegisterState>={}) {const next={...state,...patch};state={...next,record,locked:!!record||next.records.length>0||active||!!next.storageError,busy:active};for(const l of listeners)l();options.changed?.();}
   function stored<T>(f:()=>T):T {try{return f();}catch(e){publish({storageError:'復帰記録を確認・保存できません。送信を停止しています。'});throw e;}}
   function syncWaits(){for(const r of stored(()=>recovery.waits(scope.eventId)))if(!waits.has(r.id)){const seconds=Number(r.seconds);waits.set(r.id,seconds<=Math.floor((Number.MAX_SAFE_INTEGER-now())/1000)?now()+seconds*1000:Infinity);}for(const [id,end]of waits)if(now()>=end){stored(()=>recovery.clearWait(id));waits.delete(id);}const retryAt=waits.size?Math.max(...waits.values()):undefined;if(retryAt!==state.retryAt)publish({retryAt});return retryAt!==undefined;}
@@ -45,11 +40,19 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
     if(e instanceof ManagementReadError&&e.body.code==='CLIENT_UPDATE_REQUIRED')publish({validated:false});
     publish({phase:record?'checking':state.phase,error:e instanceof ManagementReadError?e.body.code:undefined,message:e instanceof ManagementReadError?e.body.message:'通信結果を確認できません。元要求を保持して照会してください。'});
   }
-  async function flight(work:(ticket:number)=>Promise<void>){if(active)return;active=true;publish();const ticket=epoch;try{await work(ticket);}catch(e){try{fail(e);}catch{/* Storage failure already blocks writes. */}}finally{active=false;publish();schedule();if(queuedRefresh){queuedRefresh=false;void controller.refresh(false);}}}
+  async function flight(work:(ticket:number)=>Promise<void>){if(active)return;active=true;publish();const ticket=epoch;try{await work(ticket);}catch(e){try{if(current(ticket))fail(e);else observeWait(e);}catch{/* Storage failure already blocks writes. */}}finally{active=false;publish();schedule();if(queuedRefresh){queuedRefresh=false;void controller.refresh(false);}}}
   const current=(ticket:number)=>ticket===epoch;
   function writeRecord(next:RegisterRecord){stored(()=>recovery.put(next,record));record=next;publish();}
+  function clearLocalRecord(records:RegisterRecord[],message:string) {
+    record=undefined;attempt=undefined;evidence=undefined;pendingObserved=false;started=now();
+    publish({records,phase:'input',token:'',amount:'',preview:undefined,request:undefined,transaction:undefined,
+      reviewed:false,commandStatus:undefined,retryAllowed:false,manualCheck:false,error:undefined,message});
+  }
   function syncRecords(){
     const records=stored(()=>recovery.records());
+    if (record && !records.some(r=>r.id===record!.id) && stored(()=>recovery.finished(record!))) {
+      clearLocalRecord(records,'元タブが同じ会計の終端を確認しました。');
+    }
     const shared=record?records.find(r=>r.id===record!.id):records.find(sameScope);
     if(shared&&sameScope(shared)&&(!record||canonical(shared)!==canonical(record))){
       const sameCommand=record&&continuesCommand(record,shared);
@@ -86,11 +89,12 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       const t=await adapter.getTransaction(scope.eventId,value.transaction_id!);if(!current(ticket)||!permitted())return;
       publish({transaction:verifyTransaction(t,value),history:[t,...state.history.filter(x=>x.transaction_id!==t.transaction_id)],phase:'succeeded',message:'支払要求と対応する成立取引を確認しました。'});
     }
-    if(current(ticket))publish({validated:true});
+    if(current(ticket)){publish({validated:true});return true;}
   }
   async function confirm(ticket:number,held=false){
+    evidence=undefined;
     if(!record||!permitted())return;
-    const original=record;let requestId=record.requestId;
+    const original=record;let requestId=record.requestId, resolvedCreateId:string|undefined;
     if(record.key){
       const r=verifyResult(await adapter.getMyTransactionResultByKey(scope.eventId,record.operation,record.key),scope);
       if(!current(ticket)||record!==original||!permitted())return;
@@ -102,17 +106,23 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       if(r.status==='SUCCEEDED'){
         if(!r.resource||r.resource.resource_type!=='payment_request'||!uuid(r.resource.resource_id)||record.requestId&&record.requestId!==r.resource.resource_id)throw new Error('元要求の対象参照が不正です。');
         requestId=r.resource.resource_id;
+        if (original.operation==='createPaymentRequest') resolvedCreateId=requestId;
         if(!record.requestId&&stored(()=>recovery.matches(record!)))await updateRecord({requestId},ticket,held);
       }else if(r.status==='REJECTED'){
         if(!r.rejection?.code||!r.rejection.message)throw new Error('最終拒否の応答が不正です。');
         publish({message:`元操作の最終拒否：${r.rejection.message}。会計本体の状態は別に確認します。`});
       }
     }
-    if(requestId&&permitted()&&current(ticket)){await apply(await adapter.getPaymentRequest(scope.eventId,requestId),ticket,held);}
-    if(current(ticket)){evidence={identity:identity(record!),ticket,status:state.commandStatus};publish({validated:true,retryAllowed:!!attempt?.rateLimited&&!pendingObserved&&!record?.pendingObserved&&state.commandStatus==='UNKNOWN'&&!syncWaits()&&stored(()=>recovery.matches(record!))});}
+    if (requestId) {
+      if (!permitted() || !current(ticket)) return;
+      const resource = await adapter.getPaymentRequest(scope.eventId,requestId);
+      if (!current(ticket) || !await apply(resource,ticket,held)) return;
+    }
+    if(current(ticket)){evidence={identity:identity(record!),ticket,status:state.commandStatus,resolvedCreateId};publish({validated:true,retryAllowed:!!attempt?.rateLimited&&!pendingObserved&&!record?.pendingObserved&&state.commandStatus==='UNKNOWN'&&!syncWaits()&&stored(()=>recovery.matches(record!))});}
   }
   function schedule(){clearTimeout(timer);if(!subscribed||options.poll===false)return;
-    const waiting=state.request?.status==='AWAITING_APPROVAL', unresolved=!!record&&!terminal(state.request)&&!waiting;
+    const waiting=state.request?.status==='AWAITING_APPROVAL';
+    const unresolved=!!record&&!waiting&&(!terminal(state.request)||(state.request?.status==='SUCCEEDED'&&!state.transaction));
     const manualCheck=unresolved&&now()-started>=120000;if(state.manualCheck!==manualCheck)publish({manualCheck,...(manualCheck?{message:'自動照会の時間を超えました。元要求を保持しています。手動で正本を照会してください。'}:{})});
     if(!record&&!state.retryAt||manualCheck&&!state.retryAt||!waiting&&!unresolved&&!state.retryAt)return;
     const delay=state.retryAt!==undefined?Math.min(Math.max(25,state.retryAt-now()),2147483647):now()-started<30000?2000:5000;
@@ -160,7 +170,7 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
   }
   async function pages<T>(get:(cursor?:string)=>Promise<Page<T>>,ticket:number){const items:T[]=[];let cursor:string|undefined;const seen=new Set<string>();do{if(!current(ticket)||!permitted())return undefined;const p=await get(cursor);if(!Array.isArray(p.items)||p.items.length>100)throw new Error('一覧応答が不正です。');items.push(...p.items);cursor=p.next_cursor??undefined;if(cursor&&seen.has(cursor))throw new Error('一覧カーソルが循環しています。');if(cursor)seen.add(cursor);}while(cursor);return items;}
   const controller={
-    scope,getSnapshot:()=>state,canCancel:cancelReady,
+    scope,getSnapshot:()=>state,canCancel:cancelReady,canNext:()=>confirmedEnd(epoch),
     subscribe(l:()=>void){listeners.add(l);subscribed=true;schedule();return()=>{listeners.delete(l);subscribed=listeners.size>0;if(!subscribed)clearTimeout(timer);};},
     async load(){if(initialized)return;initialized=true;await controller.refresh();},
     edit(token:string,amount:string){if(active||record||state.storageError)return;epoch++;attempt=undefined;publish({token,amount,preview:undefined,reviewed:false,request:undefined,transaction:undefined,commandStatus:undefined,retryAllowed:false,phase:'input',message:''});},
@@ -182,12 +192,24 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
     });},
     async open(p:AmountPaymentRequest){if(active||record||!permitted()||p.register_id!==scope.registerId)return;await flight(async ticket=>{const value=verifyPayment(await adapter.getPaymentRequest(scope.eventId,p.payment_request_id),scope,p.payment_request_id);if(!current(ticket)||!permitted())return;await options.lease.run(async()=>{if(!current(ticket)||!await fetchContext(ticket)||!current(ticket)||!permitted())return;if(stored(()=>recovery.records()).length)throw new Error('既存の未確認記録を確認してください。');writeRecord({...scope,id:crypto.randomUUID(),operation:'createPaymentRequest',requestId:value.payment_request_id});started=now();});if(record&&current(ticket))await apply(value,ticket);});},
     async next(){if(active||!record||!permitted())return;await flight(async ticket=>{await confirm(ticket);if(!current(ticket)||!permitted())return;
-      const safe=terminal(state.request)&&(state.request?.status!=='SUCCEEDED'||!!state.transaction)||state.commandStatus==='REJECTED'&&!record?.requestId&&record?.operation==='createPaymentRequest';
-      if(!safe){publish({message:'元要求の終端または成立取引が未確認です。'});return;}
-      const expected=record;await options.lease.run(async()=>{if(!current(ticket)||record!==expected||!await fetchContext(ticket)||!current(ticket)||!permitted()||!stored(()=>recovery.matches(expected!)))return;await confirm(ticket,true);if(!current(ticket)||!permitted()||!(terminal(state.request)&&(state.request?.status!=='SUCCEEDED'||!!state.transaction)||state.commandStatus==='REJECTED'&&!record?.requestId&&record?.operation==='createPaymentRequest'))return;stored(()=>recovery.remove(record!));record=undefined;attempt=undefined;evidence=undefined;pendingObserved=false;epoch++;started=now();publish({phase:'input',token:'',amount:'',preview:undefined,request:undefined,transaction:undefined,reviewed:false,commandStatus:undefined,retryAllowed:false,manualCheck:false,error:undefined,records:stored(()=>recovery.records()),message:'次の会計を入力できます。'});});
+      if(!confirmedEnd(ticket)){publish({message:'元要求の終端または成立取引が未確認です。'});return;}
+      const expected=record;await options.lease.run(async()=>{
+        if(!current(ticket)||record!==expected||!await fetchContext(ticket)||!current(ticket)||!permitted()||!stored(()=>recovery.matches(expected!)))return;
+        await confirm(ticket,true);
+        if(!current(ticket)||!permitted()||!confirmedEnd(ticket))return;
+        stored(()=>recovery.finish(record!,evidence?.resolvedCreateId));epoch++;
+        clearLocalRecord(stored(()=>recovery.records()),'次の会計を入力できます。');
+      });
     });},
     suspend(){clearTimeout(timer);},
   };
+  function confirmedEnd(ticket:number) {
+    if(!record||evidence?.ticket!==ticket||evidence.identity!==identity(record))return false;
+    if(record.key && evidence.status!=='REJECTED' && evidence.status!=='SUCCEEDED')return false;
+    if(!record.requestId)return record.operation==='createPaymentRequest' && evidence.status==='REJECTED';
+    return state.request?.payment_request_id===record.requestId && terminal(state.request) &&
+      (state.request.status!=='SUCCEEDED'||!!state.transaction && state.transaction.transaction_id===state.request.transaction_id);
+  }
   return controller;
 }
 export type RegisterController=ReturnType<typeof createRegisterController>;

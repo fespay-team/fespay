@@ -1,0 +1,164 @@
+{
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Chrome/159.0.8154.58",
+    "revision": "@dddaafb376caed960222ec039fe068737c3bb2db",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "jsVersion": "15.9.128.52"
+  },
+  "evidence": [
+    {
+      "case": "B-amount-keyboard-success-next-visitor",
+      "exactAmount": "9007199254740993",
+      "noDebitBeforePayer": true,
+      "transactionVerified": true,
+      "scopeSwitchLocked": true,
+      "width320Text200": true,
+      "touchTargets44": true
+    },
+    {
+      "case": "rereview-reconnect-wrong-payer",
+      "rejectedMismatch": true,
+      "recoveredOriginal": true,
+      "posts": 1
+    },
+    {
+      "case": "rereview-timeout-late-202",
+      "nativeTimeoutMs": 10000,
+      "durablePending": true,
+      "afterUnknownRetryAllowed": false,
+      "posts": 2
+    },
+    {
+      "case": "review-native-Web-Locks-generation-change",
+      "queuedLockObserved": true,
+      "noPostAfterInvalidation": true
+    },
+    {
+      "case": "review-first-payment-poll-after-125s-controller-idle",
+      "idleClockAdvanced": true,
+      "nativePollTimer": true,
+      "phase": "succeeded",
+      "transactionVerified": true
+    },
+    {
+      "case": "review-distinct-payers-A1000-B500",
+      "distinctRequests": true,
+      "distinctTransactions": true,
+      "historyRetained": true,
+      "confirmationReset": true
+    },
+    {
+      "case": "review-restored-pending-cancel-key-preserved",
+      "originalKey": "468eb82c-b1a6-4a8c-b46c-2b63437c045d",
+      "noReplacementPost": true
+    },
+    {
+      "case": "review-restored-unknown-cancel-key-preserved",
+      "originalKey": "41e97f28-6d39-4c65-9b7d-67eaeaaf8dfe",
+      "noReplacementPost": true
+    },
+    {
+      "case": "review-real-storage-event-origin-tab-closed",
+      "initializedTabAdopted": true,
+      "unknownHeld": true,
+      "noNewPost": true
+    },
+    {
+      "case": "review-real-storage-event-operation-update",
+      "knownRequestIdPreserved": true,
+      "independentServer404NotTerminal": true,
+      "noReplacementPost": true
+    },
+    {
+      "case": "review-origin-cashier-revoked-valid-replacement",
+      "separatePrincipal": true,
+      "rejected": true,
+      "transactions": 0
+    },
+    {
+      "case": "review-accepted-worker-technical-outage-automatic-retry",
+      "failed": 1,
+      "before": 0,
+      "writes": 1,
+      "noClientGetOrFlush": true
+    },
+    {
+      "case": "approval-cancel-conflict-canonical-winner",
+      "noPrematureNext": true
+    },
+    {
+      "case": "independent-QR60-approval180-boundaries",
+      "serverClockAdvancedOnly": true,
+      "noDeadlineExtension": true
+    },
+    {
+      "case": "unknown-stop-information-fails-closed"
+    },
+    {
+      "case": "unpaid-cancel-no-transaction"
+    },
+    {
+      "case": "separate-payer-decline"
+    },
+    {
+      "case": "committed-response-loss-GET-recovery",
+      "oneWrite": true
+    },
+    {
+      "case": "202-native-offline-server-settlement",
+      "noAutomaticPost": true
+    },
+    {
+      "case": "session-loss-original-key-recovery"
+    },
+    {
+      "case": "cancel-is-CURRENT-GET-remains-READ"
+    },
+    {
+      "case": "429-native-reconnect-manual-same-key",
+      "waitedMs": 30381,
+      "noAutomaticPost": true
+    },
+    {
+      "case": "hard-reload-original-key-UNKNOWN",
+      "noReplacementPost": true,
+      "fixtureMemoryResetExplicit": true
+    },
+    {
+      "case": "team-R1-two-actor-payments",
+      "nativeTabs": 2,
+      "sameChargeAndKey": true,
+      "receivedCashRetained": true,
+      "foreignRecordRetained": true
+    },
+    {
+      "case": "team-R1-foreign-event-journal",
+      "nativeTabs": 2,
+      "sameChargeAndKey": true,
+      "receivedCashRetained": true,
+      "foreignRecordRetained": true
+    },
+    {
+      "case": "team-R2-observer-unlocked",
+      "nativeTabs": 2,
+      "observerPosts": 0,
+      "observerTransactions": 0,
+      "originTransactions": 1
+    },
+    {
+      "case": "team-R3-single-503-automatic",
+      "transactionReads": 2,
+      "sameKey": true,
+      "matchedTransaction": true,
+      "posts": 1
+    },
+    {
+      "case": "team-R3-persistent-503-manual",
+      "transactionReads": 34,
+      "sameKey": true,
+      "matchedTransaction": true,
+      "posts": 1
+    }
+  ]
+}

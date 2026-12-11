@@ -2,13 +2,11 @@ import type { Register, RegisterAccess, RegisterScope } from './contracts';
 import type { RegisterFixture } from './fixture';
 import type { RegisterScenario } from './fixture';
 import { createRegisterController } from './controller';
-import { browserRegisterLease, createRegisterRecovery, type RegisterStorage } from './recovery';
-import { uuid } from './model';
+import { activeRegisterRecords, browserRegisterLease, createRegisterRecovery, type RegisterStorage } from './recovery';
 export function createRegisterWorkspace(storage:RegisterStorage,server:RegisterFixture,access:(actorId:string)=>RegisterAccess) {
   const controllers=new Map<string,ReturnType<typeof createRegisterController>>(),listeners=new Set<()=>void>();
   let snapshot:{locked:boolean;scope?:RegisterScope;error?:string}={locked:false};
-  const scan=()=>storage.keys().filter(k=>k.startsWith('fespay:m05:v1:')&&k.includes(':record:')).flatMap(k=>{const raw=storage.getItem(k);if(raw===null)return[];const r=JSON.parse(raw);if(!r||!uuid(r.actorId)||!k.startsWith(`fespay:m05:v1:${r.actorId}:record:`))throw new Error('Invalid recovery owner');return createRegisterRecovery(r.actorId,storage).records();});
-  function notify(){let next:typeof snapshot;try{const record=scan()[0],running=[...controllers.values()].find(c=>c.getSnapshot().record||c.getSnapshot().busy);next={locked:!!record||!!running,scope:running?.scope??record};}catch{next={locked:true,error:'M05復帰記録の確認に失敗しました。送信を停止しています。'};}
+  function notify(){let next:typeof snapshot;try{const record=activeRegisterRecords(storage)[0],running=[...controllers.values()].find(c=>c.getSnapshot().record||c.getSnapshot().busy);next={locked:!!record||!!running,scope:running?.scope??record};}catch{next={locked:true,error:'M05復帰記録の確認に失敗しました。送信を停止しています。'};}
     const compact=(s:typeof snapshot)=>JSON.stringify([s.locked,s.scope?.actorId,s.scope?.eventId,s.scope?.shopId,s.scope?.registerId,s.error]);
     if(compact(next)!==compact(snapshot)){snapshot=next;listeners.forEach(l=>l());}
   }

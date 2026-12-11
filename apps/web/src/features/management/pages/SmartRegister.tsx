@@ -4,7 +4,7 @@ import { formatCheckedAt, formatYen } from '../model';
 import { assignedRegisters, type RegisterWorkspace } from '../register/workspace';
 import type { RegisterScenario } from '../register/fixture';
 import { registerScenarios } from '../register/fixture';
-import { contextProblem, positiveMoney, terminal } from '../register/model';
+import { contextProblem, positiveMoney } from '../register/model';
 import type { RegisterController } from '../register/controller';
 import { Badge } from '../components/Status';
 
@@ -29,7 +29,7 @@ function RegisterPanel({controller,workspace,registerOptions,onRegister,scenario
   const canStart=ready&&!!s.context&&!contextProblem(s.context,scope,true)&&scenario!=='update-required';
   const left=s.request?Math.max(0,Math.ceil((Date.parse(s.request.approval_expires_at)-server.serverTime())/1000)):undefined;
   const qrLeft=s.preview?Math.max(0,Math.ceil((Date.parse(s.preview.expires_at)-server.serverTime())/1000)):undefined;
-  const safeNext=terminal(s.request)&&(s.request?.status!=='SUCCEEDED'||!!s.transaction)||s.commandStatus==='REJECTED'&&!s.record?.requestId;
+  const safeNext=controller.canNext();
   const labels={AWAITING_APPROVAL:'本人承認待ち',SUCCEEDED:'成立取引を照合中',DECLINED:'本人が拒否',CANCELLED:'未成立会計を取消済み',EXPIRED:'承認期限切れ'};
   async function qa(action:()=>unknown|Promise<unknown>){try{await action();setQaMessage('別主体のfixture操作を実行しました。店舗側で正本を照会してください。');}catch(e){setQaMessage(e instanceof Error?e.message:'fixture操作に失敗しました。');}}
   const payerId='00000008-0000-4000-8000-000000000001';
