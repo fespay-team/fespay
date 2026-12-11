@@ -5,12 +5,13 @@ import { Icon } from './Icon';
 
 const fespayIconUrl = new URL('../assets/fespay-icon.png', import.meta.url).href;
 
-export function ManagementLayout({ navigation, activeId, onNavigate, selectors, children }: {
+export function ManagementLayout({ navigation, activeId, onNavigate, selectors, children, interactionLocked = false }: {
   navigation: NavigationItem[];
   activeId: string;
   onNavigate: (id: string) => void;
   selectors: ReactNode;
   children: ReactNode;
+  interactionLocked?: boolean;
 }) {
   return <div className="mg-shell">
     <a className="mg-skip-link" href="#management-content">本文へ移動</a>
@@ -19,7 +20,7 @@ export function ManagementLayout({ navigation, activeId, onNavigate, selectors, 
       <p className="mg-nav-label">MANAGEMENT</p>
       <nav aria-label="管理ナビゲーション">
         {navigation.map(item => <button key={item.id} type="button" className="mg-nav-item" aria-current={activeId === item.id ? 'page' : undefined}
-          disabled={!item.available} onClick={() => onNavigate(item.id)}>
+          disabled={!item.available || (interactionLocked && item.id !== activeId)} onClick={() => { if (!interactionLocked) onNavigate(item.id); }}>
           <Icon name={item.id === 'M01' ? 'home' : item.id === 'context' ? 'grid' : item.id === 'M10' ? 'chart' : 'shop'} />
           <span className="mg-nav-item-text"><span>{item.label}</span>{!item.available && <small>未実装</small>}</span>
         </button>)}

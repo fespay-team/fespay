@@ -5,7 +5,8 @@ import {
   changePassword,
 } from './account-settings.js';
 import { AccountNotSettled, requestDeletion } from './account-deletion.js';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Hono, type Context } from 'hono';
 import type { Pool, PoolClient } from 'pg';
 import type { Config } from './config.js';
@@ -40,6 +41,9 @@ import {
 import { listIdentities } from './identity-list.js';
 import { createChargeApi } from './charge-api.js';
 import { createWalletApi } from './wallet-api.js';
+import { registerCartRoutes } from './cart-api.js';
+import { registerProductRoutes } from './product-api.js';
+import { EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
 import {
   cookie,
   csrf,
@@ -76,7 +80,7 @@ export type Actor = {
   privilegedMfa: Date | null;
 };
 const unauthorized = () => new ApiError('AUTH_REQUIRED', 401);
-const unavailable = () => new ApiError('DB_UNAVAILABLE', 503, true);
+const unavailable = (cause?: unknown) => new ApiError('DB_UNAVAILABLE', 503, true, { cause });
 
 export type SessionApi = Hono & {
   authorizeOwnerEvent(
@@ -226,7 +230,7 @@ export function createSessionApi(
     } catch (error) {
       if (transaction && client) await client.query('ROLLBACK').catch(() => {});
       if (error instanceof ApiError) throw error;
-      throw unavailable();
+      throw unavailable(error);
     } finally {
       client?.release();
     }
@@ -260,6 +264,7 @@ export function createSessionApi(
         request_id: requestIds.get(c.req.raw) ?? randomUUID(),
         retryable: failure.retryable,
         ...(failure instanceof AccountNotSettled && { blockers: failure.blockers }),
+        ...(failure instanceof EventCommandError && { current_state_or_query: failure.resource }),
         ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
           update_hint: {
             minimum_write_revision: 1,
@@ -287,6 +292,34 @@ export function createSessionApi(
     c.header('X-FesPay-Contract-Revision', '1');
     c.header('X-FesPay-Min-Write-Revision', '1');
   });
+  const withEventSession: EventSession = async (c, write, action, status) => {
+    const headers = c.req.raw.headers;
+    const revision = write ? checkWriteHeaders(headers) : 0;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const result = await withActor(headers, async (db, actor) => {
+          if (write) checkActorCsrf(headers, actor);
+          if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
+          const data = await action(db, actor.accountId, revision, requestIds.get(c.req.raw)!);
+          // Commit a saved rejection before exposing its error to the client.
+          if (data instanceof EventCommandError) return data;
+          return response(data, [sessionCookie(headers, actor)], status);
+        });
+        if (!result) throw unauthorized();
+        if (result instanceof EventCommandError) throw result;
+        return result;
+      } catch (error) {
+        // PostgreSQL has aborted these transactions. Retry from a fresh session
+        // and authorization check, with the same parsed request and key.
+        const failure = error instanceof ApiError ? error.cause : undefined;
+        if (attempt >= 3 || !failure || typeof failure !== 'object' ||
+            !('code' in failure) || (failure.code !== '40001' && failure.code !== '40P01')) throw error;
+        await delay(randomInt(5, 25));
+      }
+    }
+  };
+  registerProductRoutes(router, withEventSession, config.secret);
+  registerCartRoutes(router, withEventSession);
   const retiredPreauth = (value: string) =>
     inTransaction(
       pool,
@@ -469,6 +502,10 @@ export function createSessionApi(
       throw new ApiError('VALIDATION_ERROR', 422);
     return Number(revision);
   }
+  function checkActorCsrf(headers: Headers, actor: Actor) {
+    if (!validCsrf(codec, headers.get('X-CSRF-Token'), 'session:' + actor.privateId, actor.now))
+      throw new ApiError('CSRF_INVALID', 403);
+  }
   async function preauthWrite(request: Request, current = false) {
     query(request, []);
     const revision = checkWriteHeaders(request.headers);
@@ -509,15 +546,7 @@ export function createSessionApi(
     query(c.req.raw, []);
     const revision = checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (db, actor) => {
-      if (
-        !validCsrf(
-          codec,
-          c.req.header('X-CSRF-Token') ?? null,
-          'session:' + actor.privateId,
-          actor.now,
-        )
-      )
-        throw new ApiError('CSRF_INVALID', 403);
+      checkActorCsrf(c.req.raw.headers, actor);
       if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
       if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
       const data = await action(db, actor, body);
@@ -786,5 +815,7 @@ export function createSessionApi(
       afterAuthorization();
       return sessionCookie(headers, actor);
     });
+  // Domain handlers for this shared path claim only their own operations.
+  router.get(transactionResultPath, () => { throw new ApiError('VALIDATION_ERROR', 422); });
   return Object.assign(router, { authorizeOwnerEvent });
 }

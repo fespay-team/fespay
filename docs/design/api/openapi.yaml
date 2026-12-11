@@ -10153,7 +10153,7 @@ paths:
       tags:
       - Carts
       summary: 単店舗の本人カートを保存
-      description: 重複product_id/他店明細を拒否。空カート可。50明細、数量1〜999。参考価格を計算するだけで在庫/価格予約なし。 fixed_shop_identifierがある時は当該shopの現在の公開識別を検証してFIXED_QR、ない場合MOBILEの経路を保存。経路でモバイル許可を迂回しない。
+      description: 重複product_id/他店明細を拒否。空カート可。50明細、数量1〜999。在庫管理商品は数量が販売可能数を超えると409（INSUFFICIENT_STOCK）。参考価格を計算し、在庫・価格は予約しない。fixed_shop_identifierがある時は当該shopの現在の公開識別を検証してFIXED_QR、ない場合MOBILEの経路を保存。経路でモバイル許可を迂回しない。
       x-api-ids:
       - P03
       x-requirement-ids:
@@ -10284,7 +10284,7 @@ paths:
       tags:
       - Carts
       summary: 本人カート明細を置換
-      description: OPENのみ。支払確認中の変更は旧要求取消/全予約解放後に新カートへ。既見積を上書きしない。
+      description: OPENのみ。在庫管理商品の追加・増量では変更後の数量が販売可能数を超えると409（INSUFFICIENT_STOCK）。既存明細の数量維持・減量・削除は在庫不足でも可。支払確認中の変更は旧要求取消/全予約解放後に新カートへ。既見積を上書きしない。
       x-api-ids:
       - P03
       x-requirement-ids:
