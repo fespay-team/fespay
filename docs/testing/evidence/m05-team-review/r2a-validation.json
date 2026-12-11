@@ -1,0 +1,76 @@
+{
+  "dateJST": "2026-12-10",
+  "branch": "feature/30-register-payment-b-fixture",
+  "base": "46e22a87b77697922e9d695eceb31eba7be8bf75",
+  "baseline": "Working tree after PR 74 team review R1, R2 and R3",
+  "environment": {
+    "os": "Windows NT 10.0.26300 x64",
+    "node": "24.21.0",
+    "npm": "11.19.0",
+    "chrome": "Chrome/159.0.8154.58"
+  },
+  "before": {
+    "controller": {
+      "tests": 20,
+      "pass": 18,
+      "fail": 2,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "failedCases": [
+      "R2-A observer misses create request ID until terminal, new payment=false",
+      "R2-A observer misses create request ID until terminal, new payment=true"
+    ],
+    "chrome": "Error: Timeout early journal unlocked after reconnect: DEMO / fixture"
+  },
+  "after": {
+    "addedControllerTests": [
+      "R2-A observer misses create request ID until terminal, new payment=false",
+      "R2-A observer misses create request ID until terminal, new payment=true",
+      "R2-A terminal matching safeguards: wrong-key",
+      "R2-A terminal matching safeguards: other-operation",
+      "R2-A terminal matching safeguards: different-known-ID",
+      "R2-A terminal matching safeguards: legacy-early",
+      "R2-A terminal matching safeguards: legacy-known",
+      "R2-A terminal matching safeguards: expired",
+      "R2-A terminal matching safeguards: no-receipt",
+      "R2-A terminal matching safeguards: corrupt",
+      "R2-A a terminal GET alone cannot certify a create key that returned REJECTED"
+    ],
+    "related": {
+      "tests": 79,
+      "pass": 79,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "management": {
+      "tests": 650,
+      "pass": 650,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "m05Chrome": {
+      "cases": 29,
+      "existing": 28,
+      "added": {
+        "case": "team-R2-A-missed-request-ID",
+        "nativeTabs": 2,
+        "observerHadOnlyOriginalKey": true,
+        "originTransactions": 1,
+        "originPosts": 1,
+        "observerPosts": 0,
+        "observerDisplayedTransaction": false
+      },
+      "results": "r2a-browser-results.json"
+    },
+    "allWorkspaceTypecheck": "passed",
+    "allWorkspaceBuild": "passed",
+    "m04Chrome": "Not rerun for R2-A; 24/24 in the preceding team review run",
+    "authAndApi": "Not rerun for R2-A; 50/50 and 10/10 in the preceding team review run"
+  }
+}

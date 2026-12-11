@@ -1,0 +1,80 @@
+{
+  "head": "4c90880a36d72aaae1ba8a9ebad7c7bf22ae3c90",
+  "initialReproduction": {
+    "tests": 11,
+    "pass": 8,
+    "fail": 3,
+    "cancelled": 0,
+    "skipped": 0
+  },
+  "finalRegressionCasesOnBaseline": {
+    "tests": 14,
+    "pass": 8,
+    "fail": 6,
+    "cancelled": 0,
+    "skipped": 0
+  },
+  "cases": [
+    {
+      "passed": false,
+      "label": "R1 refuses a different payer_account_id after response loss and reconnect"
+    },
+    {
+      "passed": true,
+      "label": "R1 refuses a different amount after response loss and reconnect"
+    },
+    {
+      "passed": true,
+      "label": "R1 refuses a different event_id after response loss and reconnect"
+    },
+    {
+      "passed": true,
+      "label": "R1 refuses a different shop_id after response loss and reconnect"
+    },
+    {
+      "passed": true,
+      "label": "R1 refuses a different register_id after response loss and reconnect"
+    },
+    {
+      "passed": false,
+      "label": "R1 keeps the reviewed payer when a peer resolves the same create key to a request ID"
+    },
+    {
+      "passed": false,
+      "label": "R2 a delayed 202 on a timed-out retry survives UNKNOWN and prevents another POST"
+    },
+    {
+      "passed": true,
+      "label": "R2 a delayed 202 leaves the journal intact after a change to removed"
+    },
+    {
+      "passed": true,
+      "label": "R2 a delayed 202 leaves the journal intact after a change to key"
+    },
+    {
+      "passed": true,
+      "label": "R2 a delayed 202 leaves the journal intact after a change to operation"
+    },
+    {
+      "passed": true,
+      "label": "R2 a delayed 202 leaves the journal intact after a change to shop"
+    },
+    {
+      "passed": false,
+      "label": "R2 an offline generation keeps acceptance in memory until fresh same-key recovery"
+    },
+    {
+      "passed": false,
+      "label": "R2 rechecks generation after acquiring the late-response lock"
+    },
+    {
+      "passed": false,
+      "label": "R2 rechecks replacement after acquiring the late-response lock"
+    }
+  ],
+  "late202ThenUnknown": {
+    "retryAllowed": true,
+    "postsAfterExplicitRetry": 3,
+    "journalHasPendingObserved": false
+  }
+}
