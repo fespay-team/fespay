@@ -691,7 +691,7 @@ export function createChargeApi(options: {
       const { now, open } = await checkChargeWindow(client, policy?.window ?? null);
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
       const eligibleSubject = activeSubject && !!member;
-      if (!policy || !open || (initial.status === 'PREPARED' && !eligibleSubject)) {
+      if (!policy || !open || !eligibleSubject) {
         let state = initial.status;
         if (initial.status === 'PREPARED') {
           state = 'INVESTIGATING';

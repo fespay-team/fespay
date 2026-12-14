@@ -1324,6 +1324,107 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.deepEqual(await snapshot(), afterCredit);
     });
 
+    for (const stop of ['membership', 'account'] as const) {
+      await t.test(`a resolved charge rejected during ${stop} suspension requires a new key after restoration`, async () => {
+        const prepared = await call('POST', `/v1/events/${eventId}/charges`,
+          { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+        assert.equal(prepared.response.status, 201);
+        assert.equal(prepared.data.status, 'PREPARED');
+        const id = prepared.data.charge_id;
+        const initialBody = { expected_version: prepared.data.version, amount: '350', cash_received_confirmed: true };
+        const complete = (input: typeof initialBody & { resolution_case_id?: string }, key: string) =>
+          call('POST', `${chargeQueryPath(id)}/complete`, input, { 'Idempotency-Key': key });
+        const setStatus = (status: 'ACTIVE' | 'SUSPENDED') => stop === 'membership'
+          ? owner.query('UPDATE public.memberships SET status=$3 WHERE event_id=$1 AND account_id=$2', [eventId, targetId, status])
+          : owner.query('UPDATE public.accounts SET status=$2 WHERE id=$1', [targetId, status]);
+        const investigationKey = randomUUID();
+        const rejectedKey = randomUUID();
+        const assertRejectedLookup = async () => {
+          const result = await call('GET', `/v1/events/${eventId}/transaction-results?operation=completeCharge`,
+            undefined, { 'Idempotency-Key': rejectedKey });
+          assert.equal(result.response.status, 200);
+          assert.equal(result.data.status, 'REJECTED');
+          assert.equal(result.data.rejection.code, 'INVALID_STATE');
+        };
+
+        let resolvedBody: typeof initialBody & { resolution_case_id: string };
+        await setStatus('SUSPENDED');
+        try {
+          assertInvestigationConflict(await complete(initialBody, investigationKey), id);
+          const investigated = await investigationState(id, investigationKey);
+          assert.equal(investigated.charge.status, 'INVESTIGATING');
+          assert.equal(investigated.charge.cash_received_confirmed, true);
+          assert.equal(investigated.charge.transaction_id, null);
+          assert.equal(investigated.cases.length, 1);
+          const [cashCase] = investigated.cases;
+          assert.equal(cashCase.status, 'INVESTIGATING');
+          assert.equal(cashCase.cash_fact, 'RECEIVED');
+          assert.equal(cashCase.db_outcome, 'NOT_COMMITTED');
+          assert.equal(investigated.audit.length, 1);
+          assert.equal(investigated.outbox.length, 1);
+
+          const resolved = await owner.query(`UPDATE public.cash_cases
+            SET status='RESOLVED', resolved_at=clock_timestamp(), resolution_reason='Cash receipt and no credit verified',
+                evidence_references='["receipt-test"]', version=version+1, updated_at=clock_timestamp()
+            WHERE id=$1`, [cashCase.id]);
+          assert.equal(resolved.rowCount, 1);
+          resolvedBody = { ...initialBody, expected_version: String(investigated.charge.version), resolution_case_id: cashCase.id };
+          const before = await snapshot();
+          const original = await investigationState(id, investigationKey);
+          assert.equal(original.cases[0].status, 'RESOLVED');
+          assert.equal(original.cases[0].cash_fact, 'RECEIVED');
+          assert.equal(original.cases[0].db_outcome, 'NOT_COMMITTED');
+
+          assertInvestigationConflict(await complete(resolvedBody, rejectedKey), id);
+          const rejected = await investigationState(id, rejectedKey);
+          assert.equal(rejected.saved.status, 'REJECTED');
+          assert.equal(rejected.saved.rejection_code, 'INVALID_STATE');
+          assert.equal(rejected.saved.result_kind, 'CHARGE');
+          assert.equal(rejected.saved.result_resource_id, id);
+          assert.deepEqual(await investigationState(id, investigationKey), original);
+          const after = await snapshot();
+          assert.deepEqual(after.money, before.money);
+          assert.deepEqual(after.activity, before.activity);
+          assert.deepEqual(after.rows.slice(1), before.rows.slice(1));
+          assert.equal(after.rows[0].length, before.rows[0].length + 1);
+          assert.deepEqual(after.rows[0].filter((row) => row.id !== rejected.saved.id), before.rows[0]);
+
+          await assertRejectedLookup();
+          assertInvestigationConflict(await complete(resolvedBody, rejectedKey), id);
+          assert.deepEqual(await snapshot(), after);
+        } finally {
+          await setStatus('ACTIVE');
+        }
+
+        const beforeCredit = await snapshot();
+        assertInvestigationConflict(await complete(resolvedBody, rejectedKey), id);
+        await assertRejectedLookup();
+        assert.deepEqual(await snapshot(), beforeCredit);
+
+        const creditKey = randomUUID();
+        const credited = await complete(resolvedBody, creditKey);
+        assert.equal(credited.response.status, 200);
+        assert.equal(credited.data.status, 'SUCCEEDED');
+        assert.equal(credited.data.charge_id, id);
+        assert.ok(credited.data.transaction_id);
+        const afterCredit = await snapshot();
+        assert.deepEqual(afterCredit.money, {
+          ...beforeCredit.money,
+          available_amount: String(BigInt(beforeCredit.money.available_amount) + 350n),
+          version: String(BigInt(beforeCredit.money.version) + 1n),
+          transactions: beforeCredit.money.transactions + 1,
+          ledger_entries: beforeCredit.money.ledger_entries + 2,
+        });
+        assert.deepEqual(afterCredit.rows[2], beforeCredit.rows[2]);
+        const replay = await complete(resolvedBody, creditKey);
+        assert.equal(replay.response.status, 200);
+        assert.equal(replay.data.status, 'SUCCEEDED');
+        assert.equal(replay.data.transaction_id, credited.data.transaction_id);
+        await assertRejectedLookup();
+        assert.deepEqual(await snapshot(), afterCredit);
+      });
+    }
+
     await t.test('production charge transactions order account locks and retry aborted transactions', async (t) => {
       const sessionPool = new Pool({ connectionString: db.appUrl });
       t.after(() => sessionPool.end());
