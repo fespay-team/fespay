@@ -66,6 +66,8 @@ services:
       context: .
       dockerfile: infra/docker/Dockerfile.web
       target: runtime
+      args:
+        VITE_REGISTRATION_TERMS_URL: ${VITE_REGISTRATION_TERMS_URL:-}
     networks: [frontend]
     healthcheck:
       test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/healthz]

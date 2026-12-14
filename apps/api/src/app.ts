@@ -1,4 +1,5 @@
 import { createEventApi } from './event-api.js';
+import { clientRevisions, getClientPolicy } from './client-policy.js';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
 
@@ -20,6 +21,13 @@ export function createApp(
       return c.json({ status: 'unavailable' }, 503);
     }
   });
+  app.use('/v1/*', async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store');
+    c.header('X-FesPay-Contract-Revision', String(clientRevisions.current_revision));
+    c.header('X-FesPay-Min-Write-Revision', String(clientRevisions.minimum_write_revision));
+  });
+  app.get('/v1/client-policy', getClientPolicy);
   if (sessionApi) app.route('/', sessionApi);
   // Raw Better Auth routes and unimplemented business routes stay private.
   app.route('/', createEventApi(pool, privateEventAccess, cursorSecret));
