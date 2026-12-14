@@ -6,6 +6,8 @@ import { termsLink, useRegistrationPolicy } from './registration';
 import { AccountForms } from './AccountForms';
 import { AuthLayout } from './components/AuthLayout';
 import { AuthStatus } from './components/AuthStatus';
+import { VerifyEmail } from './components/VerifyEmail';
+import type { VerificationLink } from './verificationLink';
 import './auth.css';
 
 const liveAdapter = createAuthAdapter();
@@ -13,13 +15,23 @@ const liveAdapter = createAuthAdapter();
 interface Props {
   adapter?: AuthAdapter;
   termsUrl?: string;
+  verification?: VerificationLink;
 }
 
-export function AuthApp({ adapter = liveAdapter, termsUrl }: Props) {
+export function AuthApp({ adapter = liveAdapter, termsUrl, verification }: Props) {
   const { state, refresh, login, submitEmail } = useAuth(adapter);
   const url = termsLink(termsUrl);
-  const policy = useRegistrationPolicy(Boolean(url && adapter.submitEmail));
+  const policy = useRegistrationPolicy(Boolean(url && adapter.submitEmail && !verification));
   const view = formViewFor(state);
+
+  if (verification && adapter.submitEmail) {
+    return (
+      <AuthLayout>
+        <VerifyEmail link={verification} state={state} refresh={refresh}
+          verify={token => void submitEmail({ kind: 'verify', token })} />
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout>

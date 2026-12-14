@@ -2,8 +2,10 @@
 import { createRoot } from 'react-dom/client';
 import { StrictMode } from 'react';
 import { AuthApp } from './features/auth/AuthApp';
+import { readVerificationLink } from './features/auth/verificationLink';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('root element is missing');
 const termsUrl = import.meta.env.VITE_REGISTRATION_TERMS_URL;
-createRoot(root).render(<StrictMode><AuthApp termsUrl={termsUrl} /></StrictMode>);
+const verification = readVerificationLink(window.location, window.history);
+createRoot(root).render(<StrictMode><AuthApp termsUrl={termsUrl} verification={verification} /></StrictMode>);
