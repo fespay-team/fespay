@@ -47,6 +47,15 @@ type ChargeRow = {
   display_name: string;
 };
 
+type SavedKey = {
+  id: string;
+  request_hash: Buffer;
+  status: 'PENDING' | 'SUCCEEDED' | 'REJECTED';
+  result_kind: string | null;
+  result_resource_id: string | null;
+  rejection_code: string | null;
+};
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MONEY = /^[1-9][0-9]{0,29}$/;
 const VERSION = /^[1-9][0-9]*$/;
@@ -262,20 +271,52 @@ export function createChargeApi(options: {
 
   async function accessKey(client: PoolClient, eventId: string, actor: Actor, operation: string, idempotencyKey: string, requestHash: Buffer) {
     const id = randomUUID();
-    await client.query(
+    const inserted = await client.query(
       `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status)
-       VALUES($1,'EVENT',$2,$3,$4,$5,$6,'PENDING') ON CONFLICT DO NOTHING`,
+       VALUES($1,'EVENT',$2,$3,$4,$5,$6,'PENDING') ON CONFLICT DO NOTHING RETURNING id`,
       [id, eventId, actor.accountId, operation, idempotencyKey, requestHash],
     );
-    const saved = (await client.query(
+    const saved = (await client.query<SavedKey>(
       `SELECT id,request_hash,status,result_kind,result_resource_id,rejection_code
          FROM public.idempotency_keys
         WHERE scope='EVENT' AND event_id=$1 AND actor_account_id=$2 AND operation=$3 AND key=$4 FOR UPDATE`,
       [eventId, actor.accountId, operation, idempotencyKey],
     )).rows[0];
     if (!saved) throw new ApiError('DB_UNAVAILABLE', 503, true);
-    if (!Buffer.from(saved.request_hash).equals(requestHash)) throw conflict('IDEMPOTENCY_CONFLICT');
-    return saved as { id: string; status: string; result_kind: string | null; result_resource_id: string | null; rejection_code: string | null };
+    return { ...saved, inserted: inserted.rows.length === 1 };
+  }
+
+  async function authorizeExistingKey(client: PoolClient, eventId: string, actor: Actor,
+    saved: SavedKey, urlChargeId?: string) {
+    requireActiveActor(actor);
+    let target: ChargeRow | null = null;
+    if (saved.result_resource_id !== null) {
+      if (saved.result_kind !== 'CHARGE') throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      target = await loadCharge(client, eventId, saved.result_resource_id);
+      await currentReadPermission(client, eventId, actor, target);
+    } else {
+      await lockCashPermission(client, eventId, actor, null, false, ['CHARGE', 'CORRECT_CASH']);
+    }
+    if (urlChargeId !== undefined && target?.id !== urlChargeId) {
+      const urlTarget = await loadCharge(client, eventId, urlChargeId);
+      await currentReadPermission(client, eventId, actor, urlTarget);
+    }
+    return target;
+  }
+
+  function checkReplayHash(saved: SavedKey, requestHash: Buffer, target: ChargeRow | null, urlChargeId?: string) {
+    if (!saved.request_hash.equals(requestHash) || (target && urlChargeId !== undefined && target.id !== urlChargeId))
+      throw conflict('IDEMPOTENCY_CONFLICT');
+  }
+
+  function pendingReplay(request: Request, eventId: string, operation: string) {
+    return send({
+      code: 'REQUEST_IN_PROGRESS',
+      message: `処理中です。元の冪等キーと operation=${operation} で結果を確認してください。`,
+      request_id: options.requestId(request),
+      retryable: true,
+      current_state_or_query: { query_path: `/v1/events/${eventId}/transaction-results` },
+    }, 202);
   }
 
   function assertBody(body: Record<string, unknown>, required: string[], allowed = required) {
@@ -296,15 +337,19 @@ export function createChargeApi(options: {
       const amount = body.amount as string;
       const canonicalBody = { identity_token: body.identity_token, amount };
       await lockEvent(client, eventId);
-      const saved = await accessKey(client, eventId, actor, 'prepareCharge', idempotencyKey,
-        hashRequest('POST', eventId, 'prepareCharge', [], canonicalBody));
-      if (saved.status !== 'SUCCEEDED') revision(c.req.raw, 'CURRENT');
-      if (saved.result_resource_id) {
-        const prior = await loadCharge(client, eventId, saved.result_resource_id);
-        await currentReadPermission(client, eventId, actor, prior);
-        if (saved.status === 'SUCCEEDED') return send(dto(prior, eventId, new Date(actor.now)), 201, options.sessionCookie(c.req.raw.headers, actor));
+      const requestHash = hashRequest('POST', eventId, 'prepareCharge', [], canonicalBody);
+      const saved = await accessKey(client, eventId, actor, 'prepareCharge', idempotencyKey, requestHash);
+      if (!saved.inserted) {
+        const prior = await authorizeExistingKey(client, eventId, actor, saved);
+        checkReplayHash(saved, requestHash, prior);
+        if (saved.status === 'SUCCEEDED' && prior)
+          return send(dto(prior, eventId, new Date(actor.now)), 201, options.sessionCookie(c.req.raw.headers, actor));
+        if (saved.status !== 'SUCCEEDED') revision(c.req.raw, 'CURRENT');
         if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+        if (saved.status === 'PENDING') return pendingReplay(c.req.raw, eventId, 'prepareCharge');
+        throw new ApiError('RESOURCE_NOT_FOUND', 404);
       }
+      revision(c.req.raw, 'CURRENT');
       requireActiveActor(actor);
       const hash = createHash('sha256').update(body.identity_token as string, 'utf8').digest();
       const candidate = (await client.query(
@@ -547,17 +592,23 @@ export function createChargeApi(options: {
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
       await lockEvent(client, eventId);
-      const saved = await accessKey(client, eventId, actor, 'completeCharge', idempotencyKey,
-        hashRequest('POST', eventId, 'completeCharge', [chargeId], body));
+      const requestHash = hashRequest('POST', eventId, 'completeCharge', [chargeId], body);
+      const saved = await accessKey(client, eventId, actor, 'completeCharge', idempotencyKey, requestHash);
+      if (!saved.inserted) {
+        const prior = await authorizeExistingKey(client, eventId, actor, saved, chargeId);
+        checkReplayHash(saved, requestHash, prior, chargeId);
+        if (saved.status === 'SUCCEEDED' && prior)
+          return send(dto(prior, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
+        if (saved.status === 'REJECTED') {
+          if (saved.rejection_code === 'INVALID_STATE' && prior)
+            return investigationConflict(c.req.raw, eventId, prior.id, prior.status);
+          throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+        }
+        if (saved.status === 'PENDING') return pendingReplay(c.req.raw, eventId, 'completeCharge');
+        throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      }
       let initial = await loadCharge(client, eventId, chargeId);
       await currentReadPermission(client, eventId, actor, initial);
-      if (saved.status === 'SUCCEEDED') return send(dto(initial, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
-      if (saved.status === 'REJECTED') {
-        if (saved.rejection_code === 'INVALID_STATE' && saved.result_kind === 'CHARGE' && saved.result_resource_id === initial.id) {
-          return investigationConflict(c.req.raw, eventId, initial.id, initial.status);
-        }
-        throw conflict(saved.rejection_code ?? 'INVALID_STATE');
-      }
       requireActiveActor(actor);
       const auth = await lockCashPermission(client, eventId, actor, initial.shop_id);
       if (initial.operator_account_id !== actor.accountId) throw forbidden();
@@ -677,12 +728,19 @@ export function createChargeApi(options: {
     const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
       csrf(c.req.raw, actor);
       await lockEvent(client, eventId);
-      const saved = await accessKey(client, eventId, actor, 'cancelUnreceivedCharge', idempotencyKey,
-        hashRequest('POST', eventId, 'cancelUnreceivedCharge', [chargeId], body));
+      const requestHash = hashRequest('POST', eventId, 'cancelUnreceivedCharge', [chargeId], body);
+      const saved = await accessKey(client, eventId, actor, 'cancelUnreceivedCharge', idempotencyKey, requestHash);
+      if (!saved.inserted) {
+        const prior = await authorizeExistingKey(client, eventId, actor, saved, chargeId);
+        checkReplayHash(saved, requestHash, prior, chargeId);
+        if (saved.status === 'SUCCEEDED' && prior)
+          return send(dto(prior, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
+        if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
+        if (saved.status === 'PENDING') return pendingReplay(c.req.raw, eventId, 'cancelUnreceivedCharge');
+        throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      }
       let row = await loadCharge(client, eventId, chargeId);
       await currentReadPermission(client, eventId, actor, row);
-      if (saved.status === 'SUCCEEDED') return send(dto(row, eventId, new Date(actor.now)), 200, options.sessionCookie(c.req.raw.headers, actor));
-      if (saved.status === 'REJECTED') throw conflict(saved.rejection_code ?? 'INVALID_STATE');
       requireActiveActor(actor);
       const auth = await lockCashPermission(client, eventId, actor, row.shop_id, true, ['CHARGE', 'CORRECT_CASH']);
       const assignedWithCharge = row.operator_account_id === actor.accountId && (auth.isOwner || auth.permissions.some((p) => p.permission === 'CHARGE'));

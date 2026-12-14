@@ -557,6 +557,20 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
          FROM public.wallets WHERE id=$1`,
       [walletId, eventId],
     )).rows[0];
+    const snapshot = async () => ({
+      money: await moneyState(),
+      activity: await businessActivity(),
+      rows: await Promise.all(
+        ['idempotency_keys', 'cash_operations', 'cash_cases', 'transactions', 'ledger_entries', 'audit', 'outbox']
+          .map(async (table) => (await owner.query(`SELECT * FROM public.${table} ORDER BY id`)).rows),
+      ),
+    });
+    const assertError = (result: Awaited<ReturnType<typeof call>>, status: number, code: string, hiddenIds: string[]) => {
+      assert.equal(result.response.status, status);
+      assert.equal(result.data.code, code);
+      assert.equal(result.data.current_state_or_query, undefined);
+      for (const id of hiddenIds) assert.equal(JSON.stringify(result.data).includes(id), false);
+    };
     const investigationState = async (id: string, key: string) => (await owner.query(
       `SELECT
          (SELECT to_jsonb(co) FROM public.cash_operations co WHERE co.id=$1) AS charge,
@@ -651,6 +665,18 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
           assert.equal(recovered.response.status, 200);
           assert.deepEqual(recovered.data.rejection, { code: 'INVALID_STATE', message: '要求は確定的に拒否されました。' });
           if (shopId) {
+            const beforeLockedReplay = await snapshot();
+            const previousStatus = operator.account.status;
+            try {
+              operator.account.status = 'LOCKED';
+              const hiddenIds = [chargeId, afterFirst.cases[0].id];
+              assertError(await call('POST', path, body, headers), 403, 'FORBIDDEN', hiddenIds);
+              assertError(await call('POST', path, { ...body, amount: '351' }, headers), 403, 'FORBIDDEN', hiddenIds);
+              assertError(await lookup(), 403, 'FORBIDDEN', hiddenIds);
+              assert.deepEqual(await snapshot(), beforeLockedReplay);
+            } finally {
+              operator.account.status = previousStatus;
+            }
             await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [activeGrant]);
             const revokedReplay = await call('POST', path, body, headers);
             assert.equal(revokedReplay.response.status, 403);
@@ -661,11 +687,12 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             assert.deepEqual(await moneyState(), moneyBefore);
             await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [activeGrant]);
 
-            // Existing rejected keys with no target cannot be authorized against a single shop.
+            // Compatibility change: replay now requires event-wide read access for an unbound rejection.
             await owner.query('UPDATE public.idempotency_keys SET result_resource_id=NULL WHERE event_id=$1 AND key=$2', [eventId, key]);
+            const unboundBefore = await investigationState(chargeId, key);
             const legacyReplay = await call('POST', path, body, headers);
-            assert.equal(legacyReplay.response.status, 409);
-            assert.equal(legacyReplay.data.code, 'INVALID_STATE');
+            assert.equal(legacyReplay.response.status, 403);
+            assert.equal(legacyReplay.data.code, 'FORBIDDEN');
             assert.equal(legacyReplay.data.current_state_or_query, undefined);
             assert.equal((await lookup()).response.status, 403);
             // The same rule applies to pending records that have no resource yet.
@@ -679,6 +706,15 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             });
             assert.equal((await pending()).response.status, 403);
             await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grantId]);
+            for (const [amount, code] of [['350', 'INVALID_STATE'], ['351', 'IDEMPOTENCY_CONFLICT']]) {
+              const replay = await call('POST', path, { ...body, amount }, headers);
+              assert.equal(replay.response.status, 409);
+              assert.equal(replay.data.code, code);
+              assert.equal(replay.data.current_state_or_query, undefined);
+              assert.equal(JSON.stringify(replay.data).includes(chargeId), false);
+            }
+            assert.deepEqual(await investigationState(chargeId, key), unboundBefore);
+            assert.deepEqual(await moneyState(), moneyBefore);
             assert.equal((await lookup()).data.status, 'REJECTED');
             assert.equal((await pending()).data.status, 'PENDING');
             await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [grantId]);
@@ -752,6 +788,204 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       } finally {
         fixedDatabaseTime = undefined;
         await setFinancialSettings(original);
+      }
+    });
+
+    await t.test('POST replays authorize saved and URL targets before comparing hashes or returning pending', async () => {
+      const shopIds = [randomUUID(), randomUUID()];
+      const shopGrants = [randomUUID(), randomUUID()];
+      const setGrant = (id: string, active: boolean) =>
+        owner.query('UPDATE public.grants SET active=$2 WHERE id=$1', [id, active]);
+      const preparePath = `/v1/events/${eventId}/charges`;
+      const prepare = async () => {
+        const body = { identity_token: await seedToken(), amount: '125' };
+        const key = randomUUID();
+        const result = await call('POST', preparePath, body, { 'Idempotency-Key': key });
+        assert.equal(result.response.status, 201);
+        return { key, body, id: result.data.charge_id as string, version: result.data.version as string };
+      };
+      await setGrant(grantId, false);
+      try {
+        for (const [index, shopId] of shopIds.entries()) {
+          const shopGrant = shopGrants[index];
+          await owner.query("INSERT INTO public.shops(id,event_id,name,status) VALUES($1,$2,'再送テスト受付','OPEN')", [shopId, eventId]);
+          await owner.query(
+            `INSERT INTO public.grants(id,event_id,account_id,shop_id,role,active,granted_by)
+             VALUES($1,$2,$3,$4,'SHOP_MANAGER',false,$5)`,
+            [shopGrant, eventId, operatorId, shopId, eventOwnerId],
+          );
+          await owner.query(
+            `INSERT INTO public.grant_permissions(id,event_id,grant_id,account_id,shop_id,permission)
+             VALUES($1,$2,$3,$4,$5,'CHARGE')`,
+            [randomUUID(), eventId, shopGrant, operatorId, shopId],
+          );
+        }
+        await setGrant(shopGrants[0], true);
+        const completed = await prepare();
+        const cancelled = await prepare();
+        const completeBody = { expected_version: completed.version, amount: '125', cash_received_confirmed: true };
+        const cancelBody = { expected_version: cancelled.version, cash_not_received_confirmed: true, reason: '現金未受領' };
+        const commands = [
+          { operation: 'prepareCharge', path: preparePath, key: completed.key, body: completed.body, changed: { amount: '126' }, status: 201, id: completed.id },
+          { operation: 'completeCharge', path: `${chargeQueryPath(completed.id)}/complete`, key: randomUUID(), body: completeBody, changed: { amount: '126' }, status: 200, id: completed.id },
+          { operation: 'cancelUnreceivedCharge', path: `${chargeQueryPath(cancelled.id)}/cancel`, key: randomUUID(), body: cancelBody, changed: { reason: '再確認' }, status: 200, id: cancelled.id },
+        ];
+        const post = (command: typeof commands[number], path = command.path, body: object = command.body,
+          key = command.key, revision = '1') => call('POST', path, body, {
+          'Idempotency-Key': key, 'X-FesPay-Client-Revision': revision,
+        });
+        for (const command of commands) {
+          const result = await post(command);
+          assert.equal(result.response.status, command.status);
+          assert.equal(result.data.charge_id, command.id);
+        }
+
+        for (const command of commands) {
+          // Seed a bound PENDING row for this defense test; normal charge commands finish in one transaction.
+          const pendingKey = randomUUID();
+          const fixture = await owner.query(
+            `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status,result_kind,result_resource_id)
+             SELECT $1,scope,event_id,actor_account_id,operation,$2,request_hash,'PENDING',result_kind,result_resource_id
+               FROM public.idempotency_keys
+              WHERE event_id=$3 AND actor_account_id=$4 AND operation=$5 AND key=$6
+                AND status='SUCCEEDED' AND result_kind='CHARGE' AND result_resource_id=$7`,
+            [randomUUID(), pendingKey, eventId, operatorId, command.operation, command.key, command.id],
+          );
+          assert.equal(fixture.rowCount, 1);
+          const pending = await post(command, command.path, command.body, pendingKey);
+          assert.equal(pending.response.status, 202);
+          assert.equal(pending.data.code, 'REQUEST_IN_PROGRESS');
+          const lookup = (key: string) => call('GET',
+            `/v1/events/${eventId}/transaction-results?operation=${command.operation}`,
+            undefined, { 'Idempotency-Key': key });
+          const recovered = await lookup(pendingKey);
+          assert.equal(recovered.response.status, 200);
+          assert.equal(recovered.data.status, 'PENDING');
+
+          const beforeLockedReplay = await snapshot();
+          const previousStatus = operator.account.status;
+          try {
+            operator.account.status = 'LOCKED';
+            for (const key of [command.key, pendingKey]) {
+              assertError(await post(command, command.path, command.body, key), 403, 'FORBIDDEN', [command.id]);
+              assertError(await post(command, command.path, { ...command.body, ...command.changed }, key),
+                403, 'FORBIDDEN', [command.id]);
+              assertError(await lookup(key), 403, 'FORBIDDEN', [command.id]);
+            }
+            assert.deepEqual(await snapshot(), beforeLockedReplay);
+          } finally {
+            operator.account.status = previousStatus;
+          }
+        }
+
+        await setGrant(shopGrants[0], false);
+        await setGrant(shopGrants[1], true);
+        const other = await prepare();
+        const hiddenIds = [completed.id, cancelled.id, other.id];
+        const beforeReplay = await snapshot();
+        for (const command of commands) {
+          assertError(await post(command), 403, 'FORBIDDEN', hiddenIds);
+          assertError(await post(command, command.path, { ...command.body, ...command.changed }), 403, 'FORBIDDEN', hiddenIds);
+        }
+        for (const [savedAccess, urlAccess] of [[true, true], [true, false], [false, true], [false, false]]) {
+          await setGrant(shopGrants[0], savedAccess);
+          await setGrant(shopGrants[1], urlAccess);
+          for (const [command, action] of [[commands[1], 'complete'], [commands[2], 'cancel']] as const) {
+            const both = savedAccess && urlAccess;
+            assertError(await post(command, `${chargeQueryPath(other.id)}/${action}`),
+              both ? 409 : 403, both ? 'IDEMPOTENCY_CONFLICT' : 'FORBIDDEN', hiddenIds);
+            assertError(await post(command, `${chargeQueryPath(randomUUID())}/${action}`),
+              savedAccess ? 404 : 403, savedAccess ? 'RESOURCE_NOT_FOUND' : 'FORBIDDEN', hiddenIds);
+          }
+        }
+        await setGrant(shopGrants[0], true);
+        for (const command of commands) {
+          assert.equal((await post(command)).response.status, command.status);
+          assertError(await post(command, command.path, { ...command.body, ...command.changed }), 409, 'IDEMPOTENCY_CONFLICT', hiddenIds);
+        }
+        assert.deepEqual(await snapshot(), beforeReplay);
+
+        await setGrant(shopGrants[1], true);
+        for (const command of commands.slice(1)) {
+          // Simulate inconsistent saved references while keeping the real URL's request hash.
+          for (const [kind, id, status, code] of [
+            ['CHARGE', other.id, 409, 'IDEMPOTENCY_CONFLICT'],
+            ['CHARGE', randomUUID(), 404, 'RESOURCE_NOT_FOUND'],
+            ['WALLET', command.id, 404, 'RESOURCE_NOT_FOUND'],
+          ] as const) {
+            const key = randomUUID();
+            const fixture = await owner.query(
+              `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status,result_kind,result_resource_id)
+               SELECT $1,scope,event_id,actor_account_id,operation,$2,request_hash,'SUCCEEDED',$3,$4
+                 FROM public.idempotency_keys
+                WHERE event_id=$5 AND actor_account_id=$6 AND operation=$7 AND key=$8`,
+              [randomUUID(), key, kind, id, eventId, operatorId, command.operation, command.key],
+            );
+            assert.equal(fixture.rowCount, 1);
+            const before = await snapshot();
+            assertError(await post(command, command.path, command.body, key), status, code, [...hiddenIds, id]);
+            assertError(await post(command, command.path, { ...command.body, ...command.changed }, key),
+              status, code, [...hiddenIds, id]);
+            assert.deepEqual(await snapshot(), before);
+          }
+        }
+        await setGrant(shopGrants[1], false);
+
+        const otherEventId = randomUUID();
+        await owner.query(
+          'INSERT INTO public.events(id,owner_account_id,name,lifecycle,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6)',
+          [otherEventId, eventOwnerId, 'Other event', 'RUNNING', eventStart, eventEnd],
+        );
+        const foreignKey = randomUUID();
+        await owner.query(
+          `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status,result_kind,result_resource_id)
+           VALUES($1,'EVENT',$2,$3,'prepareCharge',$4,$5,'SUCCEEDED','CHARGE',$6)`,
+          [randomUUID(), otherEventId, operatorId, foreignKey, randomBytes(32), completed.id],
+        );
+        const beforeForeignReplay = await snapshot();
+        assertError(await post(commands[0], `/v1/events/${otherEventId}/charges`, completed.body, foreignKey),
+          404, 'RESOURCE_NOT_FOUND', hiddenIds);
+        assert.deepEqual(await snapshot(), beforeForeignReplay);
+
+        for (const command of commands) {
+          // Reuse the canonical hash from a real command. The idempotency key is outside the hash.
+          const pendingKey = randomUUID();
+          const fixture = await owner.query(
+            `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status)
+             SELECT $1,scope,event_id,actor_account_id,operation,$2,request_hash,'PENDING'
+               FROM public.idempotency_keys
+              WHERE event_id=$3 AND actor_account_id=$4 AND operation=$5 AND key=$6`,
+            [randomUUID(), pendingKey, eventId, operatorId, command.operation, command.key],
+          );
+          assert.equal(fixture.rowCount, 1);
+          const beforePending = await snapshot();
+          assertError(await post(command, command.path, command.body, pendingKey), 403, 'FORBIDDEN', hiddenIds);
+          await setGrant(grantId, true);
+          const pending = await post(command, command.path, command.body, pendingKey);
+          assert.equal(pending.response.status, 202);
+          assert.equal(pending.data.code, 'REQUEST_IN_PROGRESS');
+          assert.equal(pending.data.retryable, true);
+          assert.match(pending.data.request_id, /^[0-9a-f-]{36}$/i);
+          assert.equal(pending.response.headers.get('Cache-Control'), 'no-store');
+          const lookup = `/v1/events/${eventId}/transaction-results`;
+          assert.deepEqual(pending.data.current_state_or_query, { query_path: lookup });
+          assert.ok(pending.data.message.includes(`operation=${command.operation}`));
+          assert.equal((await call('GET', `${lookup}?operation=${command.operation}`, undefined, {
+            'Idempotency-Key': pendingKey,
+          })).data.status, 'PENDING');
+          assertError(await post(command, command.path, { ...command.body, ...command.changed }, pendingKey),
+            409, 'IDEMPOTENCY_CONFLICT', hiddenIds);
+          if (command.operation === 'prepareCharge') {
+            const old = await post(command, command.path, command.body, pendingKey, '0');
+            assert.equal(old.response.status, 409);
+            assert.equal(old.data.code, 'CLIENT_UPDATE_REQUIRED');
+          }
+          await setGrant(grantId, false);
+          assert.deepEqual(await snapshot(), beforePending);
+        }
+      } finally {
+        await setGrant(grantId, true);
+        for (const id of shopGrants) await setGrant(id, false);
       }
     });
 
