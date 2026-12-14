@@ -1,8 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthField, type AuthFieldProps } from './AuthField';
 
 export function PasswordField(props: AuthFieldProps) {
   const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    const hide = () => setVisible(false);
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [visible]);
 
   return (
     <AuthField

@@ -1,5 +1,11 @@
+import { authIssue, AuthRequestError } from './authIssues';
 import { hasOnlyKeys, invalidResponse, isUuid } from './responseChecks';
 import { isBeforeUtc, isUtc } from './utcTime';
+
+export interface SessionIdentity {
+  sessionId: string;
+  accountId: string;
+}
 
 /** Only fields shown on U01 or used to expire its display. */
 export interface MySession {
@@ -47,10 +53,10 @@ function readAccount(account: unknown) {
     || typeof version !== 'string' || !/^[1-9][0-9]*$/.test(version)
   ) return invalidResponse();
 
-  return { displayName: display_name, email, emailVerified: email_verified, accountStatus: status } as const;
+  return { accountId: account.account_id, displayName: display_name, email, emailVerified: email_verified, accountStatus: status } as const;
 }
 
-export function parseMySession(value: unknown): MySession {
+export function readSession(value: unknown): { identity: SessionIdentity; details: MySession } {
   if (!hasOnlyKeys(value, sessionKeys) || !isUuid(value.session_id)) return invalidResponse();
   const { checked_at, idle_expires_at, absolute_expires_at, business_mfa_expires_at, privileged_mfa_verified_at } = value;
   if (
@@ -60,10 +66,17 @@ export function parseMySession(value: unknown): MySession {
     || (privileged_mfa_verified_at !== null && !isUtc(privileged_mfa_verified_at))
   ) return invalidResponse();
 
+  const { accountId, ...account } = readAccount(value.account);
   return {
-    ...readAccount(value.account),
-    idleExpiresAt: idle_expires_at,
-    absoluteExpiresAt: absolute_expires_at,
-    checkedAt: checked_at,
+    identity: { sessionId: value.session_id, accountId },
+    details: { ...account, idleExpiresAt: idle_expires_at, absoluteExpiresAt: absolute_expires_at, checkedAt: checked_at },
   };
+}
+
+export function parseMySession(value: unknown, expected?: SessionIdentity): MySession {
+  const { identity, details } = readSession(value);
+  if (expected && (identity.sessionId !== expected.sessionId || identity.accountId !== expected.accountId)) {
+    throw new AuthRequestError(authIssue('login_unknown'));
+  }
+  return details;
 }

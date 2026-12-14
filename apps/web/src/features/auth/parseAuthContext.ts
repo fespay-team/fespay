@@ -8,7 +8,7 @@ const contextKeys = [
 ];
 const challengeKeys = ['challenge_id', 'methods', 'expires_at'];
 
-function isLoginChallenge(value: unknown): value is LoginChallenge {
+export function isLoginChallenge(value: unknown): value is LoginChallenge {
   return hasOnlyKeys(value, challengeKeys)
     && isUuid(value.challenge_id)
     && isUtc(value.expires_at)

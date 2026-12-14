@@ -44,6 +44,8 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
     render({ status: 'error', issue: authIssue(kind, retryAt) });
   assert.match(markup('unauthorized'), /<button[^>]*>ログインし直す<\/button>/);
   assert.match(markup('challenge_expired'), /<button[^>]*>ログインし直す<\/button>/);
+  assert.match(markup('invalid_credentials'), /<button[^>]*>入力し直す<\/button>/);
+  assert.match(markup('login_unknown'), /<button[^>]*>認証状態を再確認<\/button>/);
   for (const kind of ['context_unauthorized', 'network', 'unavailable', 'forbidden'] as const) {
     const html = markup(kind);
     assert.match(html, /<button[^>]*>認証状態を再確認<\/button>/);
@@ -54,6 +56,7 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
 
 test('before session completion and after failure no personal data or login confirmation is shown', () => {
   const states: AuthState[] = [
+    { status: 'signing-in' },
     { status: 'ready', expiresAt: 1000, context: { ...context, authentication_stage: 'ANONYMOUS', authenticated: false } },
     { status: 'ready', expiresAt: 1000, context: {
       ...context, authentication_stage: 'LOGIN_CHALLENGE', authenticated: false,
