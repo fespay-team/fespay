@@ -18,6 +18,10 @@ export class EventCommandError extends ApiError {
   }
 }
 
+export class CommittedApiError {
+  constructor(readonly error: ApiError) {}
+}
+
 export const transactionResultPath = '/v1/events/:event_id/transaction-results';
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const uuid = z.string().regex(uuidPattern).transform(value => value.toLowerCase());
