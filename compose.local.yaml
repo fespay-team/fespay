@@ -16,6 +16,7 @@ services:
     environment:
       FESPAY_API_PROXY: http://api:3000
       FESPAY_VITE_HOST: 0.0.0.0
+      VITE_REGISTRATION_TERMS_URL: ${VITE_REGISTRATION_TERMS_URL:-}
       FESPAY_HMR_PORT: ${FESPAY_HTTPS_PORT:-8443}
     healthcheck:
       test:

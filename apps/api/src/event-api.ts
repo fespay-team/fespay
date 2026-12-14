@@ -257,9 +257,6 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
   app.onError((error, c) => {
     const failure = error instanceof ApiError ? error : fail('INTERNAL_ERROR', 500, true);
     const requestId = requestIds.get(c.req.raw) ?? randomUUID();
-    c.header('Cache-Control', 'no-store');
-    c.header('X-FesPay-Contract-Revision', '1');
-    c.header('X-FesPay-Min-Write-Revision', '1');
     return c.json({
       code: failure.code,
       message: failure.code,
@@ -270,9 +267,6 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
 
   app.get('/v1/events', async (c) => {
     requestIds.set(c.req.raw, randomUUID());
-    c.header('Cache-Control', 'no-store');
-    c.header('X-FesPay-Contract-Revision', '1');
-    c.header('X-FesPay-Min-Write-Revision', '1');
     const input = queryPart(c.req.raw, codec);
     if (!pool) throw fail('DB_UNAVAILABLE', 503, true);
     let result;
@@ -315,9 +309,6 @@ export function createEventApi(pool: Pool | undefined, privateEventAccess: Priva
 
   app.get('/v1/events/:event_id', async (c) => {
     requestIds.set(c.req.raw, randomUUID());
-    c.header('Cache-Control', 'no-store');
-    c.header('X-FesPay-Contract-Revision', '1');
-    c.header('X-FesPay-Min-Write-Revision', '1');
     const eventId = c.req.param('event_id');
     if (!uuid.test(eventId)) throw fail('VALIDATION_ERROR', 422);
     if (!pool) throw fail('DB_UNAVAILABLE', 503, true);
