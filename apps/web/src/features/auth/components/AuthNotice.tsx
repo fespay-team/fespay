@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export interface AuthNoticeProps {
+interface AuthNoticeProps {
   title: string;
   children?: ReactNode;
   kind?: 'info' | 'error' | 'success';

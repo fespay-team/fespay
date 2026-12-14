@@ -1,5 +1,5 @@
-import { authIssue, AuthRequestError, needsLoginAction } from './authIssues';
-import type { AuthAdapter, AuthIssue, AuthState, EmailCredentials, LoginResult } from './contracts';
+import { authIssue, AuthRequestError, needsLoginAction, unknownEmailOutcome } from './authIssues';
+import type { AuthAdapter, AuthIssue, AuthState, EmailAction, EmailCredentials, LoginResult } from './contracts';
 import { readAuthState } from './readAuthState';
 
 /** Keep the anonymous form mounted, but never carry forward credentials. */
@@ -13,7 +13,7 @@ function unverified(status: 'loading' | 'stale', previous: AuthState): AuthState
 export function createAuthController(adapter: AuthAdapter, now = () => performance.now()) {
   let state: AuthState = { status: 'loading' };
   let pendingRead: AbortController | undefined;
-  let loginInvalidated = false;
+  let writeInvalidated = false;
   let rateLimit: AuthIssue | undefined;
   // Remember only that sign-in may be needed, never the previous account or its dates.
   let promptOnNextAnonymous = false;
@@ -55,22 +55,42 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     }
   }
 
-  async function login(credentials: EmailCredentials) {
-    if (!adapter.loginEmail || state.status !== 'ready' || state.context.authentication_stage !== 'ANONYMOUS') return;
+  function beginWrite(pending: Extract<AuthState, { status: 'signing-in' | 'submitting-email' }>) {
+    if (state.status !== 'ready' || state.context.authentication_stage !== 'ANONYMOUS') return;
     if (state.expiresAt <= now()) {
       publish({ status: 'stale' });
       return;
     }
     const token = state.context.csrf_token;
-    loginInvalidated = false;
-    publish({ status: 'signing-in' });
-    if (loginInvalidated) {
+    writeInvalidated = false;
+    // Block other writes before dispatch. A subscriber may invalidate the form synchronously.
+    publish(pending);
+    if (writeInvalidated) {
       publish({ status: 'stale' });
       return;
     }
+    return token;
+  }
+
+  async function submitEmail(action: EmailAction) {
+    if (!adapter.submitEmail) return;
+    const token = beginWrite({ status: 'submitting-email', action: action.kind });
+    if (!token) return;
+    try {
+      await adapter.submitEmail(action, token, new AbortController().signal);
+      publish({ status: 'email-complete', action: action.kind, completedAt: now() });
+    } catch (error) {
+      publishIssue(error instanceof AuthRequestError ? error.issue : unknownEmailOutcome(action.kind));
+    }
+  }
+
+  async function login(credentials: EmailCredentials) {
+    if (!adapter.loginEmail) return;
+    const token = beginWrite({ status: 'signing-in' });
+    if (!token) return;
     try {
       const result = await adapter.loginEmail(credentials, token, new AbortController().signal);
-      if (loginInvalidated) {
+      if (writeInvalidated) {
         publishIssue(authIssue('login_unknown'));
         return;
       }
@@ -84,14 +104,16 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async refresh() {
-      if (state.status !== 'signing-in') await read();
+      if (state.status !== 'signing-in' && state.status !== 'submitting-email') await read();
     },
     login,
+    submitEmail,
     invalidate(expected = state) {
       if (expected !== state || state.status === 'error' || state.status === 'stale') return;
-      if (state.status === 'signing-in') {
-        // Aborting a sent POST cannot undo its cookies. Wait before allowing another context read.
-        loginInvalidated = true;
+      // Keep receipts after dispatch. A login may change cookies and needs a fresh, manual read.
+      if (state.status === 'email-complete') return;
+      if (state.status === 'signing-in' || state.status === 'submitting-email') {
+        writeInvalidated = true;
         return;
       }
       pendingRead?.abort();

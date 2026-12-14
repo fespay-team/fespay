@@ -21,7 +21,9 @@ export type AuthContext = ContextBase & (
 
 export type AuthIssueKind = 'network' | 'timeout' | 'context_unauthorized' | 'unauthorized' | 'forbidden'
   | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired'
-  | 'invalid_credentials' | 'login_forbidden' | 'login_context_invalid' | 'login_input_invalid' | 'login_unknown';
+  | 'invalid_credentials' | 'login_forbidden' | 'login_context_invalid' | 'login_input_invalid' | 'login_unknown'
+  | 'terms_changed' | 'update_required' | 'email_input_invalid' | 'email_context_invalid'
+  | 'link_invalid' | 'link_expired' | 'link_used' | 'verification_unknown' | 'email_request_unknown';
 
 export interface AuthIssue {
   kind: AuthIssueKind;
@@ -34,6 +36,8 @@ export interface AuthIssue {
 export type AuthState =
   | { status: 'loading' | 'stale'; checkingAnonymous?: true }
   | { status: 'signing-in' }
+  | { status: 'submitting-email'; action: EmailAction['kind'] }
+  | { status: 'email-complete'; action: EmailAction['kind']; completedAt: number }
   | { status: 'session-loading'; expiresAt: number }
   | { status: 'error'; issue: AuthIssue }
   | {
@@ -66,9 +70,15 @@ export type EmailLogin = (
   credentials: EmailCredentials, csrfToken: string, signal: AbortSignal,
 ) => Promise<LoginResult>;
 
+export type EmailAction =
+  | { kind: 'register'; displayName: string; email: string; password: string; accepted: boolean }
+  | { kind: 'resend'; email: string }
+  | { kind: 'verify'; token: string };
+
 export interface AuthAdapter {
   /** The adapter validates the wire response before resolving either read. */
   getContext(signal: AbortSignal): Promise<AuthContext>;
   getMySession(signal: AbortSignal, expected?: SessionIdentity): Promise<MySession>;
   loginEmail?: EmailLogin;
+  submitEmail?: (action: EmailAction, csrfToken: string, signal: AbortSignal) => Promise<void>;
 }

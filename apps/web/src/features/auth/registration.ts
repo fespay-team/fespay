@@ -1,0 +1,86 @@
+import { useEffect, useState } from 'react';
+import { clientRevision, readJsonResponse } from './authHttp';
+import { authIssue, rateLimitIssue } from './authIssues';
+import type { AuthIssue, EmailAction } from './contracts';
+import { hasOnlyKeys } from './responseChecks';
+import { isUtc } from './utcTime';
+
+export interface Registration {
+  termsUrl: string;
+  policy: 'checking' | 'available' | 'outdated' | { issue: AuthIssue; retry: () => Promise<void> };
+  submit: (input: Extract<EmailAction, { kind: 'register' }>) => Promise<void>;
+}
+
+export function termsLink(value?: string) {
+  if (!value || /[\s\\]/.test(value)) return;
+  if (/^\/[^/]/.test(value)) return value;
+  if (!value.startsWith('https://') || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (!url.username && !url.password) return url.href;
+}
+
+export function registrationPolicy(value: unknown): 'available' | 'outdated' | 'unavailable' {
+  if (!hasOnlyKeys(value, ['minimum_write_revision', 'current_revision', 'recovery_revision', 'recovery_operations', 'checked_at'])) {
+    return 'unavailable';
+  }
+  const { current_revision: current, minimum_write_revision: minimum, recovery_operations: operations } = value;
+  if (!Array.isArray(operations) || !operations.length || operations.length > 200
+    || new Set(operations).size !== operations.length
+    || !operations.every(name => typeof name === 'string' && /^[a-z][A-Za-z0-9]{0,99}$/.test(name))) {
+    return 'unavailable';
+  }
+  if (typeof minimum !== 'number' || !Number.isInteger(minimum) || minimum < 1
+    || typeof current !== 'number' || !Number.isInteger(current) || current < minimum || current > 2_147_483_647
+    || value.recovery_revision !== 1 || !isUtc(value.checked_at)) return 'unavailable';
+  return minimum > clientRevision ? 'outdated' : 'available';
+}
+
+// Keep the server's deadline even when the user switches tabs or comes back online.
+export function observeRegistrationPolicy(
+  publish: (policy: Registration['policy']) => void,
+  page: EventTarget & Pick<Document, 'visibilityState'> = document,
+  events: EventTarget = window,
+) {
+  let request: AbortController | undefined;
+  let retryAt = 0;
+  async function refresh() {
+    if (performance.now() < retryAt) return;
+    request?.abort();
+    publish('checking');
+    if (page.visibilityState !== 'visible') return;
+    const current = new AbortController();
+    request = current;
+    try {
+      const response = await fetch('/v1/client-policy', {
+        cache: 'no-store', credentials: 'omit', redirect: 'error',
+        signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (current.signal.aborted) return;
+      if (response.status === 429) {
+        const issue = rateLimitIssue(response.headers.get('Retry-After'));
+        retryAt = issue.retryAt ?? Infinity;
+        publish({ issue, retry: refresh });
+        return;
+      }
+      const result = response.status === 200 ? registrationPolicy(await readJsonResponse(response)) : 'unavailable';
+      if (current.signal.aborted) return;
+      publish(result === 'unavailable' ? { issue: authIssue('unavailable'), retry: refresh } : result);
+    } catch {
+      if (!current.signal.aborted) publish({ issue: authIssue('network'), retry: refresh });
+    }
+  }
+  void refresh();
+  page.addEventListener('visibilitychange', refresh);
+  events.addEventListener('online', refresh);
+  return () => {
+    request?.abort();
+    page.removeEventListener('visibilitychange', refresh);
+    events.removeEventListener('online', refresh);
+  };
+}
+
+export function useRegistrationPolicy(enabled: boolean) {
+  const [policy, setPolicy] = useState<Registration['policy']>('checking');
+  useEffect(() => enabled ? observeRegistrationPolicy(setPolicy) : undefined, [enabled]);
+  return policy;
+}

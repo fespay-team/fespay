@@ -1,5 +1,6 @@
 import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import type { EmailCredentials } from './contracts';
+import type { Registration } from './registration';
 import { validateAuthForm, type AuthFormErrors, type AuthFormMode, type AuthFormValues } from './formValidation';
 
 export type AuthDraft = Pick<AuthFormValues, 'displayName' | 'email'> & { mode: AuthFormMode };
@@ -8,10 +9,11 @@ export interface AuthFormProps {
   setDraft: Dispatch<SetStateAction<AuthDraft>>;
   actionsDisabled: boolean;
   onLogin?: (credentials: EmailCredentials) => Promise<void>;
+  registration?: Registration;
 }
 
-export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin }: AuthFormProps) {
-  const [errors, setErrors] = useState<AuthFormErrors>({});
+export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin, registration }: AuthFormProps) {
+  const [errors, setErrors] = useState<AuthFormErrors & { accepted?: string }>({});
   const [notice, setNotice] = useState('');
   const { mode } = draft;
 
@@ -39,9 +41,12 @@ export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin }: AuthF
     const displayName = input('displayName')?.value ?? '';
     setDraft({ mode, email, displayName });
     const nextErrors: typeof errors = validateAuthForm(mode, { displayName, email, password }, emailInput.validity.typeMismatch);
+    if (registration && !input('accepted')?.checked) {
+      nextErrors.accepted = '利用規約を確認して同意してください。';
+    }
     setErrors(nextErrors);
     setNotice('');
-    const firstInvalid = (['displayName', 'email', 'password'] as const).find(field => nextErrors[field]);
+    const firstInvalid = (['displayName', 'email', 'password', 'accepted'] as const).find(field => nextErrors[field]);
 
     if (firstInvalid) {
       input(firstInvalid)?.focus();
@@ -54,8 +59,18 @@ export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin }: AuthF
       return;
     }
 
+    if (mode === 'register' && registration) {
+      if (registration.policy !== 'available') return;
+      passwordInput.value = '';
+      void registration.submit({ kind: 'register', displayName, email, password, accepted: true });
+      return;
+    }
+
     setNotice(mode === 'login' ? 'ログイン機能は準備中です。' : '登録機能は準備中です。');
   }
 
-  return { errors, notice, change, submit, setNotice };
+  function clearConsentError() {
+    setErrors(current => ({ ...current, accepted: undefined }));
+  }
+  return { errors, notice, change, submit, setNotice, clearConsentError };
 }

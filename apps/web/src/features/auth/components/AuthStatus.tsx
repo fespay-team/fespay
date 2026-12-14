@@ -14,6 +14,18 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
   let content: ReactNode;
   let action: string | undefined;
   switch (state.status) {
+    case 'submitting-email':
+      content = <AuthNotice title={state.action === 'verify' ? 'メールアドレスを確認しています' : 'お申し込みを受け付けています'} />;
+      break;
+    case 'email-complete':
+      return (
+        <section className="auth-state">
+          <h1>メールをご確認ください</h1>
+          <p>確認が必要なアドレスにメールをお送りします。24時間以内にメールのリンクを開いてください。</p>
+          <p>すでに確認済みの方は、そのままログインできます。</p>
+          <a className="auth-button" href="/">ログイン画面へ</a>
+        </section>
+      );
     case 'signing-in':
       content = <AuthNotice title="ログイン情報を確認しています" />;
       break;

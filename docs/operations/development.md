@@ -17,7 +17,9 @@ npm run dev
 
 setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。
 
-通常入口の[認証画面](../../apps/web/src/features/auth/README.md)では、メール確認済みの既存利用者がログインできる。通常の成功時は本人情報、追加認証が必要な場合は待機案内を表示する。期限は内部で判定し、利用者には必要に応じて「続ける」「ログインし直す」を案内する。登録フォームは入力プレビューのまま。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
+通常入口の[認証画面](../../apps/web/src/features/auth/README.md)では、メール確認済みの既存利用者がログインできる。通常の成功時は本人情報、追加認証が必要な場合は待機案内を表示する。期限は内部で判定し、利用者には必要に応じて「続ける」「ログインし直す」を案内する。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
+
+登録を有効にするには、Webの開発サーバー起動時またはビルド時に `VITE_REGISTRATION_TERMS_URL` に第1版の規約掲載先を指定する。同一サイトの `/` から始まるパス、または認証情報を含まないHTTPS URLを使う。未設定・形式不正の場合は入力プレビューになる。登録には規約同意と `GET /v1/client-policy` による画面の互換性確認が必要。
 
 `http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
 

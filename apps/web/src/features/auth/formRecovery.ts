@@ -11,7 +11,9 @@ export function isSubmitKey(event: Pick<KeyboardEvent, 'key' | 'isComposing' | '
 export function formViewFor(state: AuthState): FormView {
   switch (state.status) {
     case 'signing-in':
+    case 'submitting-email':
       return 'draft-only';
+    case 'email-complete':
     case 'session-loading':
       return 'discard';
     case 'ready':
@@ -29,6 +31,8 @@ export function formViewFor(state: AuthState): FormView {
         case 'login_input_invalid':
         case 'login_context_invalid':
         case 'login_unknown':
+        case 'email_context_invalid':
+        case 'email_input_invalid':
           return 'draft-only';
         default:
           return 'discard';
