@@ -39,7 +39,7 @@ test('current account, event, shop and permission restrict display independently
   assert.ok(!managementNavigation(auditOnly, eventIds[0], null).some(item => item.id === 'M10'));
   assert.deepEqual(nav('revoked'), ['context']);
   assert.equal(canDisplayPermission({ ...authority('cashier'), accountId: 'another-account' }, eventIds[0], shopIds[0], 'CREATE_PAYMENT_REQUEST'), false);
-  assert.ok(managementNavigation(authority('owner'), eventIds[0], shopIds[0]).filter(item => item.available).every(item => ['context', 'M01', 'M02', 'M03'].includes(item.id)));
+  assert.ok(managementNavigation(authority('owner'), eventIds[0], shopIds[0]).filter(item => item.available).every(item => ['context', 'M01', 'M02', 'M03', 'M04'].includes(item.id)));
 });
 test('event change clears shop immediately and shop validation rejects cross-event IDs', () => {
   assert.deepEqual(changeEvent(eventIds[1]), { eventId: eventIds[1], shopId: null });

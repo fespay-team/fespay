@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
 import type { ContactDraft, WindowDraft } from '../settingsModel';
 
-export function SettingsField({ prefix, field, label, value, onChange, errors, type = 'text', multiline = false, help }: {
+export function SettingsField({ prefix, field, label, value, onChange, errors, type = 'text', multiline = false, help, autoComplete, inputMode }: {
   prefix: string; field: string; label: string; value: string; onChange: (value: string) => void; errors: Record<string, string>;
   type?: 'text' | 'email' | 'url' | 'password' | 'datetime-local'; multiline?: boolean; help?: string;
+  autoComplete?: string; inputMode?: 'numeric' | 'text';
 }) {
   if (type === 'datetime-local') help = `${help ? `${help} ` : ''}日本時間の入力値：${value ? value.replace('T', ' ') : '未指定'}。入力形式は年-月-日 時:分:秒です。`;
   const id = `${prefix}-${field.replaceAll('.', '-')}`, error = errors[field];
@@ -11,7 +12,7 @@ export function SettingsField({ prefix, field, label, value, onChange, errors, t
     'aria-describedby': [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined,
     onChange: (e: { target: { value: string } }) => onChange(e.target.value) };
   return <div className="mg-field"><label htmlFor={id}>{label}</label>
-    {multiline ? <textarea {...common} rows={4} /> : <input {...common} type={type} step={type === 'datetime-local' ? 0.001 : undefined} autoComplete={type === 'password' ? 'new-password' : undefined} />}
+    {multiline ? <textarea {...common} rows={4} autoComplete={autoComplete} /> : <input {...common} type={type} inputMode={inputMode} step={type === 'datetime-local' ? 0.001 : undefined} autoComplete={autoComplete ?? (type === 'password' ? 'new-password' : undefined)} />}
     {help && <p id={`${id}-help`} className="mg-note">{help}</p>}
     {error && <p id={`${id}-error`} className="mg-field-error">入力エラー：{error}</p>}
   </div>;

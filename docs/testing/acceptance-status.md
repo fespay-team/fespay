@@ -19,24 +19,17 @@
 | AT-007 | SEC-02 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [部分検証](auth-session-adapter.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-008 | JOIN-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-009 | JOIN-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） |
 | AT-011 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-012 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-013 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-014 | STF-01/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-015 | STF-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-016 | STF-02/ROL-06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-017 | EVT-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)の隔離PostgreSQL統合試験で掲載/非掲載×公開案内/非公開案内のfixture検索、PASSWORD参加方式の掲載、非掲載除外、owner/匿名/owner外の詳細認可を確認。前回修正でカーソル束縛・30分期限、版分離、UTC日時、ownerセッション更新も確認。今回の隔離試験では、通常実行経路の版付き共通参加条件v1で`createEvent`の201、DRAFT/非掲載/公開参加初期状態、一覧除外、冪等再送・内容違い拒否、版不一致、同意false拒否を確認。隔離統合試験35/35成功、実応答98件をOpenAPI/JSON Schemaと必須ヘッダーに照合。四状態すべての作成、本人一覧維持、正式な設計採択、全受入条件は未確認。以前の[CI #47011047725](https://github.com/fespay-team/fespay/actions/runs/47011047725)と[CI #47017196987](https://github.com/fespay-team/fespay/actions/runs/47017196987)は今回変更前の証跡であり、今回の結果はローカル検証。AT全体は未実施。 |
-| AT-018 | EVT-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)の隔離PostgreSQL統合試験で掲載変更後の一覧反映、非掲載除外を確認。今回の作成試験でDRAFT/非掲載イベントが一覧から除外されること、設定変更後に公開案内と一覧の条件版・公開設定版が更新されることを確認（統合試験35/35成功、実応答98件を契約照合）。掲載解除handler、公開キャッシュ60秒以内、残高・注文不変、全条件は未確認。過去CIは今回変更前、今回の結果はローカル検証。AT全体は未実施。 |
-| AT-019 | EVT-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[隔離PostgreSQL統合試験](../../apps/api/test/integration.test.ts#L200)で`getEventSettings`、実ownerセッションによる更新、設定版と条件版の分離、旧ポリシー保持、同一キー再送、異内容キー競合、古い版拒否、非ownerの拒否、期限切れMFA拒否とセッション延長なし、初回チャージ後の期間短縮拒否、公開案内・一覧への反映、作成/ポリシー/設定/冪等性/監査書込み失敗時のrollbackと冪等再試行を確認。通常経路の共通条件v1による作成も確認（統合試験35/35成功、イベントAPI実応答98件を契約照合）。[金銭条件履歴の横断試験](../../apps/api/test/financial-policy-acceptance.test.ts)では設定更新先行・チャージ確定先行の両方を実ハンドラと隔離PostgreSQLで実行した。期限延長後と再変更後にも、取引Aは版1・18時、取引Bは版2・20時（日本時間）を参照し、同一キー再送後も残高は計1,000円、台帳は各2行。初回チャージ後の払戻し無効化・期間短縮・失効の新設と、設定APIでの既存失効日の前倒しを拒否。サーバー時刻の全境界と既存返金請求の保護は未確認。 |
-| AT-020 | CFG-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[隔離PostgreSQL統合試験](../../apps/api/test/integration.test.ts#L200)で機能ポリシー8項目の取得、商品禁止と在庫必須の矛盾拒否、正常更新応答をOpenAPI/JSON Schemaと照合（実応答98件、統合試験35/35成功）。実決済とモバイル注文の拒否、全既存店舗・停止状態との依存検証は未確認。AT全体は未実施。 |
-| AT-021 | CFG-03/04 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-022 | MNY-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-023 | MNY-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-024 | MNY-02/WAL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-025 | CHG-01/02 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-026 | CHG-02/TX-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-027 | CHG-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-017 | EVT-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)で掲載/非掲載・公開/非公開案内、カーソル、日時、owner認可を確認。PR #52の隔離PostgreSQL試験ではcreateEvent、DRAFT初期状態、一覧除外、冪等再送・内容違い拒否、参加条件版・同意検証を確認。最新リモートのイベントAPI応答と認可の追加確認、PR #50由来の一覧・詳細条件も照合。過去CI [#47011047725](https://github.com/fespay-team/fespay/actions/runs/47011047725)・[#47017196987](https://github.com/fespay-team/fespay/actions/runs/47017196987)はそれぞれ当時点の証跡。本人一覧維持、掲載解除、全条件・全体判定は未実施。 |
+| AT-018 | EVT-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[PR #50](https://github.com/fespay-team/fespay/pull/50)およびPR #52の隔離PostgreSQL試験で、掲載状態の一覧反映、非掲載/DRAFT除外、公開案内更新を確認。過去CI [#47011047725](https://github.com/fespay-team/fespay/actions/runs/47011047725)・[#47017196987](https://github.com/fespay-team/fespay/actions/runs/47017196987)は今回の最新リモート検証とは別の証跡。公開キャッシュ期限、残高・注文不変、全条件・全体判定は未実施。 |
+| AT-019 | EVT-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[隔離PostgreSQL統合試験](../../apps/api/test/integration.test.ts#L200)で設定取得・owner更新、版分離、冪等性、競合拒否、初回チャージ後の保護、履歴保存・rollbackを確認。migration 0010を含む最新リモート統合試験は53/53成功。金銭条件履歴の横断試験[financial-policy-acceptance.test.ts](../../apps/api/test/financial-policy-acceptance.test.ts)はチャージAPI未搭載のためPOST /chargesが404となり、台帳との連携は未確認。M04の証跡は[再レビュー報告](reports/2026-12-07-management-charge-rereview.md)を参照。全条件・全体判定は未実施。 |
+| AT-020 | CFG-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | 部分検証：[隔離PostgreSQL統合試験](../../apps/api/test/integration.test.ts#L200)で設定取得、機能ポリシー、競合拒否、OpenAPI/JSON Schema照合を確認。複数店舗の依存拒否については店舗ResourceId等の詳細応答と状態不変を追加確認対象とする。M04の証跡は[再レビュー報告](reports/2026-12-07-management-charge-rereview.md)を参照。実決済・注文との全依存、全条件・全体判定は未実施。 |
 | AT-028 | CHG-05/06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-029 | PAY-B01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-030 | PAY-B03/04 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
@@ -45,9 +38,9 @@
 | AT-033 | PAY-C01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-034 | TX-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-035 | TX-04/WAL-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-036 | TX-04/06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-037 | TX-05/NET-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-038 | TX-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-036 | TX-04/06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) |
+| AT-037 | TX-05/NET-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) / [M04の429・復帰再送の部分検証](reports/2026-12-07-management-charge-retry-recovery.md) |
+| AT-038 | TX-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) / [M04の429・復帰再送の部分検証](reports/2026-12-07-management-charge-retry-recovery.md) |
 | AT-039 | TRF-01/02/03 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-040 | TRF-01/06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-041 | TRF-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
@@ -68,10 +61,10 @@
 | AT-056 | RPT-02/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-057 | RPT-03/04 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-058 | DAT-01/ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-059 | SEC-07/10 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [部分検証](auth-session-adapter.md) / [認証画面基盤](auth-ui-foundation.md)（生エラー/秘密の非表示等。全条件未完了） / [認証の実施結果](reports/2026-12-07-account-auth.md) |
+| AT-059 | SEC-07/10 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [部分検証](auth-session-adapter.md) / [認証画面基盤](auth-ui-foundation.md)（生エラー/秘密の非表示等。全条件未完了） / [認証の実施結果](reports/2026-12-07-account-auth.md) / [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) |
 | AT-060 | SEC-08/PERF-11 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-061 | SEC-09 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-062 | PWA-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
+| AT-062 | PWA-01/02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [429・保存競合の再検証](reports/2026-12-03-management-charge-concurrency.md) / [M04レビュー3件の部分検証](reports/2026-12-07-management-charge-review.md) / [M04再レビュー6件の部分検証](reports/2026-12-07-management-charge-rereview.md) / [M04の429・復帰再送の部分検証](reports/2026-12-07-management-charge-retry-recovery.md) |
 | AT-063 | PRV-03/05 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [部分検証](auth-session-adapter.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-064 | OPS-02/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-065 | OPS-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |

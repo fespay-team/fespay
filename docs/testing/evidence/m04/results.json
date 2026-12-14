@@ -1,0 +1,69 @@
+{
+  "evidence": [
+    {
+      "case": "normal-1280",
+      "keyboard": true,
+      "navigationLocked": true,
+      "noApiHttp": true,
+      "m02m03Navigation": true
+    },
+    {
+      "case": "lost-response-320",
+      "noNewKeyOnRecovery": true,
+      "exactLargeAmount": true,
+      "width": {
+        "viewport": 320,
+        "document": 305
+      },
+      "text200percent": true
+    },
+    {
+      "case": "native-429-30seconds",
+      "waitedMs": 30198,
+      "noAutomaticPost": true,
+      "originalKey": true
+    },
+    {
+      "case": "hard-reload",
+      "originalKeyRetained": true,
+      "noAutomaticPost": true,
+      "fixtureServerResetGivesUnknown": true
+    },
+    {
+      "case": "two-native-tabs",
+      "secondMutationBlocked": true,
+      "lockReleasedOnlyAfterResolution": true
+    },
+    {
+      "case": "source-tab-closed",
+      "originalKeyDurable": true,
+      "noReplacementPost": true,
+      "releaseNeverMeansNoncommit": true
+    },
+    {
+      "case": "qr-input-and-amount",
+      "urlNeverOpened": true,
+      "numericKeyboard": true,
+      "noAutocomplete": true,
+      "expiryAdvisory": true,
+      "invalidAmountNoPost": true
+    },
+    {
+      "case": "202-worker-GET-only-recovery",
+      "noAutomaticPost": true,
+      "twoOriginalKeysOnly": true
+    },
+    {
+      "case": "cash-during-MFA-offline-revocation",
+      "mutationsStopped": true,
+      "personalDataHidden": true,
+      "cashRetained": true,
+      "canonicalReadRequired": true
+    },
+    {
+      "case": "rejected-unreceived-acknowledgement",
+      "explicitOnly": true,
+      "noReplacementPost": true
+    }
+  ]
+}
