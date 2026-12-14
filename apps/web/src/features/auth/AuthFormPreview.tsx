@@ -6,10 +6,11 @@ import type { AuthDraft } from './useAuthForm';
 interface Props {
   view?: Exclude<FormView, 'discard'>;
   recheck?: () => Promise<void>;
+  loginRequired?: boolean;
 }
 
 /** The entry is a UI preview until the public authentication APIs are connected. */
-export function AuthFormPreview({ view = 'editing', recheck }: Props) {
+export function AuthFormPreview({ view = 'editing', recheck, loginRequired = false }: Props) {
   const [draft, setDraft] = useState<AuthDraft>({ mode: 'login', displayName: '', email: '' });
   // Unmount the password field and its local state on failure, not on an ordinary recheck.
   if (view === 'draft-only') return null;
@@ -35,6 +36,7 @@ export function AuthFormPreview({ view = 'editing', recheck }: Props) {
     >
       <div className="auth-heading">
         <h1 id="auth-title">{isLogin ? 'ログイン' : '新規登録'}</h1>
+        {isLogin && loginRequired && <p role="status">続けるには、もう一度ログインしてください。</p>}
         <p>入力確認用のプレビューです。入力内容は送信されません。</p>
       </div>
       <AuthForm key={draft.mode} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled} />

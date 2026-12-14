@@ -43,4 +43,11 @@ test('the preview clearly identifies unsent input and does not claim registratio
   assert.match(html, /aria-pressed="false"/);
   assert.doesNotMatch(html, /ログインできます|ログイン済みです|登録が完了|ログインが完了|auth-notice--success/);
   assert.doesNotMatch(html, /maxlength|localStorage|sessionStorage/i);
+  assert.doesNotMatch(html, /もう一度ログイン/);
+});
+
+test('the login form explains why the user is back after confirmed sign-out', () => {
+  const html = renderToStaticMarkup(createElement(AuthFormPreview, { loginRequired: true }));
+  assert.match(html, /role="status">続けるには、もう一度ログインしてください。/);
+  assert.match(html, /入力内容は送信されません/);
 });
