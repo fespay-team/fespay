@@ -23,7 +23,7 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
   const sameScope=(r:RegisterScope)=>r.actorId===scope.actorId&&r.eventId===scope.eventId&&r.shopId===scope.shopId&&r.registerId===scope.registerId;
   function publish(patch:Partial<RegisterState>={}) {const next={...state,...patch};state={...next,record,locked:!!record||next.records.length>0||active||!!next.storageError,busy:active};for(const l of listeners)l();options.changed?.();}
   function stored<T>(f:()=>T):T {try{return f();}catch(e){publish({storageError:'復帰記録を確認・保存できません。送信を停止しています。'});throw e;}}
-  function syncWaits(){for(const r of stored(()=>recovery.waits(scope.eventId)))if(!waits.has(r.id)){const seconds=Number(r.seconds);waits.set(r.id,seconds<=Math.floor((Number.MAX_SAFE_INTEGER-now())/1000)?now()+seconds*1000:Infinity);}for(const [id,end]of waits)if(now()>=end){stored(()=>recovery.clearWait(id));waits.delete(id);}const retryAt=waits.size?Math.max(...waits.values()):undefined;if(retryAt!==state.retryAt)publish({retryAt});return retryAt!==undefined;}
+  function syncWaits(){for(const r of stored(()=>recovery.waits(scope.eventId)))if(!waits.has(r.id)){const seconds=Number(r.seconds);waits.set(r.id,seconds<=Math.floor((Number.MAX_SAFE_INTEGER-now())/1000)?now()+seconds*1000:Infinity);}for(const [id,end]of waits)if(now()>=end){stored(()=>recovery.clearWait(id));waits.delete(id);}const retryAt=waits.size?Math.max(...waits.values()):undefined;if(retryAt!==state.retryAt)publish({retryAt,retryAllowed:false});return retryAt!==undefined;}
   function permitted(mutation=false,newPayment=mutation){
     if(syncWaits()||state.storageError||!foreground()||!options.access().online)return false;
     if(mutation&&(stored(()=>recovery.records()).some(r=>!record||r.id!==record.id)||record&&!stored(()=>recovery.matches(record!))))return false;
@@ -33,7 +33,7 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
   }
   function observeWait(e:unknown){if(e instanceof ManagementReadError&&e.status===429&&!observed429.has(e)){observed429.add(e);const seconds=e.retryAfter&&/^\d+$/.test(e.retryAfter)?e.retryAfter:'5';stored(()=>recovery.addWait(scope.eventId,seconds));syncWaits();}}
   function fail(e:unknown){
-    if(record)publish({validated:false});
+    if(record)publish({validated:false,retryAllowed:false});
     const denied=e instanceof ManagementReadError&&[401,403].includes(e.status);
     observeWait(e);
     if(denied){epoch++;publish({validated:false,preview:undefined,request:undefined,transaction:undefined,requests:[],history:[],token:'',reviewed:false});}
@@ -91,18 +91,30 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
     }
     if(current(ticket)){publish({validated:true});return true;}
   }
+  function limitedOriginal() {
+    return !!record && sameScope(record) && !!attempt?.rateLimited &&
+      attempt.key===record.key && attempt.operation===record.operation &&
+      !pendingObserved && !record.pendingObserved;
+  }
+  function retryableTarget() {
+    if(!attempt || !record || !limitedOriginal() || state.commandStatus!=='UNKNOWN')return false;
+    if(attempt.operation==='createPaymentRequest')return !record.requestId;
+    return state.request?.status==='AWAITING_APPROVAL' && state.request.payment_request_id===record.requestId &&
+      (attempt.body as CancelPayment).expected_version===state.request.version;
+  }
   async function confirm(ticket:number,held=false){
     evidence=undefined;
     if(!record||!permitted())return;
     const original=record;let requestId=record.requestId, resolvedCreateId:string|undefined;
     if(record.key){
       const r=verifyResult(await adapter.getMyTransactionResultByKey(scope.eventId,record.operation,record.key),scope);
-      if(!current(ticket)||record!==original||!permitted())return;
-      if(!r||!Number.isFinite(Date.parse(r.checked_at))||!['SUCCEEDED','REJECTED','PENDING','UNKNOWN'].includes(r.status))throw new Error('要求結果の応答が不正です。');
-      publish({commandStatus:r.status});
-      if(r.status==='PENDING')pendingObserved=true;
+      // A concurrent 429 can pause GETs, but cannot erase acceptance of the same command.
+      if(r.status==='PENDING' && record===original)pendingObserved=true;
+      if(!current(ticket)||record!==original)return;
+      // Persist verified acceptance before the shared wait can pause this tab's reads.
       if(pendingObserved&&!record.pendingObserved&&stored(()=>recovery.matches(record!)))await updateRecord({pendingObserved:true},ticket,held);
-      if(!current(ticket))return;
+      if(!current(ticket)||!permitted())return;
+      publish({commandStatus:r.status});
       if(r.status==='SUCCEEDED'){
         if(!r.resource||r.resource.resource_type!=='payment_request'||!uuid(r.resource.resource_id)||record.requestId&&record.requestId!==r.resource.resource_id)throw new Error('元要求の対象参照が不正です。');
         requestId=r.resource.resource_id;
@@ -118,7 +130,14 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       const resource = await adapter.getPaymentRequest(scope.eventId,requestId);
       if (!current(ticket) || !await apply(resource,ticket,held)) return;
     }
-    if(current(ticket)){evidence={identity:identity(record!),ticket,status:state.commandStatus,resolvedCreateId};publish({validated:true,retryAllowed:!!attempt?.rateLimited&&!pendingObserved&&!record?.pendingObserved&&state.commandStatus==='UNKNOWN'&&!syncWaits()&&stored(()=>recovery.matches(record!))});}
+    // Recheck access after the last asynchronous read while holding the mutation lock.
+    if(held && state.commandStatus==='UNKNOWN' && limitedOriginal() && !await fetchContext(ticket))return;
+    if(!current(ticket)||!permitted())return;
+    if(state.commandStatus==='UNKNOWN' && limitedOriginal() && !stored(()=>recovery.matches(record!)))return;
+    evidence={identity:identity(record),ticket,status:state.commandStatus,resolvedCreateId};
+    const retryAllowed=retryableTarget() && options.access().currentRevision &&
+      !contextProblem(state.context!,scope,record.operation==='createPaymentRequest');
+    publish({validated:true,retryAllowed});
   }
   function schedule(){clearTimeout(timer);if(!subscribed||options.poll===false)return;
     const waiting=state.request?.status==='AWAITING_APPROVAL';
@@ -135,8 +154,11 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       if(record)await confirm(ticket,true);
       if(!current(ticket)||!permitted(true,operation==='createPaymentRequest'))return;
       const others=stored(()=>recovery.records()).filter(r=>r.id!==record?.id);if(others.length)throw new Error('別タブに未確認会計があります。元の記録を確認してください。');
-      if(retry){if(!attempt||!record||!attempt.rateLimited||pendingObserved||record.pendingObserved||state.commandStatus!=='UNKNOWN'||!state.retryAllowed||evidence?.ticket!==ticket||evidence.identity!==identity(record)||canonical(body)!==attempt.hash||attempt.key!==record.key||attempt.operation!==record.operation||!recovery.matches(record))throw new Error('元の固定本文・キーを確認できません。');if(operation==='cancelPaymentRequest'&&(state.request?.status!=='AWAITING_APPROVAL'||(body as CancelPayment).expected_version!==state.request.version))return;}
-      else{
+      if(retry){
+        if(!attempt || !record || !state.retryAllowed || !retryableTarget() ||
+          evidence?.ticket!==ticket || evidence.identity!==identity(record) ||
+          canonical(body)!==attempt.hash || !recovery.matches(record))return;
+      }else{
         if(operation==='cancelPaymentRequest'&&(!cancelReady()||(body as CancelPayment).expected_version!==state.request?.version)){publish({validated:false,message:'会計状態が変わりました。取消は送信していません。正本を再確認してください。'});return;}
         if(operation==='createPaymentRequest'&&(record||!state.preview||!state.reviewed||state.token!==(body as CreateAmountPayment).payer_token||state.amount!==(body as CreateAmountPayment).amount))return;
         const key=crypto.randomUUID();attempt={operation,body:structuredClone(body),key,hash:canonical(body),payerId:operation==='createPaymentRequest'?state.preview!.subject.account_id:undefined,rateLimited:false};
@@ -150,7 +172,11 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       let timedOut=false;
       const outcome=request.then(data=>({data}),async error=>{
         observeWait(error);
-        if(error instanceof ManagementReadError&&error.status===202&&attempt===a&&record&&continuesCommand(submitted,record)){
+        // Waits are shared. Only the original in-memory command can acquire retry eligibility.
+        if(!(error instanceof ManagementReadError) || attempt!==a || !record ||
+          !continuesCommand(submitted,record) || !sameScope(record))return {error};
+        if(error.status===429 && stored(()=>recovery.matches(record!)))a.rateLimited=true;
+        if(error.status===202){
           // Block a retry immediately, including while waiting for the journal lock.
           pendingObserved=true;
           publish({retryAllowed:false});
@@ -163,7 +189,7 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
       try{
         const result=await Promise.race([outcome,new Promise<{error:Error}>(resolve=>{timeout=setTimeout(()=>{timedOut=true;resolve({error:new Error('10秒未応答')});},10000);})]);
         if(!current(ticket))return;
-        if('error'in result){if(result.error instanceof ManagementReadError&&result.error.status===429)a.rateLimited=true;if(result.error instanceof ManagementReadError&&result.error.status===202)publish({commandStatus:'PENDING'});throw result.error;}
+        if('error'in result){if(result.error instanceof ManagementReadError&&result.error.status===202)publish({commandStatus:'PENDING'});throw result.error;}
         publish({commandStatus:'SUCCEEDED'});await apply(result.data,ticket,true);if(current(ticket)&&record)evidence={identity:identity(record),ticket,status:'SUCCEEDED'};
       }finally{clearTimeout(timeout);}
     });
@@ -178,7 +204,12 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
     async resolve(){if(active||record||!state.token||!positiveMoney(state.amount)||!permitted(true))return;const token=state.token;await flight(async ticket=>{const value=verifyPreview(await adapter.resolveQrToken({event_id:scope.eventId,purpose:'PAYMENT_B',token}),scope);if(current(ticket)&&permitted(true))publish({preview:value,reviewed:false,message:'対象者・店舗・金額を確認してください。'});});},
     async create(){if(active||record||!state.preview||!state.reviewed||!positiveMoney(state.amount)||!permitted(true))return;const body:CreateAmountPayment={shop_id:scope.shopId,register_id:scope.registerId,mode:'B',basis:'AMOUNT',amount:state.amount,payer_token:state.token};await flight(ticket=>send('createPaymentRequest',body,ticket));},
     async cancel(reason:string){if(active||!cancelReady()||!reason.trim()||reason.length>1000||!permitted(true,false))return;const body:CancelPayment={expected_version:state.request!.version,reason};await flight(ticket=>send('cancelPaymentRequest',body,ticket));},
-    async retryOriginal(){if(active||!attempt?.rateLimited||pendingObserved||record?.pendingObserved||!state.retryAllowed||state.commandStatus!=='UNKNOWN'||!permitted(true,attempt.operation==='createPaymentRequest'))return;if(attempt.operation==='cancelPaymentRequest'&&(state.request?.status!=='AWAITING_APPROVAL'||(attempt.body as CancelPayment).expected_version!==state.request.version))return;const original=attempt;await flight(ticket=>send(original.operation,original.body,ticket,true));},
+    async retryOriginal(){
+      if(active || !attempt || !state.retryAllowed || !retryableTarget() ||
+        !permitted(true,attempt.operation==='createPaymentRequest'))return;
+      const original=attempt;
+      await flight(ticket=>send(original.operation,original.body,ticket,true));
+    },
     async refresh(invalidate=true){if(invalidate){epoch++;publish({validated:false,reviewed:false,retryAllowed:false});}if(active){queuedRefresh=true;return;}await flight(async ticket=>{syncRecords();if(!await fetchContext(ticket))return;if(record)await confirm(ticket);else publish({message:'現在の会計資格を確認しました。'});});},
     invalidate(){epoch++;publish({validated:false,preview:undefined,reviewed:false,retryAllowed:false,...(!options.access().authenticated?{request:undefined,transaction:undefined,requests:[],history:[],token:''}:{}),message:'復帰後の現在資格と正本を確認しています。'});clearTimeout(timer);},
     async list(){if(active||!permitted())return;await flight(async ticket=>{
@@ -197,7 +228,8 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
         if(!current(ticket)||record!==expected||!await fetchContext(ticket)||!current(ticket)||!permitted()||!stored(()=>recovery.matches(expected!)))return;
         await confirm(ticket,true);
         if(!current(ticket)||!permitted()||!confirmedEnd(ticket))return;
-        stored(()=>recovery.finish(record!,evidence?.resolvedCreateId));epoch++;
+        const cancelResult=evidence?.status==='UNKNOWN' ? 'UNKNOWN' : undefined;
+        stored(()=>recovery.finish(record!,evidence?.resolvedCreateId,cancelResult));epoch++;
         clearLocalRecord(stored(()=>recovery.records()),'次の会計を入力できます。');
       });
     });},
@@ -205,7 +237,11 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
   };
   function confirmedEnd(ticket:number) {
     if(!record||evidence?.ticket!==ticket||evidence.identity!==identity(record))return false;
-    if(record.key && evidence.status!=='REJECTED' && evidence.status!=='SUCCEEDED')return false;
+    if(record.key && evidence.status!=='REJECTED' && evidence.status!=='SUCCEEDED'){
+      // A verified payment is irreversible even if the rate-limited cancellation is still UNKNOWN.
+      if(evidence.status!=='UNKNOWN' || record.operation!=='cancelPaymentRequest' || !limitedOriginal() ||
+        !state.validated || state.retryAt!==undefined || state.request?.status!=='SUCCEEDED')return false;
+    }
     if(!record.requestId)return record.operation==='createPaymentRequest' && evidence.status==='REJECTED';
     return state.request?.payment_request_id===record.requestId && terminal(state.request) &&
       (state.request.status!=='SUCCEEDED'||!!state.transaction && state.transaction.transaction_id===state.request.transaction_id);

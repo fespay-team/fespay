@@ -1,0 +1,251 @@
+{
+  "date": "2026-12-14 JST",
+  "branch": "feature/30-register-payment-b-fixture",
+  "base": "d4b891551a35a0137cce8c6098be5a2e533d7188",
+  "originMainLocalRef": "3a93a6c8ddaa0a924ef32a093b18c7cb43179dba",
+  "target": "working tree",
+  "environment": {
+    "os": "WSL2 Ubuntu 26.04.1 LTS",
+    "node": "v24.21.0",
+    "npm": "11.19.0",
+    "chrome": "Windows headless 159.0.8154.58"
+  },
+  "before": {
+    "management": {
+      "tests": 650,
+      "pass": 650,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "r4r5": {
+      "tests": 13,
+      "pass": 11,
+      "fail": 2,
+      "cancelled": 0,
+      "skipped": 0,
+      "failures": [
+        "R4 paid request after cancellation 429 can finish with its original cancellation receipt and no retry",
+        "R5 late initial POST 429 permits one explicit same-body same-key retry only after fresh UNKNOWN"
+      ]
+    },
+    "includingReproductions": {
+      "tests": 663,
+      "pass": 661,
+      "fail": 2,
+      "cancelled": 0,
+      "skipped": 0,
+      "failures": [
+        "R4 paid request after cancellation 429 can finish with its original cancellation receipt and no retry",
+        "R5 late initial POST 429 permits one explicit same-body same-key retry only after fresh UNKNOWN"
+      ]
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "failedChromeAssertions": {
+      "r4": {
+        "browser": "Chrome/159.0.8154.58",
+        "remaining": 29935.200000000186,
+        "elapsed": 30054,
+        "before": {
+          "phase": "succeeded",
+          "payment": "SUCCEEDED",
+          "transactionMatches": true,
+          "count": 1,
+          "operation": "cancelPaymentRequest",
+          "sameCancelKey": true,
+          "status": "UNKNOWN",
+          "locked": true,
+          "retryAllowed": true,
+          "retryEnabled": true,
+          "nextDisabled": true,
+          "canNext": false,
+          "writes": 1
+        },
+        "after": {
+          "phase": "succeeded",
+          "payment": "SUCCEEDED",
+          "transactionMatches": true,
+          "count": 1,
+          "operation": "cancelPaymentRequest",
+          "sameCancelKey": true,
+          "status": "UNKNOWN",
+          "locked": true,
+          "retryAllowed": true,
+          "retryEnabled": true,
+          "nextDisabled": true,
+          "canNext": false,
+          "writes": 1
+        },
+        "errors": 0,
+        "api": 0
+      },
+      "r5": {
+        "browser": "Chrome/159.0.8154.58",
+        "snapshot": {
+          "timeoutTo429Ms": 10044.700000000186,
+          "waitedMs": 30025.200000000186,
+          "lookups": 1,
+          "sameKey": true,
+          "status": "UNKNOWN",
+          "validated": true,
+          "locked": true,
+          "retryAllowed": false,
+          "retryVisible": false,
+          "posts": 1
+        },
+        "after": 1,
+        "errors": 0,
+        "api": 0
+      }
+    },
+    "m05ChromeCases": 29,
+    "m04ChromeCases": 24
+  },
+  "iterations": {
+    "initialFix": {
+      "tests": 13,
+      "pass": 13,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "concurrencyBefore": {
+      "tests": 20,
+      "pass": 17,
+      "fail": 3,
+      "cancelled": 0,
+      "skipped": 0,
+      "failures": [
+        "R5 a PENDING lookup crossing a late POST 429 still blocks the next UNKNOWN",
+        "R4 final transaction read cannot close the payment after a change to grant",
+        "R5 a grant revoked during the final UNKNOWN lookup prevents the retry POST"
+      ]
+    },
+    "concurrencyAfter": {
+      "tests": 20,
+      "pass": 20,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "peerPendingBefore": {
+      "tests": 32,
+      "pass": 31,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "failures": [
+        "R5 a peer observing PENDING during a shared 429 blocks the sender before the peer refreshes again"
+      ]
+    },
+    "peerPendingAfter": {
+      "tests": 32,
+      "pass": 32,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    }
+  },
+  "after": {
+    "r4r5": {
+      "tests": 32,
+      "pass": 32,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "management": {
+      "tests": 682,
+      "pass": 682,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "typecheckExit": 0,
+    "buildExit": 0,
+    "buildIsolation": {
+      "files": [
+        "index.html",
+        "assets/index-B03ex5M_.css",
+        "assets/index-CKpfG5KQ.js"
+      ],
+      "excludedMarkers": [
+        "fespay:m05:",
+        "fespay:m04:",
+        "mg-register",
+        "mg-reception",
+        "management-demo.html",
+        "auth-demo.html",
+        "スマホレジ",
+        "DEMO店舗の緊急停止を解除"
+      ],
+      "formalAuthEntry": true,
+      "demoContainsM04AndM05": true
+    },
+    "m05Chrome": {
+      "cases": 31,
+      "priorCasesRetained": 29,
+      "demoPageV1Requests": 0,
+      "consoleErrorsAndExceptions": 0
+    },
+    "m04Chrome": {
+      "cases": 24,
+      "priorCasesRetained": 24,
+      "demoPageV1Requests": 0,
+      "consoleErrorsAndExceptions": 0
+    },
+    "diffCheckExit": 0
+  },
+  "authDiagnostic": {
+    "phase1Source": "unattributed",
+    "controlDocument": "/",
+    "endpoint": "GET /v1/auth/context",
+    "failedProxyRequests": 2,
+    "error": "ECONNREFUSED 127.0.0.1:1",
+    "exampleStack": [
+      [
+        "getContext",
+        "/src/features/auth/api.ts"
+      ],
+      [
+        "refresh",
+        "/src/features/auth/controller.ts"
+      ],
+      [
+        "observeAuth",
+        "/src/features/auth/useAuth.ts"
+      ],
+      [
+        "",
+        "/src/features/auth/useAuth.ts"
+      ]
+    ]
+  }
+}

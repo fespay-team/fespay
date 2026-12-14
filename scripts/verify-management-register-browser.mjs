@@ -30,6 +30,119 @@ async function page(actor='owner'){const target=await(await fetch(`http://127.0.
 async function prepare(p,amount='1000'){await p.click('DEMO店舗の緊急停止を解除');await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','stop released');await p.evaluate(`document.querySelector('.mg-register-qa').open=true`);await p.click('来場者fixtureからB tokenを受け取る');await p.fill('#register-amount',amount);await p.click('B支払tokenを照合');await p.wait('!!qa.c.getSnapshot().preview','payer preview');await p.evaluate(`document.querySelector('#register-reviewed').focus()`);await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' '});await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space'});await p.wait('qa.c.getSnapshot().reviewed','keyboard review');}
 async function create(p){await p.click('本人へ支払要求を送る');await p.wait('!!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy','submitted');}
 const teamCase = process.env.FESPAY_REGISTER_TEAM_CASE;
+// Instrument the next cashier's fixture adapter and keep all request data inside this tab.
+async function observedCashier(delayCreate = false) {
+  const p = await page();
+  await p.evaluate(`(async()=>{
+    const {registerFailure}=await import('/src/features/management/register/fixture.ts');
+    const merchant=qa.server.merchant;
+    const run=window.qaPosts={creates:0,cancels:0,lookups:0};
+    qa.server.merchant=(...args)=>{
+      const adapter=merchant(...args);
+      const create=adapter.createPaymentRequest, cancel=adapter.cancelPaymentRequest;
+      const lookup=adapter.getMyTransactionResultByKey;
+      adapter.createPaymentRequest=async(...params)=>{
+        run.creates++;
+        if(run.creates===1){
+          run.original=JSON.stringify(params);
+          run.key=params[2];
+          run.start=performance.now();
+          if(${delayCreate})return new Promise((_,reject)=>{
+            run.deliver=()=>{
+              run.received=performance.now();
+              reject(registerFailure(429,'RATE_LIMITED','late','30'));
+            };
+          });
+        }else run.identical=run.original===JSON.stringify(params);
+        return create(...params);
+      };
+      adapter.cancelPaymentRequest=async(...params)=>{
+        run.cancels++;
+        run.cancelKey=params[3];
+        run.cancelStart=performance.now();
+        return cancel(...params);
+      };
+      adapter.getMyTransactionResultByKey=async(...params)=>{
+        run.lookups++;
+        run.lookupKey=params[2];
+        return lookup(...params);
+      };
+      return adapter;
+    };
+  })()`);
+  await p.select('#management-profile','cashier');
+  await p.wait("document.querySelector('#management-shop') && !document.querySelector('#management-shop').disabled",'cashier');
+  await p.select('#management-shop','00000002-0000-4000-8000-000000000001');
+  await p.click('スマホレジ');
+  await p.live();
+  await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','cashier ready');
+  return p;
+}
+
+async function teamRateLimits() {
+  const retry = '保持した同じ本文・キーで再送';
+  const next = '終端を再確認して次の会計へ';
+  if (!teamCase || teamCase === 'R4') {
+    const observer = await observedCashier();
+    const origin = await observedCashier();
+    await prepare(origin);
+    await create(origin);
+    await origin.select('#register-scenario','rate-limited');
+    await origin.wait('qa.c.canCancel()&&!qa.c.getSnapshot().busy','cancel ready');
+    await origin.fill('#register-reason','R4 fixture');
+    await origin.click('未成立会計を取り消す');
+    await origin.wait('!!qa.c.getSnapshot().retryAt&&!qa.c.getSnapshot().busy','cancel 429');
+    await origin.evaluate('window.cancelRecord=qa.c.getSnapshot().record');
+    await observer.wait("qa.c.getSnapshot().record?.operation==='cancelPaymentRequest'",'observer has cancel');
+    assert.ok(await origin.evaluate('cancelRecord.key===qaPosts.cancelKey&&cancelRecord.key!==qaPosts.key'));
+    await origin.click('別主体の来場者fixtureが承認');
+    assert.ok(await origin.evaluate('qa.server.inspect().transactions.length===1&&performance.now()<qa.c.getSnapshot().retryAt'));
+    await origin.wait("qa.c.getSnapshot().phase==='succeeded'&&!qa.c.getSnapshot().busy",'verified payment',36000);
+    const waitedMs = await origin.evaluate('performance.now()-qaPosts.cancelStart');
+    assert.ok(waitedMs>=30000);
+    assert.ok(await origin.evaluate(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&qaPosts.lookupKey===cancelRecord.key&&
+      qa.c.getSnapshot().transaction.transaction_id===qa.c.getSnapshot().request.transaction_id&&
+      !qa.c.getSnapshot().retryAllowed&&!${origin.button(retry)}&&!${origin.button(next)}.disabled`));
+    await origin.click(next);
+    await origin.wait("qa.c.getSnapshot().phase==='input'&&!qa.workspace.getSnapshot().locked",'next accounting');
+    await observer.wait("!qa.workspace.getSnapshot().locked&&!document.querySelector('#management-profile').disabled",'cancel receipt releases peer');
+    assert.ok(await origin.evaluate(`(()=>{
+      const r=JSON.parse(localStorage.getItem('fespay:m05:v1:'+cancelRecord.actorId+':record:'+cancelRecord.id));
+      return r.finishedAt>0 && r.cancelResult==='UNKNOWN' && Object.keys(cancelRecord).every(k=>r[k]===cancelRecord[k]);
+    })()`));
+    assert.ok(await origin.evaluate('qaPosts.creates===1&&qaPosts.cancels===1&&qa.server.inspect().transactions.length===1'));
+    assert.ok(await observer.evaluate('qaPosts.creates===0&&qaPosts.cancels===0&&!qa.c.getSnapshot().transaction'));
+    evidence.push({case:'team-R4-paid-after-cancel-429',waitedMs,cancelResult:'UNKNOWN',retainedReceipt:true,
+      retryHidden:true,creates:1,cancels:1,transactions:1,observerUnlocked:true,observerPosts:0});
+    await observer.close(true);
+    await origin.close();
+  }
+  if (!teamCase || teamCase === 'R5') {
+    const p = await observedCashier(true);
+    await prepare(p);
+    await p.click('本人へ支払要求を送る');
+    await p.wait("qaPosts.creates===1&&!qa.c.getSnapshot().busy&&qa.c.getSnapshot().phase==='checking'",'initial POST timeout',15000);
+    await p.evaluate('qaPosts.deliver()');
+    await p.wait('!!qa.c.getSnapshot().retryAt','late 429 wait');
+    const timeoutMs = await p.evaluate('qaPosts.received-qaPosts.start');
+    assert.ok(timeoutMs>=10000);
+    assert.ok(await p.evaluate(`!${p.button(retry)}&&qaPosts.creates===1`));
+    await p.wait("!qa.c.getSnapshot().retryAt&&qa.c.getSnapshot().commandStatus==='UNKNOWN'&&!qa.c.getSnapshot().busy",'after late 429',37000);
+    const waitedMs = await p.evaluate('performance.now()-qaPosts.received');
+    assert.ok(waitedMs>=30000);
+    assert.ok(await p.evaluate(`qaPosts.creates===1&&qaPosts.lookupKey===qaPosts.key&&qa.c.getSnapshot().validated&&
+      qa.c.getSnapshot().retryAllowed&&!${p.button(retry)}.disabled`));
+    const reads = await p.evaluate('qaPosts.lookups');
+    await p.click(retry);
+    await p.wait("qa.c.getSnapshot().phase==='awaiting'&&!qa.c.getSnapshot().busy",'manual original retry');
+    assert.ok(await p.evaluate(`qaPosts.creates===2&&qaPosts.identical&&qaPosts.lookups>${reads}&&
+      qaPosts.lookupKey===qaPosts.key&&qa.c.getSnapshot().record.key===qaPosts.key&&qa.server.inspect().writes===1`));
+    evidence.push({case:'team-R5-late-initial-429',timeoutMs,waitedMs,postsBeforeClick:1,postsAfterClick:2,
+      sameKeyAndBody:true,recheckedOriginal:true,noAutomaticPost:true});
+    await p.close();
+  }
+}
+
 async function teamReview() {
   for (const crossEvent of [false, true]) {
     if (teamCase && teamCase !== 'R1') continue;
@@ -309,7 +422,10 @@ try{
       const p=await page();await prepare(p);await create(p);const key=await p.evaluate('qa.c.getSnapshot().record.key');await p.evaluate('window.qaReloadMarker=true');await p.send('Page.reload',{ignoreCache:true});await p.wait(`!window.qaReloadMarker&&!!document.querySelector('.mg-register')`,'hard reload M05 restoration');await p.live();await p.wait(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&!qa.c.getSnapshot().busy`,'new fixture UNKNOWN');assert.equal(await p.evaluate('qa.c.getSnapshot().record.key'),key);assert.equal(await p.evaluate('qa.server.inspect().writes'),0);await p.screen('hard-reload-unknown-320.png');evidence.push({case:'hard-reload-original-key-UNKNOWN',noReplacementPost:true,fixtureMemoryResetExplicit:true});await p.close();
     }
   }
-  if (process.env.FESPAY_REGISTER_SMOKE!=='1') await teamReview();
-  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:29;
+  if (process.env.FESPAY_REGISTER_SMOKE!=='1') {
+    await teamReview();
+    await teamRateLimits();
+  }
+  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2,R4:1,R5:1}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:31;
   assert.equal(evidence.length,expected);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
 }finally{for(const p of connections){if(p.ws.readyState===1)p.ws.close();}chrome.kill();}

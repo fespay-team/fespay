@@ -21,14 +21,18 @@ function validRecord(r: RegisterRecord) {
     (r.requestId === undefined || uuid(r.requestId)) && (r.key !== undefined || r.requestId !== undefined) &&
     (r.pendingObserved === undefined || r.pendingObserved === true);
 }
+function canRetainUnknownCancel(record: RegisterRecord) {
+  return record.operation === 'cancelPaymentRequest' && !!record.key && !!record.requestId && !record.pendingObserved;
+}
 function readSlot(storage: RegisterStorage, key: string) {
   const raw = storage.getItem(key);
   if (raw === null) return;
-  const { finishedAt, keyResolvedRequest, ...record } = JSON.parse(raw);
+  const { finishedAt, keyResolvedRequest, cancelResult, ...record } = JSON.parse(raw);
   if (!validRecord(record) || key !== `${storagePrefix}${record.actorId}:record:${record.id}` ||
       (finishedAt !== undefined && (!Number.isSafeInteger(finishedAt) || finishedAt <= 0 || finishedAt > Date.now())) ||
+      (cancelResult !== undefined && (cancelResult !== 'UNKNOWN' || !finishedAt || !canRetainUnknownCancel(record))) ||
       (keyResolvedRequest !== undefined && (keyResolvedRequest !== true || !finishedAt || record.operation !== 'createPaymentRequest' || !record.key || !record.requestId))) throw new Error('復帰記録を読み取れません。');
-  return {record: record as RegisterRecord, finishedAt: finishedAt as number | undefined, keyResolvedRequest: keyResolvedRequest === true};
+  return {record: record as RegisterRecord, cancelResult, finishedAt: finishedAt as number | undefined, keyResolvedRequest: keyResolvedRequest === true};
 }
 export function activeRegisterRecords(storage: RegisterStorage, prefix = storagePrefix): RegisterRecord[] {
   return storage.keys().filter(k => k.startsWith(prefix) && k.includes(':record:')).flatMap(key => {
@@ -56,16 +60,17 @@ export function createRegisterRecovery(actorId: string, storage: RegisterStorage
       if (!same(JSON.parse(storage.getItem(recordKey(r.id)) ?? 'null'), r)) throw new Error('復帰記録を保存できません。');
     },
     remove(r: RegisterRecord) { if (!same(records().find(x => x.id === r.id), r)) throw new Error('別の復帰記録は削除できません。'); storage.removeItem(recordKey(r.id)); },
-    finish(r: RegisterRecord, resolvedCreateId?: string) {
+    finish(r: RegisterRecord, resolvedCreateId?: string, cancelResult?: 'UNKNOWN') {
+      if (cancelResult && !canRetainUnknownCancel(r)) throw new Error('取消操作を確認できません。');
       if (!same(records().find(x => x.id === r.id), r)) throw new Error('別の復帰記録は終了できません。');
-      // One atomic replacement both retires the active record and acknowledges this exact command.
+      // finishedAt closes this payment. It does not settle an UNKNOWN cancellation.
       const keyResolvedRequest = r.operation === 'createPaymentRequest' && !!r.key && !!resolvedCreateId && resolvedCreateId === r.requestId;
-      storage.setItem(recordKey(r.id), JSON.stringify({...r,finishedAt:Date.now(),...(keyResolvedRequest && {keyResolvedRequest:true})}));
+      storage.setItem(recordKey(r.id), JSON.stringify({...r,finishedAt:Date.now(),cancelResult,...(keyResolvedRequest && {keyResolvedRequest:true})}));
     },
     finished(r: RegisterRecord) {
       const slot = readSlot(storage,recordKey(r.id));
       return !!slot?.finishedAt && Date.now()-slot.finishedAt < confirmationLifetime &&
-        continuesCommand(r,slot.record) && (r.requestId === slot.record.requestId || slot.keyResolvedRequest);
+        !(slot.cancelResult && r.pendingObserved) && continuesCommand(r,slot.record) && (r.requestId === slot.record.requestId || slot.keyResolvedRequest);
     },
     addWait(eventId: string, seconds: string) {
       if (!uuid(eventId) || !/^\d+$/.test(seconds)) throw new Error('Invalid wait');
