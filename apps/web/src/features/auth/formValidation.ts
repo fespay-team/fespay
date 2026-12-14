@@ -31,5 +31,8 @@ export function validateAuthForm(
   const passwordLength = Array.from(values.password).length;
   if (passwordLength === 0) errors.password = 'パスワードを入力してください。';
   else if (passwordLength < 15 || passwordLength > 128) errors.password = 'パスワードは15〜128文字で入力してください。';
+  else if (mode === 'register' && /^(.)\1+$/su.test(values.password)) {
+    errors.password = '同じ文字の繰り返しは使えません。異なる文字を組み合わせてください。';
+  }
   return errors;
 }

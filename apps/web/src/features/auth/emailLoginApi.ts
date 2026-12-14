@@ -19,6 +19,6 @@ export function sendEmailLogin(
   fetcher: typeof fetch, { email, password }: EmailCredentials, csrfToken: string, signal: AbortSignal,
 ) {
   return postEmail(fetcher, signal, {
-    path: 'email/login', body: { email, password }, csrfToken,
+    action: 'login', path: 'email/login', body: { email, password }, csrfToken,
   }, readLogin);
 }

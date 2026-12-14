@@ -1,4 +1,4 @@
-import type { AuthIssue, AuthIssueKind } from './contracts';
+import type { AuthIssue, AuthIssueKind, EmailAction } from './contracts';
 
 const issueText: Record<AuthIssueKind, [string, string]> = {
   network: [
@@ -57,11 +57,28 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
     'ログイン結果を確認できませんでした',
     'パスワードは再送せず、まず現在の認証状態を確認してください。',
   ],
+  terms_changed: ['利用規約が更新されました', '画面を更新し、最新の規約をご確認のうえ、もう一度同意してください。'],
+  update_required: ['画面の更新が必要です', '画面を更新してから、もう一度お試しください。'],
+  email_input_invalid: [
+    '入力内容を確認してください',
+    'メールアドレスの形式を確認してください。登録時は推測されにくいパスワードをお使いください。',
+  ],
+  email_context_invalid: ['認証状態が変わりました', '認証状態を確認してから、もう一度お試しください。'],
+  link_invalid: ['確認リンクが無効です', '確認メールを開き、リンクをもう一度確認してください。'],
+  link_expired: ['確認リンクの期限が切れました', '確認メールを再送し、新しいリンクを開いてください。'],
+  link_used: ['この確認リンクは使用済みです', '確認がお済みの場合はログインしてください。'],
+  verification_unknown: ['確認結果を取得できませんでした', 'ログインをお試しください。未確認の場合は確認メールを再送できます。'],
+  email_request_unknown: ['受付結果を確認できませんでした', 'まず確認メールが届いているかご確認ください。'],
 };
 
 export function authIssue(kind: AuthIssueKind, retryAt?: number): AuthIssue {
   const [title, message] = issueText[kind];
   return { kind, title, message, ...(retryAt === undefined ? {} : { retryAt }) };
+}
+
+export function unknownEmailOutcome(action: EmailAction['kind'] | 'login') {
+  if (action === 'login') return authIssue('login_unknown');
+  return authIssue(action === 'verify' ? 'verification_unknown' : 'email_request_unknown');
 }
 
 export class AuthRequestError extends Error {
