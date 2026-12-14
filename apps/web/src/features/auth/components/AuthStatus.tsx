@@ -3,6 +3,7 @@ import type { AuthState } from '../contracts';
 import { AuthNotice } from './AuthNotice';
 import { MySessionDetails } from './MySessionDetails';
 import { RetryNotice } from './RetryNotice';
+import { EmailReceipt, resendPath } from './ResendEmail';
 
 interface Props {
   state: AuthState;
@@ -18,14 +19,7 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
       content = <AuthNotice title={state.action === 'verify' ? 'メールアドレスを確認しています' : 'お申し込みを受け付けています'} />;
       break;
     case 'email-complete':
-      return (
-        <section className="auth-state">
-          <h1>メールをご確認ください</h1>
-          <p>確認が必要なアドレスにメールをお送りします。24時間以内にメールのリンクを開いてください。</p>
-          <p>すでに確認済みの方は、そのままログインできます。</p>
-          <a className="auth-button" href="/">ログイン画面へ</a>
-        </section>
-      );
+      return <EmailReceipt completedAt={state.completedAt} />;
     case 'signing-in':
       content = <AuthNotice title="ログイン情報を確認しています" />;
       break;
@@ -59,6 +53,9 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
     <div className="auth-state">
       {!hasForm && <h1>アカウント</h1>}
       {content}
+      {state.status === 'error' && state.issue.kind === 'login_forbidden' && (
+        <a className="auth-button auth-button--secondary" href={resendPath}>確認メールが届かない方</a>
+      )}
       {action && (
         <button
           type="button"

@@ -45,6 +45,8 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
   assert.match(markup('unauthorized'), /<button[^>]*>ログインし直す<\/button>/);
   assert.match(markup('challenge_expired'), /<button[^>]*>ログインし直す<\/button>/);
   assert.match(markup('invalid_credentials'), /<button[^>]*>入力し直す<\/button>/);
+  assert.match(markup('login_forbidden'), /href="\/auth\/resend-verification"/);
+  assert.doesNotMatch(markup('invalid_credentials'), /resend-verification/);
   assert.match(markup('login_unknown'), /<button[^>]*>認証状態を再確認<\/button>/);
   for (const kind of ['context_unauthorized', 'network', 'unavailable', 'forbidden'] as const) {
     const html = markup(kind);
