@@ -4,6 +4,7 @@ import type { AuthState } from '../contracts';
 import type { VerificationLink } from '../verificationLink';
 import { AuthNotice } from './AuthNotice';
 import { AuthStatus } from './AuthStatus';
+import { resendPath } from './ResendEmail';
 
 interface Props {
   link: VerificationLink;
@@ -45,7 +46,10 @@ export function VerifyEmail({ link, state, refresh, verify }: Props) {
     );
     const error = linkError ?? (!link.hadToken ? authIssue('link_invalid') : undefined);
     if (error) return (
-      <AuthNotice title={error.title} kind="error">{error.message}</AuthNotice>
+      <>
+        <AuthNotice title={error.title} kind="error">{error.message}</AuthNotice>
+        <a className="auth-button" href={resendPath}>確認メールを再送する</a>
+      </>
     );
     if (!link.read()) return (
       <AuthNotice title="ログイン状態が変わりました">

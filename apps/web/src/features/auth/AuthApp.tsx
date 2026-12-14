@@ -7,6 +7,7 @@ import { AccountForms } from './AccountForms';
 import { AuthLayout } from './components/AuthLayout';
 import { AuthStatus } from './components/AuthStatus';
 import { VerifyEmail } from './components/VerifyEmail';
+import { ResendEmail } from './components/ResendEmail';
 import type { VerificationLink } from './verificationLink';
 import './auth.css';
 
@@ -16,12 +17,13 @@ interface Props {
   adapter?: AuthAdapter;
   termsUrl?: string;
   verification?: VerificationLink;
+  resend?: boolean;
 }
 
-export function AuthApp({ adapter = liveAdapter, termsUrl, verification }: Props) {
+export function AuthApp({ adapter = liveAdapter, termsUrl, verification, resend }: Props) {
   const { state, refresh, login, submitEmail } = useAuth(adapter);
   const url = termsLink(termsUrl);
-  const policy = useRegistrationPolicy(Boolean(url && adapter.submitEmail && !verification));
+  const policy = useRegistrationPolicy(Boolean(url && adapter.submitEmail && !verification && !resend));
   const view = formViewFor(state);
 
   if (verification && adapter.submitEmail) {
@@ -33,18 +35,27 @@ export function AuthApp({ adapter = liveAdapter, termsUrl, verification }: Props
     );
   }
 
+  function form() {
+    if (view === 'discard') return null;
+    const recheck = state.status === 'stale' ? refresh : undefined;
+    if (resend && adapter.submitEmail) {
+      return <ResendEmail view={view} recheck={recheck} resend={email => void submitEmail({ kind: 'resend', email })} />;
+    }
+    return (
+      <AccountForms
+        view={view}
+        onLogin={adapter.loginEmail ? login : undefined}
+        registration={url && adapter.submitEmail ? { termsUrl: url, policy, submit: submitEmail } : undefined}
+        recheck={recheck}
+        loginRequired={state.status === 'ready' && !state.session && state.loginRequired}
+      />
+    );
+  }
+
   return (
     <AuthLayout>
       <AuthStatus state={state} retry={refresh} hasForm={view === 'editing' || view === 'checking'} />
-      {view !== 'discard' && (
-        <AccountForms
-          view={view}
-          onLogin={adapter.loginEmail ? login : undefined}
-          registration={url && adapter.submitEmail ? { termsUrl: url, policy, submit: submitEmail } : undefined}
-          recheck={state.status === 'stale' ? refresh : undefined}
-          loginRequired={state.status === 'ready' && !state.session && state.loginRequired}
-        />
-      )}
+      {form()}
     </AuthLayout>
   );
 }
