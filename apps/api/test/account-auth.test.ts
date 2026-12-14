@@ -7,6 +7,7 @@ import test from 'node:test';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
 import { mailToken } from '../src/email-actions.js';
+import { keyed } from '../src/auth-db.js';
 import { purgeNextProfile } from '../src/account-deletion.js';
 import { exportDeletionJournal, replayDeletionJournal } from '../src/deletion-restore.js';
 import { Pool } from 'pg';
@@ -127,6 +128,31 @@ test(
           );
         },
       );
+      await t.test('login failures accumulate across contexts for the same identifier only', async () => {
+        const address = 'limit-check@example.invalid';
+        const aggregate = keyed(config.secret, 'login-identifier', address);
+        await pool.query(
+          `INSERT INTO auth.attempt_limits(key, attempts, expires_at)
+           VALUES ($1, array_fill(now(), ARRAY[9]), now() + interval '10 minutes')`,
+          [aggregate],
+        );
+        assert.equal((await post('email/login', { email: address, password })).status, 401);
+        const fresh = await api.request('/v1/auth/context');
+        const otherContext = {
+          ...headers,
+          cookie: fresh.headers.getSetCookie()[0].split(';')[0],
+          'X-CSRF-Token': (await fresh.json()).csrf_token,
+        };
+        const blocked = await post('email/login', { email: address.toUpperCase(), password }, otherContext);
+        assert.equal(blocked.status, 429);
+        const seconds = Number(blocked.headers.get('Retry-After'));
+        assert.ok(seconds > 0 && seconds <= 900);
+        assert.equal((await post('email/login', { email, password }, otherContext)).status, 200);
+        const remaining = await pool.query('SELECT key FROM auth.attempt_limits WHERE key=$1', [
+          keyed(config.secret, 'login-identifier', email),
+        ]);
+        assert.equal(remaining.rowCount, 0);
+      });
       await t.test(
         'reset request is uniform, throttled, and SMTP reset revokes all sessions',
         async () => {
