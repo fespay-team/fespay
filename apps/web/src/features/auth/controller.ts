@@ -1,5 +1,6 @@
-import { authIssue, AuthRequestError, parseAuthContext } from './api';
+import { authIssue, AuthRequestError, needsLoginAction } from './authIssues';
 import type { AuthAdapter, AuthIssue, AuthState } from './contracts';
+import { readAuthState } from './readAuthState';
 
 /** Keep the anonymous form mounted, but never carry forward credentials. */
 function unverified(status: 'loading' | 'stale', previous: AuthState): AuthState {
@@ -15,8 +16,15 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let generation = 0;
   let pending: AbortController | undefined;
   let rateLimit: AuthIssue | undefined;
+  // Remember only that sign-in may be needed, never the previous account or its dates.
+  let promptOnNextAnonymous = false;
   const listeners = new Set<() => void>();
   const publish = (next: AuthState) => { state = next; listeners.forEach(listener => listener()); };
+  function publishIssue(issue: AuthIssue) {
+    if (issue.kind === 'rate_limited') rateLimit = issue;
+    if (needsLoginAction(issue.kind)) promptOnNextAnonymous = true;
+    publish({ status: 'error', issue });
+  }
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -30,28 +38,24 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
-      const startedAt = now();
       publish(unverified('loading', state));
       try {
-        const context = parseAuthContext(await adapter.getContext(controller.signal));
+        const next = await readAuthState(adapter, controller.signal, now, expiresAt => {
+          promptOnNextAnonymous = true;
+          publish({ status: 'session-loading', expiresAt });
+        });
         if (request !== generation || controller.signal.aborted) return;
-        // Server durations avoid local clock skew; request start is conservative about network latency.
-        const checkedAt = Date.parse(context.checked_at);
-        const expiresAt = startedAt + (Date.parse(context.expires_at) - checkedAt);
-        const challengeExpiresAt = context.authentication_stage === 'LOGIN_CHALLENGE'
-          ? startedAt + (Date.parse(context.login_challenge.expires_at) - checkedAt) : undefined;
-        if (challengeExpiresAt !== undefined && challengeExpiresAt <= now()) {
-          publish({ status: 'error', issue: authIssue('challenge_expired') });
-        } else if (expiresAt <= now()) {
-          publish({ status: 'error', issue: authIssue('invalid_response') });
+        if (next.status === 'ready' && !next.session) {
+          const awaitingChallenge = next.context.authentication_stage === 'LOGIN_CHALLENGE';
+          const showLoginPrompt = !awaitingChallenge && promptOnNextAnonymous;
+          promptOnNextAnonymous = awaitingChallenge;
+          publish(showLoginPrompt ? { ...next, loginRequired: true } : next);
         } else {
-          publish({ status: 'ready', context, expiresAt, challengeExpiresAt });
+          publish(next);
         }
       } catch (error) {
         if (request !== generation || controller.signal.aborted) return;
-        const issue = error instanceof AuthRequestError ? error.issue : authIssue('network');
-        if (issue.kind === 'rate_limited') rateLimit = issue;
-        publish({ status: 'error', issue });
+        publishIssue(error instanceof AuthRequestError ? error.issue : authIssue('network'));
       } finally {
         if (request === generation) pending = undefined;
       }
@@ -62,7 +66,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       pending?.abort();
       pending = undefined;
       if (state.status === 'ready' && state.challengeExpiresAt !== undefined && state.challengeExpiresAt <= now()) {
-        publish({ status: 'error', issue: authIssue('challenge_expired') });
+        publishIssue(authIssue('challenge_expired'));
       } else {
         publish(unverified('stale', state));
       }

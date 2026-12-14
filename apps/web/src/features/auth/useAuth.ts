@@ -12,8 +12,9 @@ export function observeAuth(
   const scheduleExpiry = () => {
     clearTimeout(timer);
     const snapshot = controller.getSnapshot();
-    if (snapshot.status !== 'ready') return;
-    const deadline = Math.min(snapshot.expiresAt, snapshot.challengeExpiresAt ?? Infinity);
+    if (snapshot.status !== 'ready' && snapshot.status !== 'session-loading') return;
+    const challengeDeadline = snapshot.status === 'ready' ? snapshot.challengeExpiresAt : undefined;
+    const deadline = Math.min(snapshot.expiresAt, challengeDeadline ?? Infinity);
     const expireWhenDue = () => {
       if (controller.getSnapshot() !== snapshot) return;
       const remaining = deadline - performance.now();
@@ -23,25 +24,28 @@ export function observeAuth(
     expireWhenDue();
   };
   const unsubscribe = controller.subscribe(scheduleExpiry);
-  const invalidateReady = () => {
-    if (controller.getSnapshot().status === 'ready') controller.invalidate();
+  // The cookie can change even while the first context read is still pending.
+  // Never let a response started before a lifecycle change restore personal data.
+  const invalidate = () => controller.invalidate();
+  const onPageShow = (event: Event) => {
+    if ('persisted' in event && event.persisted === true) invalidate();
   };
-  const visibilityChanged = () => {
-    if (page.visibilityState === 'hidden') controller.invalidate();
-    else invalidateReady();
-  };
-  windowEvents.addEventListener('focus', invalidateReady);
-  windowEvents.addEventListener('online', invalidateReady);
-  page.addEventListener('visibilitychange', visibilityChanged);
+  windowEvents.addEventListener('focus', invalidate);
+  windowEvents.addEventListener('online', invalidate);
+  windowEvents.addEventListener('pagehide', invalidate);
+  windowEvents.addEventListener('pageshow', onPageShow);
+  page.addEventListener('visibilitychange', invalidate);
   // A restored background tab must not count as a user opening the app.
   if (page.visibilityState === 'visible') void controller.refresh();
   else controller.invalidate();
   return () => {
     unsubscribe();
     clearTimeout(timer);
-    windowEvents.removeEventListener('focus', invalidateReady);
-    windowEvents.removeEventListener('online', invalidateReady);
-    page.removeEventListener('visibilitychange', visibilityChanged);
+    windowEvents.removeEventListener('focus', invalidate);
+    windowEvents.removeEventListener('online', invalidate);
+    windowEvents.removeEventListener('pagehide', invalidate);
+    windowEvents.removeEventListener('pageshow', onPageShow);
+    page.removeEventListener('visibilitychange', invalidate);
     controller.invalidate();
   };
 }
