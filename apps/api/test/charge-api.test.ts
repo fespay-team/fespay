@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createBusinessSessionFixture } from './business-session-fixture.js';
 import { createApp } from '../src/app.js';
 import { createChargeApi } from '../src/charge-api.js';
+import { createWalletApi } from '../src/wallet-api.js';
 import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
+import { ApiError } from '../src/http-input.js';
 import { csrf, tokenCodec } from '../src/auth-tokens.js';
 import { financialSettings, insertFinancialPolicy } from './financial-policy-fixture.js';
 import { startDatabase } from './database.js';
@@ -29,6 +33,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
   const sessionId = (id: string) => 'charge-test-session-' + id;
   const operator = { privateId: sessionId(operatorId), userId: 'operator-user', accountId: operatorId, publicId: randomUUID(), now: Date.now(), created: new Date(), expires: Date.now() + 3600000, absolute: Date.now() + 3600000, account: { account_id: operatorId, display_name: 'Operator', email: 'operator@example.test', email_verified: true, status: 'ACTIVE', version: '1' }, mfaExpires: Date.now() + 3600000, privilegedMfa: null };
   let fixedDatabaseTime: string | undefined;
+  let useShortLockTimeout = false;
   const requestIds = new WeakMap<Request, string>();
   const api = createApp(async () => {}, createChargeApi({
     config,
@@ -37,6 +42,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        if (useShortLockTimeout) await client.query("SET LOCAL lock_timeout = '100ms'");
         if (fixedDatabaseTime) {
           await client.query(
             `SELECT set_config('search_path','charge_test_clock,pg_catalog,public',true),
@@ -51,6 +57,9 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         return result;
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});
+        // Match the production session boundary for the real lock error injected below.
+        if (useShortLockTimeout && error instanceof Error && 'code' in error && error.code === '55P03')
+          throw new ApiError('DB_UNAVAILABLE', 503, true, { cause: error });
         throw error;
       } finally { client.release(); }
     },
@@ -585,7 +594,10 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       [id, eventId, operatorId, key],
     )).rows[0];
 
-    for (const stop of ['window', 'service', 'event', 'shop'] as const) {
+    for (const stop of ['window', 'service', 'event', 'shop', 'membership', 'account', 'settling', 'combined'] as const) {
+      const stopMembership = stop === 'membership' || stop === 'combined';
+      const stopAccount = stop === 'account' || stop === 'combined';
+      const settling = stop === 'settling' || stop === 'combined';
       await t.test(`received cash is recorded once when intake stops (${stop})`, async () => {
         const shopId = stop === 'shop' ? randomUUID() : null;
         const activeGrant = shopId ? randomUUID() : grantId;
@@ -601,8 +613,10 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             [randomUUID(), eventId, activeGrant, operatorId, shopId],
           );
         }
-        const prepared = await call('POST', `/v1/events/${eventId}/charges`,
-          { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+        const preparePath = `/v1/events/${eventId}/charges`;
+        const prepareBody = { identity_token: await seedToken(), amount: '350' };
+        const prepareHeaders = { 'Idempotency-Key': randomUUID() };
+        const prepared = await call('POST', preparePath, prepareBody, prepareHeaders);
         assert.equal(prepared.response.status, 201);
         const chargeId = prepared.data.charge_id;
         const key = randomUUID();
@@ -617,14 +631,31 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             charge_window: { ...previous.charge_window, ends_at: new Date(Date.now() - 1000).toISOString() } });
         } else if (stop === 'service') {
           await owner.query("UPDATE public.service_control SET status='EMERGENCY_STOP'");
-        } else {
+        } else if (stop === 'event' || stop === 'shop') {
           await owner.query('INSERT INTO public.suspensions(id,event_id,shop_id,reason) VALUES($1,$2,$3,$4)', [suspensionId, eventId, shopId, '受付停止']);
         }
         try {
+          if (stopMembership) await owner.query(
+            "UPDATE public.memberships SET status='SUSPENDED' WHERE event_id=$1 AND account_id=$2", [eventId, targetId],
+          );
+          if (stopAccount) await owner.query("UPDATE public.accounts SET status='SUSPENDED' WHERE id=$1", [targetId]);
+          if (settling) await owner.query("UPDATE public.events SET lifecycle='SETTLING' WHERE id=$1", [eventId]);
+          if (stop === 'combined') await owner.query("UPDATE public.service_control SET status='EMERGENCY_STOP'");
           const activityBefore = await businessActivity();
+          const beforePreparation = await snapshot();
+          const identityToken = await seedToken();
           const newPreparation = await call('POST', `/v1/events/${eventId}/charges`,
-            { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
-          assert.equal(newPreparation.response.status, 409);
+            { identity_token: identityToken, amount: '350' }, { 'Idempotency-Key': randomUUID() });
+          assert.equal(newPreparation.response.status, stop === 'membership' ? 404 : 409);
+          assert.deepEqual(await snapshot(), beforePreparation);
+          const unusedToken = (await owner.query(
+            'SELECT consumed_at FROM public.tokens WHERE token_hash=$1', [createHash('sha256').update(identityToken).digest()],
+          )).rows[0];
+          assert.equal(unusedToken.consumed_at, null);
+          const preparedReplay = await call('POST', preparePath, prepareBody, prepareHeaders);
+          assert.equal(preparedReplay.response.status, 201);
+          assert.equal(preparedReplay.data.charge_id, chargeId);
+          assert.deepEqual(await snapshot(), beforePreparation);
           const mismatched = await call('POST', path, { ...body, amount: '351' }, { 'Idempotency-Key': randomUUID() });
           assert.equal(mismatched.response.status, 409);
           const before = await investigationState(chargeId, key);
@@ -634,6 +665,25 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
           assert.equal(before.audit, null);
           assert.equal(before.outbox, null);
           assert.equal(before.saved, null);
+          if (stop === 'combined') {
+            const beforeFailure = await snapshot();
+            await owner.query(`CREATE FUNCTION public.reject_investigation_write() RETURNS trigger
+              LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test investigation persistence failure'; END $$`);
+            try {
+              for (const table of ['cash_cases', 'audit', 'outbox']) {
+                await owner.query(`CREATE TRIGGER reject_investigation_write BEFORE INSERT ON public.${table}
+                  FOR EACH ROW EXECUTE FUNCTION public.reject_investigation_write()`);
+                try {
+                  assert.equal((await call('POST', path, body, headers)).response.status, 500);
+                  assert.deepEqual(await snapshot(), beforeFailure);
+                } finally {
+                  await owner.query(`DROP TRIGGER reject_investigation_write ON public.${table}`);
+                }
+              }
+            } finally {
+              await owner.query('DROP FUNCTION public.reject_investigation_write()');
+            }
+          }
           const denied = await call('POST', path, body, headers);
           assertInvestigationConflict(denied, chargeId);
           const afterFirst = await investigationState(chargeId, key);
@@ -663,6 +713,17 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
 
           const recovered = await lookup();
           assert.equal(recovered.response.status, 200);
+          assert.equal(recovered.data.status, 'REJECTED');
+          const currentCharge = await call('GET', chargeQueryPath(chargeId));
+          assert.equal(currentCharge.response.status, 200);
+          assert.equal(currentCharge.data.status, 'INVESTIGATING');
+          const cancellation = await call('POST', `${chargeQueryPath(chargeId)}/cancel`, {
+            expected_version: String(afterFirst.charge.version), cash_not_received_confirmed: true, reason: 'Test cancellation',
+          }, { 'Idempotency-Key': randomUUID() });
+          assert.equal(cancellation.response.status, 409);
+          assert.equal(cancellation.data.code, 'VERSION_CONFLICT');
+          assert.deepEqual(await investigationState(chargeId, key), afterFirst);
+          assert.deepEqual(await moneyState(), moneyBefore);
           assert.deepEqual(recovered.data.rejection, { code: 'INVALID_STATE', message: '要求は確定的に拒否されました。' });
           if (shopId) {
             const beforeLockedReplay = await snapshot();
@@ -729,9 +790,15 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             await setFinancialSettings(previous);
           } else if (stop === 'service') {
             await owner.query("UPDATE public.service_control SET status='ENABLED'");
-          } else {
+          } else if (stop === 'event' || stop === 'shop') {
             await owner.query('UPDATE public.suspensions SET active=false WHERE id=$1', [suspensionId]);
           }
+          if (stopMembership) await owner.query(
+            "UPDATE public.memberships SET status='ACTIVE' WHERE event_id=$1 AND account_id=$2", [eventId, targetId],
+          );
+          if (stopAccount) await owner.query("UPDATE public.accounts SET status='ACTIVE' WHERE id=$1", [targetId]);
+          if (settling) await owner.query("UPDATE public.events SET lifecycle='RUNNING' WHERE id=$1", [eventId]);
+          if (stop === 'combined') await owner.query("UPDATE public.service_control SET status='ENABLED'");
         }
       });
     }
@@ -986,6 +1053,916 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       } finally {
         await setGrant(grantId, true);
         for (const id of shopGrants) await setGrant(id, false);
+      }
+    });
+
+    await t.test('both wallet history routes validate UTC dates and preserve microsecond bounds', async () => {
+      const first = '2026-12-14T09:00:00.000001Z';
+      const second = '2026-12-14T09:00:00.000002Z';
+      const history = createApp(async () => {}, createWalletApi({
+        config,
+        codec,
+        withActor: async <T>(_headers: Headers, action: (client: import('pg').PoolClient, actor: typeof operator) => Promise<T>) => {
+          const client = await pool.connect();
+          try {
+            return await action(client, { ...operator, accountId: targetId, account: { ...operator.account, account_id: targetId } });
+          } finally {
+            client.release();
+          }
+        },
+        sessionCookie: () => 'fespay_session=test',
+        requestId: () => randomUUID(),
+      }));
+
+      // Give ordinary ledger postings precise timestamps without rewriting history.
+      await owner.query(`
+        CREATE FUNCTION public.set_history_test_time() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          NEW.occurred_at := (CASE NEW.amount
+            WHEN 1 THEN '2026-12-14T09:00:00.000001Z'
+            WHEN 2 THEN '2026-12-14T09:00:00.000002Z'
+            WHEN 3 THEN '2026-12-14T09:01:00.000000Z'
+            WHEN 4 THEN '2026-12-15T00:00:00.000000Z'
+            WHEN 5 THEN '2024-03-01T00:00:00.000000Z'
+            WHEN 6 THEN '2027-01-01T00:00:00.000000Z'
+            WHEN 7 THEN '9999-12-31T23:59:59.999999Z'
+          END)::timestamptz;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER set_history_test_time BEFORE INSERT ON public.transactions
+          FOR EACH ROW EXECUTE FUNCTION public.set_history_test_time();
+      `);
+      try {
+        for (const amount of ['1', '2', '3', '4', '5', '6', '7']) {
+          const prepared = await call('POST', `/v1/events/${eventId}/charges`,
+            { identity_token: await seedToken(), amount }, { 'Idempotency-Key': randomUUID() });
+          assert.equal(prepared.response.status, 201);
+          const completed = await call('POST', `${chargeQueryPath(prepared.data.charge_id)}/complete`, {
+            expected_version: prepared.data.version, amount, cash_received_confirmed: true,
+          }, { 'Idempotency-Key': randomUUID() });
+          assert.equal(completed.response.status, 200);
+        }
+      } finally {
+        await owner.query('DROP TRIGGER set_history_test_time ON public.transactions');
+        await owner.query('DROP FUNCTION public.set_history_test_time()');
+      }
+
+      for (const route of ['wallet/activity', 'transactions']) {
+        const read = (parameters: Record<string, string>) =>
+          history.fetch(new Request(`${config.origin}/v1/events/${eventId}/${route}?${new URLSearchParams(parameters)}`));
+        const invalidRanges: Record<string, string>[] = [
+          { start: '2026-02-30T00:00:00Z' },
+          { start: '2026-02-29T00:00:00Z' },
+          { start: '2026-01-01T24:00:00Z' },
+          { start: '2026-01-01T00:60:00Z' },
+          { start: '2026-01-01T00:00:60Z' },
+          { start: '0000-01-01T00:00:00Z' },
+          { start: first, end: '2026-12-14T09:00:00.000001000Z' },
+          { start: '2026-12-14T09:00:00.0000011Z', end: first },
+          { start: '2026-12-14T09:00:00+00:00' },
+          { start: '2026-12-14T09:00:00Z', end: '2026-12-14T09:00:00.000000Z' },
+          { start: second, end: first },
+        ];
+        for (const parameters of invalidRanges) {
+          const invalid = await read(parameters);
+          assert.equal(invalid.status, 422);
+          assert.equal((await invalid.json()).code, 'VALIDATION_ERROR');
+        }
+        assert.equal((await read({ start: '2024-02-29T00:00:00Z' })).status, 200);
+        const ranges: { start: string; end: string; expected: string[] }[] = [
+          { start: first, end: second, expected: [first] },
+          { start: '2026-12-14T09:00:00.0000010Z', end: second, expected: [first] },
+          { start: '2026-12-14T09:00:00.0000001Z', end: '2026-12-14T09:00:00.0000011Z', expected: [first] },
+          { start: '2026-12-14T09:00:00.0000011Z', end: '2026-12-14T09:00:00.000002' + '0'.repeat(512) + '1Z', expected: [second] },
+          { start: '2026-12-14T09:00:00.0000001Z', end: '2026-12-14T09:00:00.0000009Z', expected: [] },
+          { start: '2026-12-14T09:00:59.9999999Z', end: '2026-12-14T09:01:00.0000001Z', expected: ['2026-12-14T09:01:00.000000Z'] },
+          { start: '2026-12-14T23:59:59.9999999Z', end: '2026-12-15T00:00:00.0000001Z', expected: ['2026-12-15T00:00:00.000000Z'] },
+          { start: '2024-02-29T23:59:59.9999999Z', end: '2024-03-01T00:00:00.0000001Z', expected: ['2024-03-01T00:00:00.000000Z'] },
+          { start: '2026-12-31T23:59:59.9999999Z', end: '2027-01-01T00:00:00.0000001Z', expected: ['2027-01-01T00:00:00.000000Z'] },
+          { start: '9999-12-31T23:59:59.999999Z', end: '9999-12-31T23:59:59.9999999Z', expected: ['9999-12-31T23:59:59.999999Z'] },
+          { start: '9999-12-31T23:59:59.9999991Z', end: '9999-12-31T23:59:59.9999999Z', expected: [] },
+        ];
+        for (const { start, end, expected } of ranges) {
+          const exact = await read({ start, end });
+          assert.equal(exact.status, 200);
+          const result = await exact.json();
+          assert.deepEqual(result.items.map((item: { occurred_at: string }) => item.occurred_at), expected);
+          assert.equal(result.next_cursor, null);
+        }
+
+        const bounds = { start: first, end: '2026-12-14T09:00:00.000003Z', limit: '1' };
+        const page = await read(bounds);
+        assert.equal(page.status, 200);
+        const data = await page.json();
+        assert.equal(data.items[0].occurred_at, second);
+        assert.ok(data.next_cursor);
+        const next = await read({ ...bounds, cursor: data.next_cursor });
+        assert.equal(next.status, 200);
+        assert.equal((await next.json()).items[0].occurred_at, first);
+        for (const range of [
+          { ...bounds, start: second },
+          { ...bounds, start: '2026-12-14T09:00:00.0000010Z' },
+          { ...bounds, start: '2026-12-14T09:00:00.0000001Z', end: '2026-12-14T09:00:00.0000009Z' },
+        ]) {
+          const changed = await read({ ...range, cursor: data.next_cursor });
+          assert.equal(changed.status, 422);
+          assert.equal((await changed.json()).code, 'CURSOR_INVALID');
+        }
+      }
+    });
+
+    for (const chargeWindow of [
+      { starts_at: '2026-02-30T00:00:00Z', ends_at: '2026-03-02T00:00:00Z' },
+      { starts_at: '2026-12-15T00:00:00Z', ends_at: '2026-12-14T00:00:00Z' },
+    ]) {
+      await t.test(`invalid stored charge window preserves received cash (${chargeWindow.starts_at})`, async () => {
+        const previous = (await owner.query('SELECT settings FROM public.event_settings WHERE event_id=$1', [eventId])).rows[0].settings;
+        const preparePath = `/v1/events/${eventId}/charges`;
+        const prepared = await call('POST', preparePath,
+          { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+        assert.equal(prepared.response.status, 201);
+        const id = prepared.data.charge_id;
+        const key = randomUUID();
+        const headers = { 'Idempotency-Key': key };
+        const body = { expected_version: prepared.data.version, amount: '350', cash_received_confirmed: true };
+        const complete = () => call('POST', `${chargeQueryPath(id)}/complete`, body, headers);
+        const lookup = () => call('GET', `/v1/events/${eventId}/transaction-results?operation=completeCharge`, undefined, headers);
+
+        await setFinancialSettings({ ...previous, charge_window: chargeWindow });
+        try {
+          const identityToken = await seedToken();
+          const before = await snapshot();
+          const unavailable = await call('POST', preparePath,
+            { identity_token: identityToken, amount: '350' }, { 'Idempotency-Key': randomUUID() });
+          assert.equal(unavailable.response.status, 503);
+          assert.equal(unavailable.data.code, 'DEPENDENCY_UNAVAILABLE');
+          assert.deepEqual(await snapshot(), before);
+          assert.deepEqual((await owner.query('SELECT consumed_at FROM public.tokens WHERE token_hash=$1',
+            [createHash('sha256').update(identityToken).digest()])).rows, [{ consumed_at: null }]);
+
+          assertInvestigationConflict(await complete(), id);
+          const recorded = await investigationState(id, key);
+          assert.equal(recorded.charge.status, 'INVESTIGATING');
+          assert.equal(recorded.charge.cash_received_confirmed, true);
+          assert.equal(recorded.charge.transaction_id, null);
+          assert.deepEqual(recorded.cases.map(({ status, cash_fact, db_outcome }: Record<string, string>) =>
+            ({ status, cash_fact, db_outcome })), [
+            { status: 'INVESTIGATING', cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED' },
+          ]);
+          assert.equal(recorded.audit.length, 1);
+          assert.equal(recorded.outbox.length, 1);
+          assert.equal(recorded.saved.status, 'REJECTED');
+          assert.equal(recorded.saved.rejection_code, 'INVALID_STATE');
+          assert.equal(recorded.saved.result_kind, 'CHARGE');
+          assert.equal(recorded.saved.result_resource_id, id);
+          const recovered = await lookup();
+          assert.equal(recovered.response.status, 200);
+          assert.equal(recovered.data.status, 'REJECTED');
+          const after = await snapshot();
+          assertInvestigationConflict(await complete(), id);
+          assert.deepEqual(await snapshot(), after);
+          assert.deepEqual(after.money, before.money);
+          assert.deepEqual(after.rows.slice(3, 5), before.rows.slice(3, 5));
+        } finally {
+          await setFinancialSettings(previous);
+        }
+      });
+    }
+
+    await t.test('a financial settings SQL lock failure rolls back the complete transaction', async () => {
+      const preparePath = `/v1/events/${eventId}/charges`;
+      const prepared = await call('POST', preparePath,
+        { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+      assert.equal(prepared.response.status, 201);
+      const id = prepared.data.charge_id;
+      const key = randomUUID();
+      const before = await snapshot();
+      const blocker = await owner.connect();
+      try {
+        await blocker.query('BEGIN');
+        const locked = await blocker.query('SELECT id FROM public.event_settings WHERE event_id=$1 FOR UPDATE', [eventId]);
+        assert.equal(locked.rowCount, 1);
+        useShortLockTimeout = true;
+        const failed = await call('POST', `${chargeQueryPath(id)}/complete`, {
+          expected_version: prepared.data.version, amount: '350', cash_received_confirmed: true,
+        }, { 'Idempotency-Key': key });
+        assert.equal(failed.response.status, 503);
+        assert.equal(failed.data.code, 'DB_UNAVAILABLE');
+        assert.deepEqual(await snapshot(), before);
+        const state = await investigationState(id, key);
+        assert.equal(state.charge.status, 'PREPARED');
+        assert.equal(state.charge.cash_received_confirmed, false);
+        assert.equal(state.saved, null);
+      } finally {
+        useShortLockTimeout = false;
+        try {
+          await blocker.query('ROLLBACK');
+        } finally {
+          blocker.release();
+        }
+      }
+    });
+
+    await t.test('a resolved received-cash case allows one credit and requires a valid financial policy', async () => {
+      const previous = (await owner.query('SELECT settings FROM public.event_settings WHERE event_id=$1', [eventId])).rows[0].settings;
+      const prepared = await call('POST', `/v1/events/${eventId}/charges`,
+        { identity_token: await seedToken(), amount: '350' }, { 'Idempotency-Key': randomUUID() });
+      assert.equal(prepared.response.status, 201);
+      const id = prepared.data.charge_id;
+      const initialBody = { expected_version: prepared.data.version, amount: '350', cash_received_confirmed: true };
+      const complete = (input: typeof initialBody & { resolution_case_id?: string }, key: string = randomUUID()) =>
+        call('POST', `${chargeQueryPath(id)}/complete`, input, { 'Idempotency-Key': key });
+      const investigationKey = randomUUID();
+      await setFinancialSettings({
+        ...previous, charge_window: { starts_at: '2026-02-30T00:00:00Z', ends_at: '2026-03-02T00:00:00Z' },
+      });
+      let resolvedBody: typeof initialBody & { resolution_case_id: string };
+      try {
+        assertInvestigationConflict(await complete(initialBody, investigationKey), id);
+        const investigated = await investigationState(id, investigationKey);
+        const currentBody = { ...initialBody, expected_version: String(investigated.charge.version) };
+        const before = await snapshot();
+        assertError(await complete(initialBody), 409, 'VERSION_CONFLICT', []);
+        assertError(await complete(currentBody), 409, 'CASH_FACT_UNRESOLVED', []);
+        resolvedBody = { ...currentBody, resolution_case_id: investigated.cases[0].id };
+        assertError(await complete(resolvedBody), 409, 'CASH_FACT_UNRESOLVED', []);
+        assert.deepEqual(await snapshot(), before);
+
+        await owner.query(`UPDATE public.cash_cases
+          SET status='RESOLVED', resolved_at=clock_timestamp(), resolution_reason='Cash receipt and no credit verified',
+              evidence_references='["receipt-test"]', version=version+1, updated_at=clock_timestamp()
+          WHERE id=$1`, [resolvedBody.resolution_case_id]);
+        const moneyBefore = await moneyState();
+        assertInvestigationConflict(await complete(resolvedBody), id);
+        const stillInvestigating = await investigationState(id, investigationKey);
+        assert.equal(stillInvestigating.cases.length, 1);
+        assert.equal(stillInvestigating.cases[0].status, 'RESOLVED');
+        assert.equal(stillInvestigating.audit.length, 1);
+        assert.equal(stillInvestigating.outbox.length, 1);
+        assert.deepEqual(await moneyState(), moneyBefore);
+      } finally {
+        await setFinancialSettings(previous);
+      }
+
+      const beforeCredit = await moneyState();
+      const creditKey = randomUUID();
+      const credited = await complete(resolvedBody, creditKey);
+      assert.equal(credited.response.status, 200);
+      assert.equal(credited.data.status, 'SUCCEEDED');
+      const afterCredit = await snapshot();
+      assert.deepEqual(afterCredit.money, {
+        ...beforeCredit,
+        available_amount: String(BigInt(beforeCredit.available_amount) + 350n),
+        version: String(BigInt(beforeCredit.version) + 1n),
+        transactions: beforeCredit.transactions + 1,
+        ledger_entries: beforeCredit.ledger_entries + 2,
+      });
+      const replay = await complete(resolvedBody, creditKey);
+      assert.equal(replay.response.status, 200);
+      assert.equal(replay.data.transaction_id, credited.data.transaction_id);
+      assertError(await complete({ ...resolvedBody, expected_version: credited.data.version }), 409, 'VERSION_CONFLICT', []);
+      assert.deepEqual(await snapshot(), afterCredit);
+    });
+
+    await t.test('production charge transactions order account locks and retry aborted transactions', async (t) => {
+      const sessionPool = new Pool({ connectionString: db.appUrl });
+      t.after(() => sessionPool.end());
+      let loseCommitResponse = false;
+      let lostCommitResponses = 0;
+      type Fault = 'rollback' | 'release before commit' | 'release after commit' | 'commit 40001' | 'candidate';
+      let fault: Fault | undefined;
+      let candidateMismatches = 0;
+      let wrongSubject: string;
+      type Attempt = {
+        client: import('pg').PoolClient;
+        locks: unknown[];
+        releases: (boolean | Error | undefined)[];
+        rollbacks: number;
+        committed: boolean;
+        processingError?: Error & { code: string };
+        cleanupError?: Error;
+      };
+      const attempts: Attempt[] = [];
+      const removedClients = new Set<import('pg').PoolClient>();
+      sessionPool.on('remove', (client) => removedClients.add(client));
+      sessionPool.on('connect', (client) => {
+        const query = client.query.bind(client);
+        let chargeWrite = false;
+        let attempt: Attempt | undefined;
+        client.query = ((...args: unknown[]) => {
+          if (args[0] === 'BEGIN') {
+            chargeWrite = false;
+            attempt = undefined;
+          }
+          if (fault && typeof args[0] === 'string' && args[0].startsWith('SELECT subject_account_id FROM public.tokens')) {
+            const mode = fault;
+            const release = client.release.bind(client);
+            const current: Attempt = { client, locks: [], releases: [], rollbacks: 0, committed: false };
+            attempts.push(current);
+            attempt = current;
+            client.release = (argument) => {
+              current.releases.push(argument);
+              if (mode === 'release before commit' || mode === 'release after commit') {
+                // Dispose the real fixture connection before simulating a release failure.
+                release(true);
+                current.cleanupError = new Error('private release failure');
+                throw current.cleanupError;
+              }
+              release(argument);
+            };
+            return Reflect.apply(query, client, args).then((result: { rows: { subject_account_id: string }[] }) => {
+              if (mode === 'candidate' && candidateMismatches > 0) {
+                candidateMismatches--;
+                return { ...result, rows: [{ subject_account_id: wrongSubject }] };
+              }
+              return result;
+            });
+          }
+          const current = attempt;
+          if (current && typeof args[0] === 'string') {
+            const sql = args[0];
+            if (sql.includes('FROM public.accounts') && /FOR (UPDATE|SHARE)/.test(sql)) {
+              current.locks.push(args[1]);
+            }
+            if (sql === 'ROLLBACK') {
+              current.rollbacks++;
+              if (fault === 'rollback') {
+                current.cleanupError = new Error('private ROLLBACK failure');
+                return Promise.reject(current.cleanupError);
+              }
+            }
+            if (sql.startsWith('UPDATE public.tokens SET consumed_at') &&
+                (fault === 'rollback' || fault === 'release before commit')) {
+              return Reflect.apply(query, client, args).then(() => {
+                current.processingError = Object.assign(new Error('private SQL failure'), { code: '40001' });
+                throw current.processingError;
+              });
+            }
+            if (sql === 'COMMIT') {
+              if (fault === 'commit 40001' && attempts.length === 1) {
+                current.processingError = Object.assign(new Error('private COMMIT SQL failure'), { code: '40001' });
+                return Promise.reject(current.processingError);
+              }
+              return Reflect.apply(query, client, args).then((result: unknown) => {
+                current.committed = true;
+                return result;
+              });
+            }
+          }
+          if (typeof args[0] === 'string' && args[0].startsWith('UPDATE public.tokens SET consumed_at'))
+            chargeWrite = true;
+          if (args[0] === 'COMMIT' && chargeWrite && loseCommitResponse) {
+            loseCommitResponse = false;
+            lostCommitResponses++;
+            return Reflect.apply(query, client, args).then(() => {
+              throw Object.assign(new Error('test lost COMMIT response'), { code: 'ECONNRESET' });
+            });
+          }
+          return Reflect.apply(query, client, args);
+        }) as typeof client.query;
+      });
+      const { app, login, config: sessionConfig } = createBusinessSessionFixture(owner, sessionPool, db.appUrl);
+      const actors = [await login('charge-concurrency-a'), await login('charge-concurrency-b')];
+      const [low, high] = actors.sort((a, b) => a.id.localeCompare(b.id));
+      await owner.query(`UPDATE public.auth_contexts
+        SET business_mfa_verified_at=clock_timestamp(),last_business_activity_at=clock_timestamp()
+        WHERE account_id=ANY($1::uuid[])`, [[low.id, high.id]]);
+
+      const otherEvent = randomUUID();
+      await owner.query(`INSERT INTO public.events(id,owner_account_id,name,lifecycle,starts_at,ends_at)
+        SELECT $2,owner_account_id,'Concurrent charge',lifecycle,starts_at,ends_at FROM public.events WHERE id=$1`,
+      [eventId, otherEvent]);
+      await owner.query(`INSERT INTO public.event_policies(id,event_id,policy_version,terms,effective_at,created_by)
+        SELECT $3,$2,policy_version,terms,effective_at,created_by FROM public.event_policies WHERE event_id=$1 AND policy_version=1`,
+      [eventId, otherEvent, randomUUID()]);
+      await insertFinancialPolicy(owner, otherEvent, eventOwnerId, 1, settings);
+      await owner.query(`INSERT INTO public.event_settings(id,event_id,policy_version,settings,financial_policy_version)
+        VALUES($1,$2,1,$3,1)`, [randomUUID(), otherEvent, JSON.stringify(settings)]);
+      for (const event of [eventId, otherEvent]) {
+        for (const actor of actors) {
+          const grant = randomUUID();
+          await owner.query(`INSERT INTO public.memberships(id,event_id,account_id,status,accepted_policy_version,joined_at)
+            VALUES($1,$2,$3,'ACTIVE',1,now())`, [randomUUID(), event, actor.id]);
+          await owner.query('INSERT INTO public.wallets(id,event_id,account_id) VALUES($1,$2,$3)', [randomUUID(), event, actor.id]);
+          await owner.query(`INSERT INTO public.grants(id,event_id,account_id,role,granted_by)
+            VALUES($1,$2,$3,'EVENT_OPERATOR',$4)`, [grant, event, actor.id, eventOwnerId]);
+          await owner.query(`INSERT INTO public.grant_permissions(id,event_id,grant_id,account_id,permission)
+            VALUES($1,$2,$3,$4,'CHARGE')`, [randomUUID(), event, grant, actor.id]);
+        }
+      }
+
+      const concurrentWallets = async () => (await owner.query(
+        'SELECT * FROM public.wallets WHERE account_id=ANY($1::uuid[]) ORDER BY id',
+        [[low.id, high.id]],
+      )).rows;
+      const token = async (event: string, subject: string) => {
+        const value = randomBytes(32).toString('base64url');
+        await owner.query(`INSERT INTO public.tokens(id,event_id,purpose,subject_account_id,token_hash,expires_at)
+          VALUES($1,$2,'RECEPTION',$3,$4,clock_timestamp()+interval '5 minutes')`,
+        [randomUUID(), event, subject, createHash('sha256').update(value).digest()]);
+        return value;
+      };
+      const post = (actor: typeof low, event: string, path: string, body: object, key: string = randomUUID()) =>
+        app.request(`${sessionConfig.origin}/v1/events/${event}/charges${path}`, {
+          method: 'POST',
+          headers: {
+            cookie: actor.cookie, origin: sessionConfig.origin, 'content-type': 'application/json',
+            'X-CSRF-Token': actor.csrf, 'X-FesPay-Client-Revision': '1', 'Idempotency-Key': key,
+          },
+          body: JSON.stringify(body),
+        });
+      const prepare = async (actor: typeof low, event: string, identityToken: string, key?: string): Promise<Response> =>
+        post(actor, event, '', { identity_token: identityToken, amount: '11' }, key);
+      const blockerPid = async (client: import('pg').PoolClient) =>
+        (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      const waitForBlockedQuery = async (blocker: number, fragment: string) => {
+        const deadline = Date.now() + 6000;
+        while (Date.now() < deadline) {
+          const result = await owner.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+            WHERE $1::int=ANY(pg_blocking_pids(pid)) AND query LIKE $2`, [blocker, '%' + fragment + '%']);
+          if (result.rows[0]) return result.rows[0].pid;
+          await delay(10);
+        }
+        throw new Error('Expected lock wait on ' + fragment);
+      };
+
+      const cleanup = async (original: unknown, ...steps: (() => unknown)[]) => {
+        const errors: unknown[] = [];
+        for (const step of steps) {
+          try {
+            await step();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (errors.length) throw new AggregateError(errors, 'Concurrent charge fixture cleanup failed', { cause: original });
+      };
+      const rollbackAndRelease = async (client: import('pg').PoolClient) => {
+        let discard = true;
+        await cleanup(undefined, async () => {
+          await client.query('ROLLBACK');
+          discard = false;
+        }, () => {
+          if (discard) client.release(true);
+          else client.release();
+        });
+      };
+      const drain = async (pending: Promise<unknown>[]) => {
+        const settled = await Promise.allSettled(pending);
+        const errors = settled.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+        if (errors.length) throw new AggregateError(errors, 'Concurrent charge fixture request failed');
+      };
+
+      for (const mode of ['rollback', 'release before commit', 'release after commit', 'commit 40001'] as const) {
+        await t.test(`charge connection cleanup: ${mode}`, async () => {
+          const identity = await token(eventId, high.id);
+          const key = randomUUID();
+          const before = await snapshot();
+          const walletsBefore = await concurrentWallets();
+          attempts.length = 0;
+          fault = mode;
+          let response: Response;
+          try {
+            response = await prepare(low, eventId, identity, key);
+          } finally {
+            fault = undefined;
+          }
+          assert.equal(response.status, mode === 'commit 40001' ? 201 : 503);
+          assert.equal(attempts.length, mode === 'commit 40001' ? 2 : 1);
+          const first = attempts[0];
+          assert.deepEqual(first.releases, [mode === 'rollback' ? true : undefined]);
+          assert.equal(first.rollbacks, mode === 'release after commit' ? 0 : 1);
+          assert.equal(first.committed, mode === 'release after commit');
+          assert.equal(first.processingError?.code, mode === 'release after commit' ? undefined : '40001');
+          if (mode === 'commit 40001') {
+            assert.equal(attempts[1].committed, true);
+            assert.deepEqual(attempts[1].releases, [undefined]);
+          } else {
+            assert.ok(first.cleanupError);
+            const body = await response.text();
+            const error = JSON.parse(body);
+            assert.equal(error.code, 'DB_UNAVAILABLE');
+            assert.equal(error.retryable, true);
+            assert.ok(error.request_id);
+            assert.doesNotMatch(body, /private |40001|ROLLBACK|postgresql:\/\//i);
+            const removalDeadline = Date.now() + 3000;
+            while (!removedClients.has(first.client) && Date.now() < removalDeadline) await delay(10);
+            assert.ok(removedClients.has(first.client));
+            const next = await sessionPool.connect();
+            try {
+              assert.notEqual(next, first.client);
+            } finally {
+              next.release();
+            }
+          }
+          const tokenRow = (await owner.query(
+            'SELECT consumed_at,version::text FROM public.tokens WHERE token_hash=$1',
+            [createHash('sha256').update(identity).digest()],
+          )).rows[0];
+          if (mode === 'rollback' || mode === 'release before commit') {
+            assert.deepEqual(tokenRow, { consumed_at: null, version: '1' });
+            assert.deepEqual(await snapshot(), before);
+          } else {
+            assert.ok(tokenRow.consumed_at);
+            assert.equal(tokenRow.version, '2');
+            const rows = (await owner.query(
+              'SELECT status,result_resource_id FROM public.idempotency_keys WHERE event_id=$1 AND actor_account_id=$2 AND key=$3',
+              [eventId, low.id, key],
+            )).rows;
+            assert.equal(rows.length, 1);
+            assert.equal(rows[0].status, 'SUCCEEDED');
+            const replay = await prepare(low, eventId, identity, key);
+            assert.equal(replay.status, 201);
+            assert.equal((await replay.json()).charge_id, rows[0].result_resource_id);
+          }
+          assert.deepEqual(await concurrentWallets(), walletsBefore);
+          assert.deepEqual((await snapshot()).rows.slice(3, 5), before.rows.slice(3, 5));
+        });
+      }
+
+      for (const mismatches of [1, 3]) {
+        await t.test(`charge candidate mismatch replans with at most three transactions (${mismatches})`, async () => {
+          const identity = await token(eventId, high.id);
+          const key = randomUUID();
+          const before = await snapshot();
+          const walletsBefore = await concurrentWallets();
+          attempts.length = 0;
+          wrongSubject = low.id;
+          candidateMismatches = mismatches;
+          fault = 'candidate';
+          let response: Response;
+          try {
+            response = await prepare(low, eventId, identity, key);
+          } finally {
+            fault = undefined;
+          }
+          assert.equal(response.status, mismatches === 1 ? 201 : 503);
+          assert.equal(attempts.length, mismatches === 1 ? 2 : 3);
+          for (const failed of attempts.slice(0, mismatches)) {
+            assert.equal(failed.rollbacks, 1);
+            assert.deepEqual(failed.releases, [undefined]);
+            assert.equal(failed.locks.length, 1);
+            const [actorLock] = failed.locks;
+            assert.ok(Array.isArray(actorLock));
+            assert.equal(actorLock[1], low.id);
+            assert.equal(failed.committed, false);
+          }
+          const stored = (await owner.query(
+            'SELECT consumed_at,version::text FROM public.tokens WHERE token_hash=$1',
+            [createHash('sha256').update(identity).digest()],
+          )).rows[0];
+          if (mismatches === 3) {
+            assert.equal((await response.json()).code, 'DB_UNAVAILABLE');
+            assert.deepEqual(stored, { consumed_at: null, version: '1' });
+            assert.deepEqual(await snapshot(), before);
+          } else {
+            const succeeded = attempts[1];
+            assert.equal(succeeded.committed, true);
+            assert.equal(succeeded.locks.length, 2);
+            assert.deepEqual(succeeded.locks[1], [high.id]);
+            assert.ok(stored.consumed_at);
+            assert.equal(stored.version, '2');
+            assert.deepEqual((await owner.query(
+              'SELECT status FROM public.idempotency_keys WHERE event_id=$1 AND actor_account_id=$2 AND key=$3',
+              [eventId, low.id, key],
+            )).rows, [{ status: 'SUCCEEDED' }]);
+          }
+          assert.deepEqual(await concurrentWallets(), walletsBefore);
+          assert.deepEqual((await snapshot()).rows.slice(3, 5), before.rows.slice(3, 5));
+        });
+      }
+
+      for (const sharedService of [false, true]) {
+        await t.test(sharedService ? 'cross-event reciprocal charges wait on ordered accounts before service control'
+          : 'same-event reciprocal charges wait on ordered accounts before the event', async () => {
+          const secondEvent = sharedService ? otherEvent : eventId;
+          const firstToken = await token(eventId, low.id);
+          const secondToken = await token(secondEvent, high.id);
+          const gate = await owner.connect();
+          const requests: Promise<Response>[] = [];
+          let failure: unknown;
+          try {
+            await gate.query('BEGIN');
+            const gatePid = await blockerPid(gate);
+            const fragment = sharedService ? 'FROM public.service_control' : 'FROM public.events WHERE id';
+            if (sharedService) await gate.query('SELECT id FROM public.service_control FOR UPDATE');
+            else await gate.query('SELECT id FROM public.events WHERE id=$1 FOR UPDATE', [eventId]);
+            requests.push(prepare(high, eventId, firstToken));
+            const firstPid = await waitForBlockedQuery(gatePid, fragment);
+            requests.push(prepare(low, secondEvent, secondToken));
+            await waitForBlockedQuery(firstPid, 'FROM public.accounts WHERE auth_user_ref');
+            await gate.query('COMMIT');
+            const results = await Promise.all(requests);
+            assert.deepEqual(results.map((response) => response.status), [201, 201]);
+          } catch (error) {
+            failure = error;
+            throw error;
+          } finally {
+            await cleanup(failure,
+              () => rollbackAndRelease(gate),
+              () => drain(requests),
+            );
+          }
+        });
+      }
+
+      await t.test('self-charge takes the actor path', async () => {
+        assert.equal((await prepare(low, eventId, await token(eventId, low.id))).status, 201);
+      });
+
+      await t.test('lost COMMIT response is recovered through the original key without an automatic retry', async () => {
+        const identity = await token(eventId, high.id);
+        const key = randomUUID();
+        loseCommitResponse = true;
+        try {
+          const unknown = await prepare(low, eventId, identity, key);
+          assert.equal(unknown.status, 503);
+          assert.equal((await unknown.json()).code, 'DB_UNAVAILABLE');
+          assert.equal(lostCommitResponses, 1);
+          const stored = (await owner.query(
+            "SELECT status,result_resource_id FROM public.idempotency_keys WHERE event_id=$1 AND actor_account_id=$2 AND key=$3",
+            [eventId, low.id, key],
+          )).rows;
+          assert.equal(stored.length, 1);
+          assert.equal(stored[0].status, 'SUCCEEDED');
+          const replay = await prepare(low, eventId, identity, key);
+          assert.equal(replay.status, 201);
+          assert.equal((await replay.json()).charge_id, stored[0].result_resource_id);
+        } finally {
+          loseCommitResponse = false;
+        }
+      });
+
+      for (const stop of ['account', 'membership'] as const) {
+        await t.test(`production charge serializes with a direct ${stop} stop update`, async () => {
+          const identity = await token(eventId, high.id);
+          const reserved = await prepare(low, eventId, await token(eventId, high.id));
+          assert.equal(reserved.status, 201);
+          const charge = await reserved.json();
+          const setStatus = (client: import('pg').PoolClient | Pool, status: string) => stop === 'account'
+            ? client.query('UPDATE public.accounts SET status=$2 WHERE id=$1', [high.id, status])
+            : client.query('UPDATE public.memberships SET status=$3 WHERE event_id=$1 AND account_id=$2', [eventId, high.id, status]);
+          const stopper = await owner.connect();
+          const requests: Promise<Response>[] = [];
+          let stopping: Promise<unknown> | undefined;
+          let gate: import('pg').PoolClient | undefined;
+          let failure: unknown;
+          try {
+            gate = await owner.connect();
+            await stopper.query('BEGIN');
+            await setStatus(stopper, 'SUSPENDED');
+            requests.push(prepare(low, eventId, identity));
+            await waitForBlockedQuery(await blockerPid(stopper), stop === 'account' ? 'FOR SHARE' : 'FOR UPDATE OF m,w');
+            await stopper.query('COMMIT');
+            assert.equal((await requests[0]).status, stop === 'account' ? 409 : 404);
+            const beforeMoney = await snapshot();
+            const walletsBefore = await concurrentWallets();
+            const completionKey = randomUUID();
+            const completion = await post(low, eventId, `/${charge.charge_id}/complete`, {
+              expected_version: charge.version, amount: '11', cash_received_confirmed: true,
+            }, completionKey);
+            assert.equal(completion.status, 409);
+            const investigation = (await owner.query(`SELECT co.status,co.cash_received_confirmed,cc.cash_fact,cc.db_outcome
+              FROM public.cash_operations co JOIN public.cash_cases cc ON cc.cash_operation_id=co.id WHERE co.id=$1`,
+            [charge.charge_id])).rows;
+            assert.deepEqual(investigation, [{
+              status: 'INVESTIGATING', cash_received_confirmed: true, cash_fact: 'RECEIVED', db_outcome: 'NOT_COMMITTED',
+            }]);
+            const afterMoney = await snapshot();
+            assert.deepEqual(afterMoney.rows.slice(3, 5), beforeMoney.rows.slice(3, 5));
+            assert.deepEqual(await concurrentWallets(), walletsBefore);
+            assert.deepEqual((await owner.query('SELECT consumed_at FROM public.tokens WHERE token_hash=$1',
+              [createHash('sha256').update(identity).digest()])).rows, [{ consumed_at: null }]);
+
+            await setStatus(owner, 'ACTIVE');
+            // Block token consumption after the accounts and membership rows have been acquired.
+            const nextToken = await token(eventId, high.id);
+            await gate.query('BEGIN');
+            await gate.query('SELECT id FROM public.tokens WHERE token_hash=$1 FOR UPDATE',
+              [createHash('sha256').update(nextToken).digest()]);
+            requests.push(prepare(low, eventId, nextToken));
+            const chargePid = await waitForBlockedQuery(await blockerPid(gate), 'FROM public.tokens WHERE id=');
+            stopping = setStatus(stopper, 'SUSPENDED');
+            void stopping.catch(() => {});
+            await waitForBlockedQuery(chargePid, stop === 'account' ? 'UPDATE public.accounts' : 'UPDATE public.memberships');
+            await gate.query('COMMIT');
+            assert.equal((await requests[1]).status, 201);
+            await stopping;
+            assert.equal((await prepare(low, eventId, await token(eventId, high.id))).status, stop === 'account' ? 409 : 404);
+          } catch (error) {
+            failure = error;
+            throw error;
+          } finally {
+            await cleanup(failure,
+              () => gate && rollbackAndRelease(gate),
+              () => rollbackAndRelease(stopper),
+              () => drain([...requests, ...(stopping ? [stopping] : [])]),
+              () => setStatus(owner, 'ACTIVE'),
+            );
+          }
+        });
+      }
+
+      await owner.query(`
+        CREATE SEQUENCE public.charge_test_attempts;
+        GRANT USAGE ON SEQUENCE public.charge_test_attempts TO fespay_app;
+        CREATE FUNCTION public.charge_test_fail_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE attempt bigint := nextval('public.charge_test_attempts');
+        BEGIN
+          IF TG_ARGV[0]='deadlock' AND attempt=1 THEN
+            PERFORM pg_advisory_xact_lock(783881);
+          ELSIF TG_ARGV[0]='recheck' AND attempt=1 THEN
+            PERFORM pg_advisory_xact_lock(783881);
+            RAISE EXCEPTION 'test charge retry with concurrent state change' USING ERRCODE='40001';
+          ELSIF attempt <= TG_ARGV[1]::int THEN
+            RAISE EXCEPTION 'test charge fault' USING ERRCODE=TG_ARGV[0];
+          END IF;
+          RETURN NEW;
+        END $$;
+      `);
+      let fixtureFailure: unknown;
+      try {
+        await t.test('real PostgreSQL deadlock retries the whole prepare transaction', async () => {
+          const identity = await token(eventId, high.id);
+          const key = randomUUID();
+          let gate: import('pg').PoolClient | undefined;
+          let request: Promise<Response> | undefined;
+          let failure: unknown;
+          try {
+            await owner.query(`CREATE TRIGGER charge_test_retry AFTER UPDATE ON public.tokens
+            FOR EACH ROW WHEN (OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL)
+            EXECUTE FUNCTION public.charge_test_fail_write('deadlock','0')`);
+            gate = await owner.connect();
+            await gate.query('BEGIN');
+            await gate.query("SET LOCAL deadlock_timeout='10s'");
+            await gate.query('SELECT pg_advisory_xact_lock(783881)');
+            request = prepare(low, eventId, identity, key);
+            await waitForBlockedQuery(await blockerPid(gate), 'UPDATE public.tokens');
+            const actorLock = await gate.query('SELECT id FROM public.accounts WHERE id=$1 FOR UPDATE', [low.id]);
+            assert.equal(actorLock.rowCount, 1);
+            await gate.query('COMMIT');
+            const response = await request;
+            assert.equal(response.status, 201);
+            assert.equal((await owner.query('SELECT last_value::int AS attempts FROM public.charge_test_attempts')).rows[0].attempts, 2);
+            assert.deepEqual((await owner.query(`SELECT status,count(*)::int AS count FROM public.idempotency_keys
+              WHERE event_id=$1 AND actor_account_id=$2 AND key=$3 GROUP BY status`, [eventId, low.id, key])).rows,
+            [{ status: 'SUCCEEDED', count: 1 }]);
+            const prepared = await response.json();
+            const tokenState = (await owner.query(`SELECT consumed_at,version::text FROM public.tokens WHERE token_hash=$1`,
+              [createHash('sha256').update(identity).digest()])).rows[0];
+            assert.ok(tokenState.consumed_at);
+            assert.equal(tokenState.version, '2');
+            assert.equal((await owner.query('SELECT count(*)::int AS count FROM public.cash_operations WHERE id=$1',
+              [prepared.charge_id])).rows[0].count, 1);
+          } catch (error) {
+            failure = error;
+            throw error;
+          } finally {
+            await cleanup(failure,
+              () => gate && rollbackAndRelease(gate),
+              () => drain(request ? [request] : []),
+              () => owner.query('DROP TRIGGER IF EXISTS charge_test_retry ON public.tokens'),
+            );
+          }
+        });
+
+        for (const [sqlstate, failures, status, attempts] of [
+          ['40001', 1, 201, 2], ['40001', 3, 503, 3], ['08006', 1, 503, 1],
+        ] as const) {
+          await t.test(`prepare fault ${sqlstate} with ${failures} failed attempts`, async () => {
+            const identity = await token(eventId, high.id);
+            const key = randomUUID();
+            const before = await snapshot();
+            await owner.query('ALTER SEQUENCE public.charge_test_attempts RESTART WITH 1');
+            await owner.query(`CREATE TRIGGER charge_test_retry AFTER UPDATE ON public.tokens
+              FOR EACH ROW WHEN (OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL)
+              EXECUTE FUNCTION public.charge_test_fail_write('${sqlstate}','${failures}')`);
+            try {
+              const response = await prepare(low, eventId, identity, key);
+              assert.equal(response.status, status);
+              assert.equal((await owner.query('SELECT last_value::int AS attempts FROM public.charge_test_attempts')).rows[0].attempts, attempts);
+              if (status === 503) {
+                assert.equal((await response.json()).code, 'DB_UNAVAILABLE');
+                assert.deepEqual(await snapshot(), before);
+              }
+              const [stored] = (await owner.query(`SELECT consumed_at,version::text FROM public.tokens WHERE token_hash=$1`,
+                [createHash('sha256').update(identity).digest()])).rows;
+              assert.equal(stored.version, status === 201 ? '2' : '1');
+              assert.equal(stored.consumed_at !== null, status === 201);
+            } finally {
+              await owner.query('DROP TRIGGER charge_test_retry ON public.tokens');
+            }
+          });
+        }
+
+        for (const change of ['grant', 'expiry'] as const) {
+          await t.test(`a full retry sees the current ${change} after rollback`, async () => {
+            const identity = await token(eventId, high.id);
+            const hash = createHash('sha256').update(identity).digest();
+            const grant = (await owner.query<{ id: string }>(
+              'SELECT id FROM public.grants WHERE event_id=$1 AND account_id=$2', [eventId, low.id],
+            )).rows[0].id;
+            let gate: import('pg').PoolClient | undefined;
+            let updater: import('pg').PoolClient | undefined;
+            let request: Promise<Response> | undefined;
+            let update: Promise<unknown> | undefined;
+            let failure: unknown;
+            try {
+              gate = await owner.connect();
+              updater = await owner.connect();
+              await owner.query('ALTER SEQUENCE public.charge_test_attempts RESTART WITH 1');
+              await owner.query(`CREATE TRIGGER charge_test_retry AFTER UPDATE ON public.tokens
+                FOR EACH ROW WHEN (OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL)
+                EXECUTE FUNCTION public.charge_test_fail_write('recheck','0')`);
+              await gate.query('BEGIN');
+              await gate.query('SELECT pg_advisory_xact_lock(783881)');
+              request = prepare(low, eventId, identity);
+              const firstPid = await waitForBlockedQuery(await blockerPid(gate), 'UPDATE public.tokens');
+              const fragment = change === 'grant' ? 'UPDATE public.grants' : 'UPDATE public.tokens SET expires_at';
+              update = change === 'grant'
+                ? updater.query('UPDATE public.grants SET active=false WHERE id=$1', [grant])
+                : updater.query("UPDATE public.tokens SET expires_at=clock_timestamp() WHERE token_hash=$1", [hash]);
+              void update.catch(() => {});
+              await waitForBlockedQuery(firstPid, fragment);
+              await gate.query('COMMIT');
+              await update;
+              const rejected = await request;
+              assert.equal(rejected.status, change === 'grant' ? 403 : 409);
+              assert.equal((await rejected.json()).code, change === 'grant' ? 'FORBIDDEN' : 'TOKEN_EXPIRED');
+              const [stored] = (await owner.query(
+                'SELECT consumed_at,version::text FROM public.tokens WHERE token_hash=$1', [hash],
+              )).rows;
+              assert.deepEqual(stored, { consumed_at: null, version: '1' });
+            } catch (error) {
+              failure = error;
+              throw error;
+            } finally {
+              await cleanup(failure,
+                () => gate && rollbackAndRelease(gate),
+                () => drain([...(request ? [request] : []), ...(update ? [update] : [])]),
+                () => updater?.release(),
+                () => owner.query('DROP TRIGGER IF EXISTS charge_test_retry ON public.tokens'),
+                () => change === 'grant' ? owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grant]) : undefined,
+              );
+            }
+          });
+        }
+
+        await t.test('an aborted investigation is retried once and a committed 409 is returned as-is', async () => {
+          const prepared = await prepare(low, eventId, await token(eventId, high.id));
+          assert.equal(prepared.status, 201);
+          const charge = await prepared.json();
+          const key = randomUUID();
+          const complete = () => post(low, eventId, `/${charge.charge_id}/complete`, {
+            expected_version: charge.version, amount: '11', cash_received_confirmed: true,
+          }, key);
+          const before = await snapshot();
+          const walletsBefore = await concurrentWallets();
+          let failure: unknown;
+          await owner.query("UPDATE public.accounts SET status='SUSPENDED' WHERE id=$1", [high.id]);
+          await owner.query('ALTER SEQUENCE public.charge_test_attempts RESTART WITH 1');
+          await owner.query(`CREATE TRIGGER charge_test_retry AFTER INSERT ON public.outbox
+            FOR EACH ROW WHEN (NEW.event_type='CHARGE_INVESTIGATING')
+            EXECUTE FUNCTION public.charge_test_fail_write('40001','1')`);
+          try {
+            const result = await complete();
+            assert.equal(result.status, 409);
+            assert.equal((await result.json()).current_state_or_query.resource_id, charge.charge_id);
+            const replay = await complete();
+            assert.equal(replay.status, 409);
+            assert.equal((await owner.query('SELECT last_value::int AS attempts FROM public.charge_test_attempts')).rows[0].attempts, 2);
+            const after = await snapshot();
+            assert.deepEqual(after.rows.slice(3, 5), before.rows.slice(3, 5));
+            assert.deepEqual(await concurrentWallets(), walletsBefore);
+            for (const [table, column, action] of [
+              ['cash_cases', 'cash_operation_id', ''],
+              ['audit', 'target_id', "AND action='CHARGE_INVESTIGATING'"],
+              ['outbox', 'aggregate_id', "AND event_type='CHARGE_INVESTIGATING'"],
+            ]) {
+              assert.equal((await owner.query(`SELECT count(*)::int AS count FROM public.${table}
+                WHERE ${column}=$1 ${action}`, [charge.charge_id])).rows[0].count, 1);
+            }
+            const saved = (await owner.query(`SELECT status,result_resource_id FROM public.idempotency_keys
+              WHERE event_id=$1 AND actor_account_id=$2 AND key=$3`, [eventId, low.id, key])).rows;
+            assert.deepEqual(saved, [{ status: 'REJECTED', result_resource_id: charge.charge_id }]);
+          } catch (error) {
+            failure = error;
+            throw error;
+          } finally {
+            await cleanup(failure,
+              () => owner.query('DROP TRIGGER charge_test_retry ON public.outbox'),
+              () => owner.query("UPDATE public.accounts SET status='ACTIVE' WHERE id=$1", [high.id]),
+            );
+          }
+        });
+      } catch (error) {
+        fixtureFailure = error;
+        throw error;
+      } finally {
+        await cleanup(fixtureFailure,
+          () => owner.query('DROP FUNCTION public.charge_test_fail_write()'),
+          () => owner.query('DROP SEQUENCE public.charge_test_attempts'),
+        );
       }
     });
 

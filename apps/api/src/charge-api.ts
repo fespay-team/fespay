@@ -31,6 +31,20 @@ type WithActor = <T>(
   action: (client: PoolClient, actor: Actor) => Promise<T>,
 ) => Promise<T | null>;
 
+export type FindChargeSubject = (client: PoolClient) => Promise<string | undefined>;
+export type ChargeSubject = { id: string; active: boolean };
+export type WithChargeActor = <T>(
+  headers: Headers,
+  findSubject: FindChargeSubject,
+  action: (client: PoolClient, actor: Actor, subject: ChargeSubject | undefined) => Promise<T>,
+) => Promise<T | null>;
+
+export class ChargeSubjectChanged extends ApiError {
+  constructor() {
+    super('DB_UNAVAILABLE', 503, true);
+  }
+}
+
 type ChargeRow = {
   id: string;
   event_id: string;
@@ -107,6 +121,7 @@ function dto(row: ChargeRow, eventId: string, checkedAt: Date) {
 
 export function createChargeApi(options: {
   withActor: WithActor;
+  withChargeActor?: WithChargeActor;
   config: { origin: string };
   codec: Parameters<typeof validCsrf>[0];
   sessionCookie: (headers: Headers, actor: Actor) => string;
@@ -206,7 +221,7 @@ export function createChargeApi(options: {
   }
 
   async function intakeEnabled(client: PoolClient, eventId: string, lifecycle: string, shopIds: string[]) {
-    if (lifecycle === 'COMPLETED' || lifecycle === 'DRAFT') return false;
+    if (lifecycle === 'COMPLETED' || lifecycle === 'DRAFT' || lifecycle === 'SETTLING') return false;
     const service = (await client.query('SELECT status FROM public.service_control WHERE singleton=true FOR UPDATE')).rows[0];
     if (!service) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
     if (service.status !== 'ENABLED') return false;
@@ -217,6 +232,25 @@ export function createChargeApi(options: {
     return suspensions.rowCount === 0;
   }
 
+  function withChargeSubject<T>(
+    headers: Headers,
+    findSubject: FindChargeSubject,
+    action: (client: PoolClient, actor: Actor, checkSubject: (id: string) => Promise<boolean>) => Promise<T>,
+  ) {
+    if (options.withChargeActor) return options.withChargeActor(headers, findSubject, (client, actor, subject) =>
+      action(client, actor, async (id) => {
+        if (subject?.id !== id) throw new ChargeSubjectChanged();
+        return subject.active;
+      }),
+    );
+    return options.withActor(headers, (client, actor) => action(client, actor, async (id) => {
+      const account = (await client.query<{ status: string }>(
+        'SELECT status FROM public.accounts WHERE id=$1 FOR SHARE', [id],
+      )).rows[0];
+      return account?.status === 'ACTIVE';
+    }));
+  }
+
   async function lockChargePolicy(client: PoolClient, eventId: string) {
     const settings = (await client.query<{ charge_window: unknown; version: string | null }>(
       `SELECT settings->'charge_window' AS charge_window, financial_policy_version::text AS version
@@ -224,7 +258,13 @@ export function createChargeApi(options: {
       [eventId],
     )).rows[0];
     if (!settings?.version) return null;
-    return { window: parseTimeWindow(settings.charge_window), version: settings.version };
+    try {
+      return { window: parseTimeWindow(settings.charge_window), version: settings.version };
+    } catch (error) {
+      // Only invalid stored window data follows the missing-policy path.
+      if (error instanceof ApiError && error.code === 'DEPENDENCY_UNAVAILABLE') return null;
+      throw error;
+    }
   }
 
   async function checkChargeWindow(client: PoolClient, window: ReturnType<typeof parseTimeWindow> | null) {
@@ -332,7 +372,12 @@ export function createChargeApi(options: {
         typeof body.amount !== 'string' || !MONEY.test(body.amount)) throw badInput();
     const idempotencyKey = key(c.req.raw);
     revision(c.req.raw, 'READ');
-    const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
+    const hash = createHash('sha256').update(body.identity_token, 'utf8').digest();
+    const findSubject: FindChargeSubject = async (client) => (await client.query<{ subject_account_id: string }>(
+      "SELECT subject_account_id FROM public.tokens WHERE token_hash=$1 AND event_id=$2 AND purpose='RECEPTION' AND resource_id IS NULL",
+      [hash, eventId],
+    )).rows[0]?.subject_account_id;
+    const result = await withChargeSubject(c.req.raw.headers, findSubject, async (client, actor, checkSubject) => {
       csrf(c.req.raw, actor);
       const amount = body.amount as string;
       const canonicalBody = { identity_token: body.identity_token, amount };
@@ -351,7 +396,6 @@ export function createChargeApi(options: {
       }
       revision(c.req.raw, 'CURRENT');
       requireActiveActor(actor);
-      const hash = createHash('sha256').update(body.identity_token as string, 'utf8').digest();
       const candidate = (await client.query(
         `SELECT id,event_id,purpose,subject_account_id,resource_id,expires_at,consumed_at,revoked_at
            FROM public.tokens WHERE token_hash=$1`, [hash],
@@ -373,6 +417,7 @@ export function createChargeApi(options: {
         const shop = (await client.query('SELECT status FROM public.shops WHERE event_id=$1 AND id=$2 FOR UPDATE', [eventId, shopId])).rows[0];
         if (!shop || shop.status !== 'OPEN') throw conflict();
       }
+      if (!await checkSubject(candidate.subject_account_id)) throw conflict();
       const member = (await client.query(
         `SELECT m.account_id,w.id AS wallet_id,w.version::text AS wallet_version
            FROM public.memberships m JOIN public.wallets w ON w.event_id=m.event_id AND w.account_id=m.account_id
@@ -589,7 +634,11 @@ export function createChargeApi(options: {
     if (typeof body.expected_version !== 'string' || !VERSION.test(body.expected_version) || typeof body.amount !== 'string' || !MONEY.test(body.amount) || body.cash_received_confirmed !== true || (body.resolution_case_id !== undefined && (typeof body.resolution_case_id !== 'string' || !UUID.test(body.resolution_case_id)))) throw badInput();
     revision(c.req.raw, 'RECOVERY');
     const idempotencyKey = key(c.req.raw);
-    const result = await options.withActor(c.req.raw.headers, async (client, actor) => {
+    const findSubject: FindChargeSubject = async (client) => (await client.query<{ account_id: string }>(
+      "SELECT account_id FROM public.cash_operations WHERE event_id=$1 AND id=$2 AND type='CHARGE'",
+      [eventId, chargeId],
+    )).rows[0]?.account_id;
+    const result = await withChargeSubject(c.req.raw.headers, findSubject, async (client, actor, checkSubject) => {
       csrf(c.req.raw, actor);
       await lockEvent(client, eventId);
       const requestHash = hashRequest('POST', eventId, 'completeCharge', [chargeId], body);
@@ -613,6 +662,8 @@ export function createChargeApi(options: {
       const auth = await lockCashPermission(client, eventId, actor, initial.shop_id);
       if (initial.operator_account_id !== actor.accountId) throw forbidden();
       const enabled = await intakeEnabled(client, eventId, auth.event.lifecycle, initial.shop_id ? [initial.shop_id] : []);
+      const subjectId = initial.account_id;
+      const activeSubject = await checkSubject(subjectId);
       const member = (await client.query(
         `SELECT w.id,w.available_amount::text,w.version::text
            FROM public.memberships m JOIN public.wallets w ON w.event_id=m.event_id AND w.account_id=m.account_id
@@ -620,6 +671,7 @@ export function createChargeApi(options: {
         [eventId, initial.account_id],
       )).rows[0];
       initial = await loadCharge(client, eventId, chargeId, true);
+      if (initial.account_id !== subjectId) throw new ChargeSubjectChanged();
       if (!['PREPARED', 'INVESTIGATING'].includes(initial.status) || initial.version !== body.expected_version) throw conflict('VERSION_CONFLICT');
       if (initial.amount !== body.amount) throw conflict('INVALID_STATE');
       if (initial.status === 'PREPARED' && body.resolution_case_id !== undefined) throw conflict('INVALID_STATE');
@@ -638,13 +690,15 @@ export function createChargeApi(options: {
       const policy = enabled ? await lockChargePolicy(client, eventId) : null;
       const { now, open } = await checkChargeWindow(client, policy?.window ?? null);
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
-      if (!policy || !open) {
+      const eligibleSubject = activeSubject && !!member;
+      if (!policy || !open || (initial.status === 'PREPARED' && !eligibleSubject)) {
         let state = initial.status;
         if (initial.status === 'PREPARED') {
           state = 'INVESTIGATING';
           const caseId = randomUUID();
           let reason = '受付停止中に現金受領済みのチャージ確定要求を受け付けました。';
-          if (enabled) reason = policy
+          if (!eligibleSubject) reason = '対象者の参加・アカウント状態または口座を確認できないため、受領済み現金を調査します。';
+          else if (enabled) reason = policy
             ? '受付期間外に現金受領済みのチャージ確定要求を受け付けました。'
             : '金銭条件版を確認できないため、現金受領済みのチャージを調査します。';
           await client.query(
@@ -677,7 +731,7 @@ export function createChargeApi(options: {
         );
         return investigationConflict(c.req.raw, eventId, chargeId, state);
       }
-      if (!member || BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict();
+      if (!activeSubject || !member || BigInt(member.available_amount) + BigInt(initial.amount) > 999999999999999999999999999999n) throw conflict();
       const transactionId = randomUUID();
       await client.query(
         `INSERT INTO public.transactions(id,event_id,type,amount,actor_account_id,idempotency_id,origin_kind,origin_id,occurred_at,financial_policy_version)

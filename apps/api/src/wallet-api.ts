@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { ApiError } from './http-input.js';
+import { utcDateTime } from './time-window.js';
 import { validCsrf } from './auth-tokens.js';
 
 type Actor = {
@@ -23,6 +24,31 @@ const TYPES = ['CHARGE', 'PAYMENT', 'TRANSFER', 'CASH_REFUND_HOLD', 'CASH_REFUND
 const badInput = () => new ApiError('VALIDATION_ERROR', 422);
 const notFound = () => new ApiError('RESOURCE_NOT_FOUND', 404);
 const forbidden = () => new ApiError('FORBIDDEN', 403);
+
+function transactionTime(value: string | null) {
+  if (value === null) return null;
+  if (!value.endsWith('Z')) throw badInput();
+  try {
+    return utcDateTime(value);
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'DEPENDENCY_UNAVAILABLE') throw badInput();
+    throw error;
+  }
+}
+
+function ceilTransactionTime(time: ReturnType<typeof utcDateTime> | null) {
+  if (time === null) return null;
+  const { value, fraction, epochSeconds } = time;
+  const micros = fraction.slice(0, 6).padEnd(6, '0');
+  // utcDateTime trims trailing zeros, so any remaining suffix has a nonzero digit.
+  if (fraction.length <= 6) return value.slice(0, 19) + '.' + micros + 'Z';
+  if (micros !== '999999')
+    return value.slice(0, 19) + '.' + String(Number(micros) + 1).padStart(6, '0') + 'Z';
+
+  // PostgreSQL accepts year 10000 as an internal search bound.
+  const nextSecond = new Date((epochSeconds + 1) * 1000).toISOString();
+  return nextSecond.replace(/^\+0/, '').replace('.000Z', '.000000Z');
+}
 
 export function createWalletApi(options: {
   withActor: WithActor;
@@ -149,14 +175,16 @@ export function createWalletApi(options: {
     if (rawType !== null && !TYPES.includes(rawType)) throw badInput();
     const rawStart = params.get('start');
     const rawEnd = params.get('end');
-    const parseTime = (value: string | null) => {
-      if (value === null) return null;
-      if (!/Z$/.test(value) || !Number.isFinite(Date.parse(value))) throw badInput();
-      return value;
-    };
-    const start = parseTime(rawStart);
-    const end = parseTime(rawEnd);
-    if (start && end && Date.parse(start) >= Date.parse(end)) throw badInput();
+    const inputStart = transactionTime(rawStart);
+    const inputEnd = transactionTime(rawEnd);
+    // The parser removes trailing zeros, making lexical comparison exact within a second.
+    if (inputStart && inputEnd && (
+      inputStart.epochSeconds > inputEnd.epochSeconds ||
+      (inputStart.epochSeconds === inputEnd.epochSeconds && inputStart.fraction >= inputEnd.fraction)
+    )) throw badInput();
+    // For stored microsecond timestamps, both >= start and < end use the ceiling.
+    const start = ceilTransactionTime(inputStart);
+    const end = ceilTransactionTime(inputEnd);
     const limitText = params.get('limit') ?? '50';
     if (!/^[1-9][0-9]*$/.test(limitText) || Number(limitText) > 100) throw badInput();
     const limit = Number(limitText);
@@ -170,7 +198,7 @@ export function createWalletApi(options: {
     if (params.has('cursor')) {
       if (!cursorText) throw new ApiError('CURSOR_INVALID', 422);
       before = options.codec.read('transactions-cursor-v1', cursorText, actor.accountId) as typeof before | undefined;
-      if (!before || before.owner !== actor.accountId || before.event !== eventRow.id || before.scope !== scope || before.shop !== shopId || before.start !== start || before.end !== end || before.type !== rawType || before.expires <= cursorCheckedAt.getTime() || !UUID.test(before.id) || !Number.isFinite(Date.parse(before.occurred_at))) throw new ApiError('CURSOR_INVALID', 422);
+      if (!before || before.owner !== actor.accountId || before.event !== eventRow.id || before.scope !== scope || before.shop !== shopId || before.start !== rawStart || before.end !== rawEnd || before.type !== rawType || before.expires <= cursorCheckedAt.getTime() || !UUID.test(before.id) || !Number.isFinite(Date.parse(before.occurred_at))) throw new ApiError('CURSOR_INVALID', 422);
     }
     const rows = (await client.query(
       `SELECT t.id,t.event_id,t.type,t.status,t.amount::text,t.source_transaction_id,
@@ -203,7 +231,7 @@ export function createWalletApi(options: {
       ...(row.source_transaction_id ? { source_transaction_id: row.source_transaction_id } : {}),
     }));
     const next = rows.length > limit && last ? options.codec.sign('transactions-cursor-v1', {
-      owner: actor.accountId, event: eventRow.id, scope, shop: shopId, start, end, type: rawType,
+      owner: actor.accountId, event: eventRow.id, scope, shop: shopId, start: rawStart, end: rawEnd, type: rawType,
       occurred_at: last.cursor_occurred_at, id: last.id, expires: checked.getTime() + 30 * 60_000,
     }, actor.accountId) : null;
     return { items, next_cursor: next, checked_at: checked.toISOString() };
