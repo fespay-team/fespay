@@ -12,7 +12,13 @@
 | [0004](0004-api-client-recovery-and-wire-contracts.md) | DBに依存しないHTTP入力・互換性・画面復帰・CSV契約 | 設計採択済み（2026-10-13、PR #8/#9） |
 | [0005](0005-development-foundation.md) | ローカル開発・固定認証基盤・開発migration・CI | 採択済み（2026-10-14、PR #15） |
 | [0006](0006-public-event-read-api.md) | 公開イベント読み取りAPIのIDと認可 | Issue #31実装方針として採択、PRレビュー・マージ待ち |
-| [0007](https://github.com/fespay-team/fespay/pull/52) | イベント作成・設定APIの初期契約 | #52 で提案中 |
-| [0008](0008-registration-participation-and-charge.md) | 登録・再参加・イベント設定・販売終了時の扱い | 実装方針。契約差分はレビュー待ち |
 
 承認対象head・日付・mainへの反映は[採択・進捗記録](../project/design-status.md)。初期適用と、GitHub上の承認/マージが確認できる採択を区別する。
+
+## 追加の設計案
+
+[PR #52](https://github.com/fespay-team/fespay/pull/52) の ADR-0007 は同PRで管理する。
+
+| ID | 内容 | 状態 |
+| --- | --- | --- |
+| [0008](0008-registration-participation-and-charge.md) | 登録・再参加・イベント設定・販売終了時の扱い | 実装方針。契約差分はレビュー待ち |

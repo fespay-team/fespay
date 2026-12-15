@@ -4102,7 +4102,7 @@ paths:
       tags:
       - Events
       summary: 精算済み本人参加を退出
-      description: 一般参加確定済みの本人が対象。残高3区分・未完了注文・未決案件が残ると409 PARTICIPATION_NOT_SETTLED。LEFTに遷移し、共通アカウント・本人の参加履歴・口座を保持する。再参加には退出後の参加版を使用する。スタッフ所属だけの状態は退出対象外。
+      description: 一般参加確定済みの本人だけを対象とする。残高3区分・未完了注文・未決案件が残ると409 PARTICIPATION_NOT_SETTLED。LEFT履歴を保持し共通アカウントは削除しない。スタッフ所属だけのmembershipは参加履歴として扱わない。
       x-api-ids:
       - E03
       x-requirement-ids:
