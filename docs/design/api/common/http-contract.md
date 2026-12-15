@@ -1,6 +1,6 @@
 # HTTP入力・エラー・互換性
 
-状態：設計採択済み（PR #8）。担当：natuki53。レビュー者：marron46。更新日：2026-10-14。
+状態：設計採択済み（PR #8）。担当：natuki53。レビュー者：marron46。更新日：2026-12-15。リビジョンの検証順を明記（ADR-0008、差分のレビュー者未定）。
 要件：API-01～05、SEC-07～10、NET-02、PWA-02。受入：AT-037/038、058～062。
 [Issue #7](https://github.com/fespay-team/fespay/issues/7) / [ADR-0004](../../../adr/0004-api-client-recovery-and-wire-contracts.md)。
 
@@ -51,7 +51,7 @@ GET `/v1/client-policy`はDB不要の公開配信設定。初期current_revision
 | RECOVERY | 操作別許可リストにあるログイン・追加認証・session失効、開始済み現金の完了/引継ぎ/未交付取消/未成立返却等。初版入力を維持し、現在認可/MFA/版/現金事実を省略しない |
 | CURRENT | 新規金銭/在庫/管理/秘密発行等。未指定を0とするX-FesPay-Client-Revisionがminimum_write未満なら副作用前に409 CLIENT_UPDATE_REQUIREDとupdate_hint |
 
-既成立の同キー・同内容再送は現在の照会認可/hash照合後に元効果へ復帰し、リビジョン不足で成功を失敗へ変えない。未知キーは新規処理として止める。リビジョンを要求hashへ含めず、更新後も元キーへ復帰できる。ヘッダーは認可の代用ではなく、上限以上でも入力・金額・版を必ず検証する。
+既成立の同キー・同内容再送は現在の照会認可/hash照合後に元効果へ復帰し、リビジョン不足で成功を失敗へ変えない。未知キーは新規処理として止める。リビジョンを要求hashへ含めず、更新後も元キーへ復帰できる。`X-FesPay-Client-Revision` は省略時0。指定時は0～2147483647の10進整数（0以外の先頭ゼロなし）に限り、形式・範囲の違反は再送でも422 `VALIDATION_ERROR`。最低書込版との比較だけを新規CURRENTに限定する。リビジョンにかかわらず認可・入力・金額・版を検証する。
 
 払戻し受渡しの開始はCURRENT、開始済みcompleteCashRefundはRECOVERY。新しいprepareChargeはCURRENT、受領済みcompleteChargeはRECOVERY。準備/本人承認/現金事実を旧版で迂回しない。照会・RECOVERY・既成立キーの解釈を維持する互換層を同じ配信で用意し、維持できない破壊的変更は/v2等へ分離する。reloadの条件は[画面復帰](../flows/client-flows.md)。
 

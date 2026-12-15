@@ -1,9 +1,11 @@
 # API契約の静的検証
 
-状態：設計用チェック。担当：natuki53。更新日：2026-10-14。
+状態：設計用チェック。担当：natuki53。更新日：2026-12-15。ADR-0008追加分のレビュー者は未定。
 [Issue #7](https://github.com/fespay-team/fespay/issues/7) / [PR #8（承認・マージ済み）](https://github.com/fespay-team/fespay/pull/8)。
 
 API構造・入力/状態・設計上の復帰/CSV参照手順を確認する。実サーバーやDBを起動する試験ではない。
+
+[ADR-0008](../../../adr/0008-registration-participation-and-charge.md) の追加検証では、再参加時の参加版、開催期間の6桁上限、設定日時の7桁保持、店舗ごとに複数の機能が競合した際の応答を確認する。状態・認可・取引の確認は[結合試験計画](../../../testing/registration-participation-and-charge.md)を参照する。
 
 ## 再実行
 

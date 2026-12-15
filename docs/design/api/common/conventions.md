@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 | --- | --- |
 | 状態 / 担当 / レビュー者 | 設計採択済み / natuki53 / marron46（PR #8） |
-| 更新日 | 2026-10-14 |
+| 更新日 | 2026-12-15。エラーコードとHTTPステータスの対応を明記（ADR-0008、差分のレビュー者未定） |
 | 関連要件ID | API-01～05、MNY-01/02、WAL-01～03、TX-01～06、ROL-02/03/06、CFG-03/04、PWA-01/02 |
 | 受入試験ID | AT-021～024、026～027、034～038、042、047、058～060、062 |
 | 関連Issue / PR / ADR | [Issue #7](https://github.com/fespay-team/fespay/issues/7) / [PR #8（承認・マージ済み）](https://github.com/fespay-team/fespay/pull/8) / [ADR-0003](../../../adr/0003-api-authentication-and-command-boundaries.md)（採択済み） |
@@ -26,6 +26,8 @@ HTTPS、UTF-8 JSON、`/v1`を使用する。業務フィールドは既存詳細
 scope省略時はMINE。SHOPはshop_id必須、MINE/EVENTではshop_id拒否。SHOP/EVENTは現在の専用業務照会grantを確認し、通常レジにイベント全件を返さない。取引ID照会は本人の取引、または現在の関連業務権限で許可された取引のみ。イベント/店舗を越えるID、存在を秘匿すべき対象は同じ404とする。新規処理の緊急停止だけを理由に既取引照会を止めない。アカウント・セッション停止や権限解除による照会拒否は別に判定する。
 
 ## 金額・ID・時刻
+
+[イベント設定の日時精度](../domains/events.md)は保存先別に扱う（CR-0003案）。開催期間の `timestamptz` はUTC小数秒6桁以内、JSONBの設定期間と失効日時は既存値の小数部を保持する。
 
 金額は10進文字列。入力取引額は正数1～30桁、残高は0を許可し30桁まで。符号、空白、小数、指数、カンマ、先頭ゼロは拒否する。JSON number/浮動小数点へ変換せず、FEの表示・BEの計算で精度を保つ。途中の桁あふれは全体拒否で、分割・丸め・部分成立を行わない。AggregateAmount/AggregateCountは桁を限定せず、SignedAggregateAmountは負数を許す。金額形式は厳密な10進表現で、1取引の30桁制限を合計へ流用しない。
 
@@ -84,7 +86,7 @@ code/message/request_id/retryableと任意のcurrent_state_or_query、field_erro
 | 追加認証/再認証不足 | MFA_REQUIRED / MFA_EXPIRED / AUTH_REAUTH_REQUIRED（403）。再認証後も元キーで照会 |
 | identity競合/最終手段 | IDENTITY_ALREADY_LINKED / LAST_IDENTITY（409）。暗黙統合や最後の手段解除をしない |
 | 版/内容/状態 | VERSION_CONFLICT / CONTENT_VERSION_MISMATCH / INVALID_STATE / REQUEST_IN_PROGRESS（409/202） |
-| 参加/設定 | TERMS_VERSION_MISMATCH / PASSWORD_INVALID / PROTECTED_POLICY_CHANGE / FEATURE_DEPENDENCY（409/403/422） |
+| 参加/設定 | TERMS_VERSION_MISMATCH / PASSWORD_INVALID / PROTECTED_POLICY_CHANGE / FEATURE_DEPENDENCY（順に409/403/409/422） |
 | チャージ/現金 | CASH_FACT_UNRESOLVED / CASH_NOT_RECEIVED / CORRECTION_LIMIT_EXCEEDED（409）、案件へ |
 | 返金/在庫戻し | REFUND_LIMIT_EXCEEDED / REFUND_QUANTITY_EXCEEDED / STOCK_RESTORE_LIMIT_EXCEEDED（409） |
 | 完了/退出/削除 | EVENT_NOT_SETTLED / PARTICIPATION_NOT_SETTLED / ACCOUNT_NOT_SETTLED（409）、権限内のblockers |
