@@ -13,6 +13,7 @@ WORKDIR /workspace/apps/web
 CMD ["node", "../../node_modules/vite/bin/vite.js", "--host", "0.0.0.0", "--port", "8080", "--strictPort"]
 
 FROM dependencies AS build
+ARG VITE_REGISTRATION_TERMS_URL=""
 RUN npm run build --workspace=@fespay/web
 
 FROM caddy:2-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f AS runtime

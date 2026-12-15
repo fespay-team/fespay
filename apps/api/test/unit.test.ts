@@ -50,6 +50,38 @@ test('readiness rejects a DB outage without reflecting its sensitive error', asy
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await response.json(), { status: 'unavailable' });
 });
+test('client compatibility is public and independent of the session and database', async () => {
+  const app = createApp(async () => { throw new Error('database offline'); });
+  const response = await app.request('/v1/client-policy');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.get('Set-Cookie'), null);
+  const policy = await response.json();
+  assert.equal(response.headers.get('X-FesPay-Contract-Revision'), String(policy.current_revision));
+  assert.equal(response.headers.get('X-FesPay-Min-Write-Revision'), String(policy.minimum_write_revision));
+  assert.equal(policy.minimum_write_revision, 1);
+  assert.equal(policy.recovery_revision, 1);
+  assert.equal(new Date(policy.checked_at).toISOString(), policy.checked_at);
+  assert.ok(policy.recovery_operations.includes('verifyEmail'));
+  assert.ok(!policy.recovery_operations.includes('registerEmail'));
+
+  const invalid = await app.request('/v1/client-policy?unexpected=1');
+  assert.equal(invalid.status, 422);
+  assert.equal(invalid.headers.get('Cache-Control'), 'no-store');
+  assert.equal((await invalid.json()).code, 'VALIDATION_ERROR');
+});
+
+test('all v1 responses advertise the same revisions, including errors without a session router', async () => {
+  const app = createApp(async () => {});
+  const policy = await (await app.request('/v1/client-policy')).json();
+  for (const [path, status] of [['/v1/events', 503], ['/v1/events/bad-id', 422], ['/v1/missing', 404]] as const) {
+    const response = await app.request(path);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('X-FesPay-Contract-Revision'), String(policy.current_revision));
+    assert.equal(response.headers.get('X-FesPay-Min-Write-Revision'), String(policy.minimum_write_revision));
+  }
+});
 test('raw authentication and unimplemented business routes are not exposed', async () => {
   const app = createApp(async () => {});
   for (const path of ['/api/auth/sign-up/email', '/v1/auth/sign-up/email', '/v1/events']) {

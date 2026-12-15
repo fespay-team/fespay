@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { parse } from './auth-db.js';
+import { clientRevisions } from './client-policy.js';
 import { ApiError } from './http-input.js';
 
 export type EventSession = <T>(
@@ -98,7 +99,7 @@ export async function applyEventCommand(
   apply: (commandId: string) => Promise<string>,
 ) {
   const { actorId, eventId, operation, key, shopId, hash, revision, requestId, resourceType, reason, rejection } = request;
-  if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+  if (revision < clientRevisions.minimum_write_revision) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
   const id = randomUUID();
   await db.query(
     `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status)
