@@ -553,6 +553,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(result.response.status, 409);
       assert.equal(result.data.code, 'INVALID_STATE');
       assert.equal(result.data.retryable, false);
+      assert.equal(result.data.message, '現在チャージを受け付けていません。現金調査を確認してください。');
       assert.deepEqual(result.data.current_state_or_query, {
         resource_id: chargeId,
         status: 'INVESTIGATING',
@@ -1420,6 +1421,16 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         assert.equal(replay.response.status, 200);
         assert.equal(replay.data.status, 'SUCCEEDED');
         assert.equal(replay.data.transaction_id, credited.data.transaction_id);
+        const rejectedReplay = await complete(resolvedBody, rejectedKey);
+        assert.equal(rejectedReplay.response.status, 409);
+        assert.equal(rejectedReplay.data.code, 'INVALID_STATE');
+        assert.equal(rejectedReplay.data.retryable, false);
+        assert.equal(rejectedReplay.data.message, 'この要求は拒否されました。対象のチャージは別の承認で成立済みです。');
+        assert.deepEqual(rejectedReplay.data.current_state_or_query, {
+          resource_id: id,
+          status: 'SUCCEEDED',
+          query_path: chargeQueryPath(id),
+        });
         await assertRejectedLookup();
         assert.deepEqual(await snapshot(), afterCredit);
       });

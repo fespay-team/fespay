@@ -614,7 +614,9 @@ export function createChargeApi(options: {
   function investigationConflict(request: Request, eventId: string, chargeId: string, status: string) {
     return send({
       code: 'INVALID_STATE',
-      message: '現在チャージを受け付けていません。現金調査を確認してください。',
+      message: status === 'SUCCEEDED'
+        ? 'この要求は拒否されました。対象のチャージは別の承認で成立済みです。'
+        : '現在チャージを受け付けていません。現金調査を確認してください。',
       request_id: options.requestId(request),
       retryable: false,
       current_state_or_query: {
