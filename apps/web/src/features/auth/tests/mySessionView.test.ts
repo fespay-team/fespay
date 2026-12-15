@@ -45,6 +45,8 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
   assert.match(markup('unauthorized'), /<button[^>]*>ログインし直す<\/button>/);
   assert.match(markup('challenge_expired'), /<button[^>]*>ログインし直す<\/button>/);
   assert.match(markup('invalid_credentials'), /<button[^>]*>入力し直す<\/button>/);
+  assert.match(markup('login_forbidden'), /href="\/auth\/resend-verification"/);
+  assert.doesNotMatch(markup('invalid_credentials'), /resend-verification/);
   assert.match(markup('login_unknown'), /<button[^>]*>認証状態を再確認<\/button>/);
   const changed = markup('login_changed');
   assert.match(changed, /別のアカウントやセッションに切り替わった可能性/);
@@ -55,6 +57,21 @@ test('a 401 offers a way back to login; ordinary failures and rate limits do not
     assert.doesNotMatch(html, /ログインし直す/);
   }
   assert.match(markup('rate_limited', performance.now() + 60_000), /<button[^>]*disabled[^>]*>\d+秒後/);
+});
+
+test('registration and resend errors guide the user to edit or return to login', () => {
+  const registration = render({ status: 'error', issue: authIssue('registration_input_invalid') });
+  assert.match(registration, /よく使われるパスワード/);
+  assert.match(registration, /入力し直す/);
+  const invalid = render({ status: 'error', issue: authIssue('email_input_invalid') });
+  assert.match(invalid, /入力し直す/);
+  assert.doesNotMatch(invalid, /パスワード/);
+  for (const kind of ['terms_changed', 'update_required'] as const) {
+    const outdated = render({ status: 'error', issue: authIssue(kind) });
+    assert.match(outdated, /画面を更新する/);
+    assert.match(outdated, /入力内容が消えます。ログイン画面で「新規登録」/);
+    if (kind === 'update_required') assert.match(outdated, /href="\/">ログイン画面へ/);
+  }
 });
 
 test('before session completion and after failure no personal data or login confirmation is shown', () => {

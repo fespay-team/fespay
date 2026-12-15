@@ -6,8 +6,9 @@
 
 - [AuthLayout](components/AuthLayout.tsx)：共通ヘッダー、スマホ対応レイアウト、本文へのスキップリンク。
 - [AuthField](components/AuthField.tsx) / [AuthNotice](components/AuthNotice.tsx)：ラベル・説明・入力エラーの関連付け、通知。
-- [AccountForms](AccountForms.tsx)：メールログインと登録プレビューの切替。モード変更で入力をリセット。
-- [AuthForm](components/AuthForm.tsx) / [useAuthForm](useAuthForm.ts)：入力欄と検証。通常入口のメールログインだけ、検証を通った入力を送信する。
+- [AccountForms](AccountForms.tsx) でメールログインと新規登録を切り替え、切替時に入力をリセットする。
+- [AuthForm](components/AuthForm.tsx) / [useAuthForm](useAuthForm.ts) で入力を検証し、登録時は[規約同意](components/RegistrationTerms.tsx)と[画面の対応版](registration.ts)も確認する。
+- [emailActions.ts](emailActions.ts) で登録・メール確認・再送のリクエストを作り、受付結果を検証する。[VerifyEmail](components/VerifyEmail.tsx) と [ResendEmail](components/ResendEmail.tsx) が確認・再送を担当する。
 - [PasswordField](components/PasswordField.tsx) / [GoogleButton](components/GoogleButton.tsx)：表示切替とGoogleボタンの見た目。Google・再設定の実処理は未接続。
 - [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
 - [api.ts](api.ts) / [emailLoginApi.ts](emailLoginApi.ts)：文脈と本人セッションのGET、CSRF付きメールログインのPOST。同一Origin・Cookie・no-store・タイムアウトは[共通の通信処理](authHttp.ts)にまとめている。
@@ -18,7 +19,13 @@
 - [styles](styles/)：共通設定、レイアウト、入力、ボタン、通知のCSS。画面は白背景・青いボタンの1列構成。
 - [demo](demo/)：契約に合わせた仮の応答で状態を選ぶ開発用入口。通常入口からは参照しない。
 
-認証文脈の期限はセッションの失効時刻ではない。表示中の初回読み込みで文脈を取得し、期限切れ後は利用者の操作で再確認する。非表示での起動や、放置・タブ復帰だけではGETせず、サーバーの無操作期限を延長しない。429の待ち時間は端末時計ではなく経過時間を使う。
+認証文脈の期限はセッションの失効時刻ではない。表示中の初回読み込みで文脈を取得し、期限切れ後は利用者の操作で再確認する。非表示での起動や、放置・タブ復帰だけでは認証文脈を取得せず、サーバーの無操作期限を延長しない。429の待ち時間は端末時計ではなく経過時間を使う。
+
+規約URLの設定手順は[開発手順](../../../../../docs/operations/development.md)を参照。登録を有効にした通常入口では、初回表示・タブ復帰・オンライン復帰時と、登録時に `CLIENT_UPDATE_REQUIRED` を受けたときにCookieなしで `GET /v1/client-policy` を照会する。429の待機中は再照会を止める。
+
+登録と再送は同じ受付画面に進み、アドレスの登録状況を表示しない。送信結果が不明な場合は受信箱の確認を案内する。認証状態を再確認しても自動で再送せず、パスワードと規約同意は復元しない。
+
+確認メールのリンクは `/auth/verify-email#token=…` とする。[起動時](verificationLink.ts)にトークンを読み取り、履歴のURLを `/` に置き換える。本人が確認ボタンを押してから送信し、成功後はログインを案内する。再送画面は `/auth/resend-verification` から開ける。
 
 メールログインは確認済みの匿名文脈から1回だけ送信し、応答後に文脈を取り直す。別のタブでログイン状態が変わる場合に備え、以下の照合を行う。
 
@@ -27,7 +34,9 @@
 
 照合が終わるまで、ログイン応答のIDだけをメモリに保持する。本人照会が失敗した場合も、手動の再確認で同じIDと照合する。不一致なら本人情報を隠し、アカウントやセッションが切り替わった可能性を案内する。照合が完了するか未ログインが確定するとIDを破棄する。再確認はGETのみで、パスワードを再送しない。
 
-再確認中は送信と画面切替を止め、編集中の欄のフォーカスは維持する。一時障害から未ログインに復帰した場合に戻すのは、登録／ログインの選択・表示名・メールだけ。パスワードは復元しない。入力内容や認証情報をStorage、URL、ログに保存しない。画面の表示状態は業務API側の認可の代わりにはならない。
+規約タブから戻った直後も、未ログインで開いていたフォームは操作できる。送信ボタンやEnterで送信した場合は、認証状態を再確認し、未ログインと確認できたときだけ最新のCSRFトークンで1回送信する。確認に失敗したり、確認中に再びタブを離れたりした場合は送信しない。
+
+入力中の再確認では送信と画面切替を止め、編集中の欄のフォーカスは維持する。一時障害から未ログインに復帰した場合に戻すのは、登録／ログインの選択・表示名・メールだけ。パスワードは復元しない。入力内容や認証情報をStorage、URL、ログに保存しない。画面の表示状態は業務API側の認可の代わりにはならない。
 
 ## ローカルで見る
 
@@ -50,6 +59,6 @@ npm run build
 
 ## 次の実装
 
-登録フォームの規約同意と`registerEmail`接続は正式な登録規約本文・掲載URLの確認待ち。メール確認、Google、追加認証の完了、MFA・回復、認証手段の追加/解除、セッション失効操作、退会は後続範囲。
+正式な登録規約の掲載と実配送を含む検証が残る。[メール登録・確認の検証記録](../../../../../docs/testing/reports/2026-12-14-email-registration-ui.md)を参照。Google、追加認証の完了、MFA・回復、認証手段の追加/解除、セッション失効操作、退会は後続範囲。
 
 型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。試験範囲は[共通基盤](../../../../../docs/testing/auth-ui-foundation.md)、[本人セッション表示](../../../../../docs/testing/reports/2026-12-08-my-session-ui.md)、[メールログイン](../../../../../docs/testing/reports/2026-12-10-email-login-ui.md)を参照。

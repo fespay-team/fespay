@@ -13,6 +13,7 @@
   font-weight: 700 !important;
 }
 .auth-button:not(:disabled):hover { background: #133eb8; }
+.auth-shell a.auth-button { text-decoration: none; text-align: center; }
 
 .auth-button--secondary {
   border-color: var(--auth-border);
@@ -32,6 +33,7 @@
   text-underline-offset: 2px;
 }
 .auth-forgot { justify-self: end; margin-top: -.625rem; }
+.auth-resend { display: grid; place-items: center; min-height: 44px; }
 
 .auth-divider {
   display: flex;
