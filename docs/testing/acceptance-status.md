@@ -10,7 +10,7 @@
 
 | 試験ID | 対象要件（現行要件書表記） | 状態 | 受入管理窓口 | 追加の設計書 / Issue（共通対応は上記） | 試験報告 / 証跡 |
 | --- | --- | --- | --- | --- | --- |
-| AT-001 | ACC-01 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [関連する画面基盤](auth-ui-foundation.md)では入力・文脈表示を部分検証。 / [認証の実施結果](reports/2026-12-07-account-auth.md) |
+| AT-001 | ACC-01 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [関連する画面基盤](auth-ui-foundation.md)では入力・文脈表示を部分検証。 / [認証の実施結果](reports/2026-12-07-account-auth.md) / [既存利用者のメールログイン画面](reports/2026-12-10-email-login-ui.md)（登録・Googleは対象外） |
 | AT-002 | ACC-02 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-003 | ACC-03/04 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [部分検証](auth-identity-list.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-004 | ACC-05 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [部分検証](auth-session-adapter.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) / [U01本人セッション表示の部分検証](reports/2026-12-08-my-session-ui.md) |

@@ -37,6 +37,30 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
     '追加認証の有効期限が切れました',
     '認証状態を再確認して、ログインをやり直してください。',
   ],
+  invalid_credentials: [
+    'ログインできませんでした',
+    'メールアドレスとパスワードを確認してください。',
+  ],
+  login_forbidden: [
+    'このアカウントではログインできません',
+    'メールアドレスの確認がお済みかお確かめください。解決しない場合は運営へお問い合わせください。',
+  ],
+  login_context_invalid: [
+    'ログインの準備をやり直してください',
+    '認証状態を再確認してください。',
+  ],
+  login_input_invalid: [
+    '入力内容を確認してください',
+    'メールアドレスの形式とパスワードの入力条件を確認してください。',
+  ],
+  login_unknown: [
+    'ログイン結果を確認できませんでした',
+    'パスワードは再送せず、まず現在の認証状態を確認してください。',
+  ],
+  login_changed: [
+    'ログイン状態が変わりました',
+    '別のアカウントやセッションに切り替わった可能性があります。本人情報を非表示にしています。ほかのタブのログイン状態を確認してください。',
+  ],
 };
 
 export function authIssue(kind: AuthIssueKind, retryAt?: number): AuthIssue {
@@ -60,8 +84,11 @@ export function needsLoginAction(kind: AuthIssueKind): boolean {
 export function authResponseIssue(read: AuthRead, status: number, retryAfter: string | null): AuthIssue {
   if (status === 401) return authIssue(read === 'context' ? 'context_unauthorized' : 'unauthorized');
   if (status === 403) return authIssue('forbidden');
-  if (status !== 429) return authIssue('unavailable');
+  if (status === 429) return rateLimitIssue(retryAfter);
+  return authIssue('unavailable');
+}
 
+export function rateLimitIssue(retryAfter: string | null): AuthIssue {
   const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 30;
   const now = performance.now();
   // A valid but unrepresentably long wait must never become a short fallback.

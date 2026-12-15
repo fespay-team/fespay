@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AuthFormPreview } from '../AuthFormPreview';
+import { AccountForms } from '../AccountForms';
 import { authIssue, AuthRequestError } from '../authIssues';
 import type { AuthContext } from '../contracts';
 import { createAuthController } from '../controller';
@@ -33,7 +33,7 @@ test('a 503 suspends the form; even a pending retry must not show the draft unti
   assert.equal(view(), 'checking');
   await recheck;
   assert.equal(view(), 'draft-only');
-  assert.equal(renderToStaticMarkup(createElement(AuthFormPreview, { view: 'draft-only' })), '');
+  assert.equal(renderToStaticMarkup(createElement(AccountForms, { view: 'draft-only' })), '');
   fail = false;
   const retry = controller.refresh();
   assert.equal(view(), 'draft-only');
@@ -56,7 +56,7 @@ test('a credential failure or a different authentication stage discards the enti
 });
 
 test('background verification leaves editing fields enabled and blocks submission and mode changes', () => {
-  const html = renderToStaticMarkup(createElement(AuthFormPreview, { view: 'checking' }));
+  const html = renderToStaticMarkup(createElement(AccountForms, { view: 'checking' }));
   assert.doesNotMatch(html, /<(?:fieldset|input)\b[^>]*\bdisabled/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
   assert.match(html, /<button[^>]*disabled[^>]*>新規登録<\/button>/);
