@@ -1,0 +1,166 @@
+{
+  "checkedAt": "2026-12-15T17:44:05+09:00",
+  "timeZone": "Asia/Tokyo",
+  "branch": "feature/30-register-payment-b-fixture",
+  "previousMain": "3a93a6c8ddaa0a924ef32a093b18c7cb43179dba",
+  "originalFeatureHead": "faef710049657bf489f6c2b08ff7d00d6fd342f6",
+  "intermediateCommit": "a5e39c4c7327629a6ee30b433c2c458130b41b30",
+  "integratedMain": "3fc40b4ba668309476fd84732efdbbcd92a34ede",
+  "testedTree": "fdabc629dba51b478d02af293f206eec766b9b07",
+  "appsTree": "a985fde5a80430641f7cfdb93dcc13eb9f29dfa9",
+  "scriptsTree": "249a11d43d01b96477ebbc681bacec39e86f471a",
+  "tests": {
+    "management": {
+      "tests": 695,
+      "pass": 695,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "previousCasesRetained": 695,
+      "addedCases": [],
+      "sortedCaseNamesSha256": "42125e7fa497283a8bf4f463495d6e1b67d43a5308bb93a35e6f5a2e83cb87b2"
+    },
+    "auth": {
+      "tests": 96,
+      "pass": 96,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "previousCasesRetained": 75,
+      "addedCases": [
+        "AUTHENTICATED response requires matching fresh context before any private read",
+        "LOGIN_CHALLENGE response requires matching fresh context before any private read",
+        "a 429 uses the monotonic Retry-After deadline even without a JSON body",
+        "a 503 followed by an account switch never reveals the new account on retry",
+        "a 503 followed by the original session recovers without another login POST",
+        "a different challenge after login also requires manual reconciliation",
+        "a different login stage blocks private reads until an anonymous context permits a new login",
+        "a missing CSRF token or an already cancelled submission never sends credentials",
+        "a rate-limited write keeps the wait even after lifecycle invalidation",
+        "an anonymous context immediately after login asks for a new sign-in without a private read",
+        "double submit, focus and manual recheck do not race a pending cookie change",
+        "email entry rejects invalid dots and top-level domains before a POST",
+        "expired, unconfirmed and read-only contexts cannot write",
+        "leaving the form before the POST starts prevents the write",
+        "login posts the original credentials once with same-origin cookies and the current CSRF token",
+        "manual rechecks keep rejecting a different session or account after login",
+        "network failure and timeout have unknown outcomes and never replay the POST",
+        "only 202 with a valid challenge is a challenge outcome, not an authenticated session",
+        "only known status/code pairs produce actionable feedback; never echo server messages",
+        "only the connected login form invites an actual sign-in",
+        "rejected or ambiguous login requires a fresh context and never replays credentials"
+      ],
+      "sortedCaseNamesSha256": "ac0791d4a9732efee260c8c856eb3f8bf1c561b8bd0953a7a672ae4a622dc66e"
+    },
+    "api": {
+      "tests": 11,
+      "pass": 11,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "previousCasesRetained": 10,
+      "addedCases": [
+        "charge HTTP validation reuses the shared request, CSRF and revision contracts"
+      ],
+      "sortedCaseNamesSha256": "8c88d660b9bc31c14cea38518d39f411cee60f12f32dcdb2198e31c4e649f3db"
+    },
+    "reload": {
+      "tests": 4,
+      "pass": 4,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "previousCasesRetained": 4,
+      "addedCases": [],
+      "sortedCaseNamesSha256": "f90c019cc1fa3ceef7341df72312d91cdd2cdf4b32330321899fc4f86e1601a7"
+    },
+    "focusedWithinManagement": 45
+  },
+  "typecheckExit": 0,
+  "buildExit": 0,
+  "designExit": 0,
+  "buildIsolation": {
+    "files": [
+      "index.html",
+      "assets/index-DSz6CKEA.js",
+      "assets/index-xeDR-oUL.css"
+    ],
+    "excludedMarkers": [
+      "fespay:m05:",
+      "fespay:m04:",
+      "mg-register",
+      "mg-reception",
+      "management-demo.html",
+      "auth-demo.html",
+      "スマホレジ",
+      "DEMO店舗の緊急停止を解除"
+    ],
+    "formalAuthEntry": true,
+    "formalManagementModules": 0,
+    "formalAuthDemoModules": 0,
+    "demoContainsM04AndM05": true
+  },
+  "browser": {
+    "m05Cases": 34,
+    "m04Cases": 30,
+    "priorCaseOrderPreserved": true,
+    "fixtureV1Requests": 0,
+    "pageJavaScriptExceptions": 0,
+    "pageConsoleErrors": 0,
+    "automaticPostRetriesObserved": 0,
+    "formalEntryControl": {
+      "path": "/",
+      "request": "GET /v1/auth/context",
+      "requests": 2,
+      "proxy": "ECONNREFUSED 127.0.0.1:1",
+      "initiators": [
+        [
+          "requestAuth",
+          "/src/features/auth/authHttp.ts"
+        ],
+        [
+          "get",
+          "/src/features/auth/api.ts"
+        ],
+        [
+          "getContext",
+          "/src/features/auth/api.ts"
+        ],
+        [
+          "readAuthState",
+          "/src/features/auth/readAuthState.ts"
+        ],
+        [
+          "read",
+          "/src/features/auth/controller.ts"
+        ],
+        [
+          "refresh",
+          "/src/features/auth/controller.ts"
+        ],
+        [
+          "observeAuth",
+          "/src/features/auth/useAuth.ts"
+        ],
+        [
+          "",
+          "/src/features/auth/useAuth.ts"
+        ]
+      ]
+    }
+  },
+  "initialBrowserAttempts": {
+    "profile": "WSL shared path",
+    "m04": "prepared/uncertain timeout",
+    "m05": "queued write timeout",
+    "retryProfile": "Windows local temporary directory"
+  },
+  "excluded": {
+    "databaseIntegration": "WSL Docker integration unavailable; no local engine socket",
+    "formalAcceptance": "70 unexecuted"
+  }
+}

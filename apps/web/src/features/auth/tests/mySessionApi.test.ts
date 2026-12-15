@@ -2,19 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AuthRequestError, createAuthAdapter } from '../api';
 import { parseMySession } from '../mySession';
+import { wireSession as session } from './sessionFixtures';
 
-const checkedAt = '2026-12-08T03:10:20.123456Z';
-const idleExpiresAt = '2026-12-15T03:10:20.123456Z';
-const absoluteExpiresAt = '2027-01-06T08:00:00Z';
-const account = {
-  account_id: '22222222-2222-4222-8222-222222222222', display_name: '来場者🎆',
-  email: 'guest+test@example.test', email_verified: true, status: 'ACTIVE', version: '9007199254740993',
-};
-const session = {
-  session_id: '11111111-1111-4111-8111-111111111111', account,
-  idle_expires_at: idleExpiresAt, absolute_expires_at: absoluteExpiresAt, checked_at: checkedAt,
-  business_mfa_expires_at: null, privileged_mfa_verified_at: '2026-12-07T03:10:20Z',
-};
+const { account, checked_at: checkedAt, idle_expires_at: idleExpiresAt, absolute_expires_at: absoluteExpiresAt } = session;
 
 test('getMySession uses the same-origin cookie and returns only the personal display fields', async () => {
   const api = createAuthAdapter(async (path, init) => {

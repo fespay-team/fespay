@@ -39,6 +39,8 @@ import {
   proofSchema,
 } from './mfa.js';
 import { listIdentities } from './identity-list.js';
+import { ChargeSubjectChanged, createChargeApi, type ChargeSubject, type FindChargeSubject, type WithChargeActor } from './charge-api.js';
+import { createWalletApi } from './wallet-api.js';
 import { registerCartRoutes } from './cart-api.js';
 import { registerProductRoutes } from './product-api.js';
 import { EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
@@ -100,9 +102,15 @@ export function createSessionApi(
   const requestIds = new WeakMap<Request, string>();
   // All operations acquire the business account before any session row. Two
   // devices of one actor cannot deadlock by holding each other's session first.
+  function isRetryableTransactionError(error: unknown) {
+    return !!error && typeof error === 'object' && 'code' in error &&
+      (error.code === '40P01' || error.code === '40001');
+  }
+
   async function withActor<T>(
     headers: Headers,
-    action: (client: PoolClient, actor: Actor) => Promise<T>,
+    action: (client: PoolClient, actor: Actor, subject?: ChargeSubject) => Promise<T>,
+    findChargeSubject?: FindChargeSubject,
   ): Promise<T | null> {
     cookie(headers, SESSION_COOKIE);
     cookie(headers, PREAUTH_COOKIE);
@@ -118,16 +126,48 @@ export function createSessionApi(
     if (!verified) return null;
     let client: PoolClient | undefined;
     let transaction = false;
+    const commit: { state: 'before commit' | 'commit sent' | 'committed' } = { state: 'before commit' };
+    const cleanupErrors: unknown[] = [];
+    let processingError: unknown;
+    let discardChargeConnection = false;
     try {
       client = await pool.connect();
       await client.query('BEGIN');
       transaction = true;
-      const account = (
-        await client.query(
-          'SELECT id,status,version::text FROM public.accounts WHERE auth_user_ref=$1 FOR UPDATE',
-          [verified.user.id],
-        )
-      ).rows[0];
+      const tx = client;
+      const userId = verified.user.id;
+      let subject: ChargeSubject | undefined;
+      const lockActor = async (actorId?: string) => (await tx.query<{ id: string; status: string; version: string }>(
+        actorId === undefined
+          ? 'SELECT id,status,version::text FROM public.accounts WHERE auth_user_ref=$1 FOR UPDATE'
+          : 'SELECT id,status,version::text FROM public.accounts WHERE auth_user_ref=$1 AND id=$2 FOR UPDATE',
+        actorId === undefined ? [userId] : [userId, actorId],
+      )).rows[0];
+      let account: Awaited<ReturnType<typeof lockActor>> | undefined;
+      if (findChargeSubject) {
+        const actorId = (await client.query<{ id: string }>(
+          'SELECT id FROM public.accounts WHERE auth_user_ref=$1', [verified.user.id],
+        )).rows[0]?.id;
+        if (actorId) {
+          const subjectId = await findChargeSubject(client);
+          // Separate row acquisitions guarantee the order even when modes differ.
+          const ids = [...new Set(subjectId ? [actorId, subjectId] : [actorId])].sort();
+          for (const id of ids) {
+            if (id === actorId) {
+              account = await lockActor(actorId);
+              if (!account) throw new ChargeSubjectChanged();
+              if (subjectId === actorId) subject = { id, active: account.status === 'ACTIVE' };
+            } else {
+              const target = (await client.query<{ status: string }>(
+                'SELECT status FROM public.accounts WHERE id=$1 FOR SHARE', [id],
+              )).rows[0];
+              subject = { id, active: target?.status === 'ACTIVE' };
+            }
+          }
+        }
+      } else {
+        account = await lockActor();
+      }
       if (!account) throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true); // Never provision a business account from GET.
       if (account.status === 'DELETED' || account.status === 'DELETION_PENDING')
         throw unauthorized();
@@ -151,7 +191,9 @@ export function createSessionApi(
           [session.id, new Date(now)],
         );
         await client.query('DELETE FROM auth.session WHERE id=$1', [session.id]);
+        commit.state = 'commit sent';
         await client.query('COMMIT');
+        commit.state = 'committed';
         transaction = false;
         return null;
       }
@@ -183,7 +225,9 @@ export function createSessionApi(
       if (context.account_id !== account.id) throw unavailable();
       if (context.revoked_at) {
         await client.query('DELETE FROM auth.session WHERE id=$1', [session.id]);
+        commit.state = 'commit sent';
         await client.query('COMMIT');
+        commit.state = 'committed';
         transaction = false;
         return null;
       }
@@ -221,18 +265,64 @@ export function createSessionApi(
         },
         mfaExpires,
         privilegedMfa: context.privileged_mfa_verified_at,
-      });
+      }, subject);
+      commit.state = 'commit sent';
       await client.query('COMMIT');
+      commit.state = 'committed';
       transaction = false;
       return result;
     } catch (error) {
-      if (transaction && client) await client.query('ROLLBACK').catch(() => {});
+      if (findChargeSubject) {
+        processingError = error;
+        // A failed BEGIN or an unconfirmed COMMIT leaves the connection in doubt.
+        discardChargeConnection = !transaction ||
+          (commit.state === 'commit sent' && !isRetryableTransactionError(error));
+        if (transaction && client) {
+          try {
+            await client.query('ROLLBACK');
+          } catch (rollbackError) {
+            cleanupErrors.push(rollbackError);
+            discardChargeConnection = true;
+          }
+        }
+      } else if (transaction && client) {
+        await client.query('ROLLBACK').catch(() => {});
+      }
       if (error instanceof ApiError) throw error;
       throw unavailable(error);
     } finally {
-      client?.release();
+      if (!findChargeSubject) {
+        client?.release();
+      } else if (client) {
+        try {
+          if (discardChargeConnection) client.release(true);
+          else client.release();
+        } catch (releaseError) {
+          cleanupErrors.push(releaseError);
+        }
+        if (cleanupErrors.length) {
+          // Keep the original SQLSTATE in cause and the cleanup failures in errors.
+          // The outer retry loop must not unwrap this cleanup error to retry.
+          throw unavailable(new AggregateError(cleanupErrors, 'Charge connection cleanup failed: ' + commit.state, {
+            cause: processingError,
+          }));
+        }
+      }
     }
   }
+  const withChargeActor: WithChargeActor = async (headers, findSubject, action) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await withActor(headers, (client, actor, subject) => action(client, actor, subject), findSubject);
+      } catch (error) {
+        const cause = error instanceof ApiError && error.code === 'DB_UNAVAILABLE' ? error.cause : undefined;
+        if (attempt >= 3 || !(error instanceof ChargeSubjectChanged || isRetryableTransactionError(cause))) throw error;
+        // withActor has rolled back and released its connection before this delay.
+        await delay(randomInt(5, 25));
+      }
+    }
+  };
+
   function response(data: unknown, cookies: string[] = [], status = 200) {
     const headers = new Headers({
       'Content-Type': 'application/json',
@@ -243,7 +333,7 @@ export function createSessionApi(
     for (const value of cookies) headers.append('Set-Cookie', value);
     return new Response(JSON.stringify(data), { status, headers });
   }
-  function sessionCookie(headers: Headers, actor: Actor) {
+  function sessionCookie(headers: Headers, actor: Pick<Actor, 'expires' | 'now'>) {
     return setCookie(SESSION_COOKIE, cookie(headers, SESSION_COOKIE)!, actor.expires, actor.now);
   }
   function query(request: Request, allowed: string[]) {
@@ -786,6 +876,21 @@ export function createSessionApi(
     if (!result) throw unauthorized();
     return result;
   });
+  router.route('/', createChargeApi({
+    withActor,
+    withChargeActor,
+    config,
+    codec,
+    sessionCookie,
+    requestId: (request) => requestIds.get(request) ?? randomUUID(),
+  }));
+  router.route('/', createWalletApi({
+    withActor,
+    config,
+    codec,
+    sessionCookie,
+    requestId: (request) => requestIds.get(request) ?? randomUUID(),
+  }));
   const authorizeOwnerEvent = (headers: Headers, eventId: string, afterAuthorization: () => void) =>
     withActor(headers, async (client, actor) => {
       const owner = await client.query(

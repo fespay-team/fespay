@@ -54,5 +54,5 @@ export function useAuth(adapter: AuthAdapter) {
   const [controller] = useState(() => createAuthController(adapter));
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   useEffect(() => observeAuth(controller), [controller]);
-  return { state, refresh: controller.refresh };
+  return { state, refresh: controller.refresh, login: controller.login };
 }
