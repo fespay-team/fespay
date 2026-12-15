@@ -59,15 +59,18 @@ test(
       const { api, validate } = observeAuthContract(
         createApp(async () => {}, createSessionApi(config, auth, pool)),
       );
-      const context = await api.request('/v1/auth/context');
-      let cookie = context.headers.getSetCookie()[0].split(';')[0];
-      const headers = {
-        origin: config.origin,
-        cookie,
-        'content-type': 'application/json',
-        'X-CSRF-Token': (await context.json()).csrf_token,
-        'X-FesPay-Client-Revision': '1',
-      };
+      async function preauthHeaders() {
+        const context = await api.request('/v1/auth/context');
+        return {
+          origin: config.origin,
+          cookie: context.headers.getSetCookie()[0].split(';')[0],
+          'content-type': 'application/json',
+          'X-CSRF-Token': (await context.json()).csrf_token,
+          'X-FesPay-Client-Revision': '1',
+        };
+      }
+      const headers = await preauthHeaders();
+      let cookie = headers.cookie;
       const post = async (path: string, body: unknown, h?: typeof headers) => {
         if (!h) {
           const ctx = await api.request('/v1/auth/context', { headers: { cookie } });
@@ -137,12 +140,7 @@ test(
           [aggregate],
         );
         assert.equal((await post('email/login', { email: address, password })).status, 401);
-        const fresh = await api.request('/v1/auth/context');
-        const otherContext = {
-          ...headers,
-          cookie: fresh.headers.getSetCookie()[0].split(';')[0],
-          'X-CSRF-Token': (await fresh.json()).csrf_token,
-        };
+        const otherContext = await preauthHeaders();
         const blocked = await post('email/login', { email: address.toUpperCase(), password }, otherContext);
         assert.equal(blocked.status, 429);
         const seconds = Number(blocked.headers.get('Retry-After'));
@@ -153,6 +151,18 @@ test(
         ]);
         assert.equal(remaining.rowCount, 0);
       });
+      await t.test(
+        'concurrent logins from distinct contexts both succeed after a failed attempt',
+        async () => {
+          const failed = await post('email/login', { email, password: nextPassword });
+          assert.equal(failed.status, 401);
+          const devices = await Promise.all([preauthHeaders(), preauthHeaders()]);
+          const logins = await Promise.all(
+            devices.map((h) => post('email/login', { email, password }, h)),
+          );
+          assert.deepEqual(logins.map((r) => r.status), [200, 200]);
+        },
+      );
       await t.test(
         'reset request is uniform, throttled, and SMTP reset revokes all sessions',
         async () => {
@@ -178,12 +188,7 @@ test(
         },
       );
       await t.test('concurrent logins retire their preauth cookie once', async () => {
-        const ctx = await api.request('/v1/auth/context');
-        const frozen = {
-          ...headers,
-          cookie: ctx.headers.getSetCookie()[0].split(';')[0],
-          'X-CSRF-Token': (await ctx.json()).csrf_token,
-        };
+        const frozen = await preauthHeaders();
         const login = () => post('email/login', { email, password: nextPassword }, frozen);
         const both = await Promise.all([login(), login()]);
         assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);
