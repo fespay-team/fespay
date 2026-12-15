@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AuthField } from '../components/AuthField';
+import { AuthForm } from '../components/AuthForm';
 import { AuthNotice } from '../components/AuthNotice';
+import { RegistrationTerms } from '../components/RegistrationTerms';
 import { AccountForms } from '../AccountForms';
 
 test('field labels and instructions remain connected when errors are displayed', () => {
@@ -50,6 +52,32 @@ test('the login form explains why the user is back after confirmed sign-out', ()
   const html = renderToStaticMarkup(createElement(AccountForms, { loginRequired: true }));
   assert.match(html, /role="status">続けるには、もう一度ログインしてください。/);
   assert.match(html, /入力内容は送信されません/);
+});
+
+test('password rules match the operation before the first submission', () => {
+  for (const mode of ['login', 'register'] as const) {
+    const html = renderToStaticMarkup(createElement(AuthForm, {
+      draft: { mode, displayName: '', email: '' }, setDraft() {}, actionsDisabled: false,
+      onLogin: async () => {},
+      registration: mode === 'register' ? { termsUrl: '/terms', policy: 'available', submit: async () => {} } : undefined,
+    }));
+    assert.match(html, /15〜128文字.*前後の空白/);
+    if (mode === 'register') {
+      assert.match(html, /よく使われるパスワード.*同じ文字の繰り返し/);
+      assert.match(html, /autoComplete="new-password"/);
+    } else {
+      assert.doesNotMatch(html, /よく使われる|同じ文字の繰り返し/);
+      assert.match(html, /autoComplete="current-password"/);
+    }
+  }
+});
+
+test('outdated policy explains how to return to registration before a POST', () => {
+  const html = renderToStaticMarkup(createElement(RegistrationTerms, {
+    registration: { termsUrl: '/terms', policy: 'outdated', submit: async () => {} }, onChange() {},
+  }));
+  assert.match(html, /入力内容が消えます。ログイン画面で「新規登録」/);
+  assert.match(html, /type="button"[^>]*>画面を更新する/);
 });
 
 test('only the connected login form invites an actual sign-in', () => {
