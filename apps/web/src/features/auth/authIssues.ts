@@ -57,6 +57,10 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
     'ログイン結果を確認できませんでした',
     'パスワードは再送せず、まず現在の認証状態を確認してください。',
   ],
+  login_changed: [
+    'ログイン状態が変わりました',
+    '別のアカウントやセッションに切り替わった可能性があります。本人情報を非表示にしています。ほかのタブのログイン状態を確認してください。',
+  ],
 };
 
 export function authIssue(kind: AuthIssueKind, retryAt?: number): AuthIssue {

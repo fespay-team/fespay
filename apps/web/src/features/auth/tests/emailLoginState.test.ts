@@ -5,6 +5,7 @@ import { createAuthAdapter } from '../api';
 import type { AuthContext, AuthState, EmailLogin } from '../contracts';
 import { createAuthController } from '../controller';
 import { formViewFor } from '../formRecovery';
+import type { SessionIdentity } from '../mySession';
 import { testSession, wireSession } from './sessionFixtures';
 
 const credentials = { email: 'person@example.test', password: 'test-only-password' };
@@ -24,9 +25,14 @@ const challenged = { stage: 'LOGIN_CHALLENGE', challengeId: challenge.login_chal
 function fixture(loginEmail: EmailLogin | undefined, now = () => 0) {
   let context = anonymous;
   const calls: string[] = [];
+  const checks: (SessionIdentity | undefined)[] = [];
   const controller = createAuthController({
     async getContext() { calls.push('context'); return context; },
-    async getMySession() { calls.push('session'); return testSession(0); },
+    async getMySession(_signal, expected) {
+      calls.push('session');
+      checks.push(expected);
+      return testSession(0);
+    },
     loginEmail: loginEmail && ((input, token, signal) => {
       calls.push('login');
       assert.deepEqual(input, credentials);
@@ -34,7 +40,7 @@ function fixture(loginEmail: EmailLogin | undefined, now = () => 0) {
       return loginEmail(input, token, signal);
     }),
   }, now);
-  return { controller, calls, setContext(next: AuthContext) { context = next; } };
+  return { controller, calls, checks, setContext(next: AuthContext) { context = next; } };
 }
 
 function errorKind(state: AuthState) {
@@ -92,6 +98,9 @@ test('double submit, focus and manual recheck do not race a pending cookie chang
   f.setContext(account);
   await f.controller.refresh();
   assert.deepEqual(f.calls, ['context', 'login', 'context', 'session']);
+  assert.deepEqual(f.checks, [signedIn.identity]);
+  await f.controller.refresh();
+  assert.deepEqual(f.checks, [signedIn.identity, undefined], 'successful verification releases the IDs');
 });
 
 test('leaving the form before the POST starts prevents the write', async () => {
@@ -105,32 +114,89 @@ test('leaving the form before the POST starts prevents the write', async () => {
   assert.deepEqual(f.calls, ['context']);
 });
 
-test('mismatched stages require manual reconciliation and never disclose private data', async () => {
-  for (const [result, next] of [[signedIn, anonymous], [challenged, account]] as const) {
+test('an anonymous context immediately after login asks for a new sign-in without a private read', async () => {
+  const f = fixture(async () => signedIn);
+  await f.controller.refresh();
+  await f.controller.login(credentials);
+  const state = f.controller.getSnapshot();
+  assert.ok(state.status === 'ready' && !state.session && state.loginRequired);
+  assert.deepEqual(f.calls, ['context', 'login', 'context']);
+});
+
+test('a different login stage blocks private reads until an anonymous context permits a new login', async () => {
+  for (const [result, next] of [[signedIn, challenge], [challenged, account]] as const) {
     const f = fixture(async () => result);
     await f.controller.refresh();
     f.setContext(next);
     await f.controller.login(credentials);
-    assert.equal(errorKind(f.controller.getSnapshot()), 'login_unknown');
-    assert.deepEqual(f.calls, ['context', 'login', 'context']);
+    assert.equal(errorKind(f.controller.getSnapshot()), 'login_changed');
+    await f.controller.refresh();
+    assert.equal(errorKind(f.controller.getSnapshot()), 'login_changed');
+    assert.deepEqual(f.calls, ['context', 'login', 'context', 'context']);
+    f.setContext(anonymous);
+    await f.controller.refresh();
+    const state = f.controller.getSnapshot();
+    assert.ok(state.status === 'ready' && !state.session && state.loginRequired);
+    assert.equal(formViewFor(state), 'editing');
   }
 });
 
-test('a different session or account after login never reaches the owner view', async () => {
-  const otherId = '33333333-3333-4333-8333-333333333333';
-  for (const changed of [
-    { ...wireSession, session_id: otherId },
-    { ...wireSession, account: { ...wireSession.account, account_id: otherId } },
-  ]) {
-    const replies: unknown[] = [anonymous, wireSession, account, changed];
-    const adapter = createAuthAdapter(async () => Response.json(replies.shift()));
-    const controller = createAuthController(adapter, () => 0);
-    await controller.refresh();
-    await controller.login(credentials);
-    assert.equal(replies.length, 0);
-    assert.equal(errorKind(controller.getSnapshot()), 'login_unknown');
-    assert.ok(!JSON.stringify(controller.getSnapshot()).includes(changed.account.email));
+const otherId = '33333333-3333-4333-8333-333333333333';
+const otherAccount = {
+  ...wireSession,
+  account: { ...wireSession.account, account_id: otherId, display_name: '別の利用者', email: 'other@example.test' },
+};
+
+async function loginWithSessions(...sessions: (typeof wireSession | Response)[]) {
+  let posts = 0;
+  const adapter = createAuthAdapter(async (url, request) => {
+    if (request?.method === 'POST') {
+      posts++;
+      return Response.json(wireSession);
+    }
+    if (url === '/v1/auth/context') return Response.json(posts ? account : anonymous);
+    const session = sessions.shift();
+    return session instanceof Response ? session : Response.json(session);
+  });
+  const controller = createAuthController(adapter, () => 0);
+  await controller.refresh();
+  await controller.login(credentials);
+  return { controller, posts: () => posts };
+}
+
+test('manual rechecks keep rejecting a different session or account after login', async () => {
+  for (const changed of [{ ...wireSession, session_id: otherId }, otherAccount]) {
+    const { controller, posts } = await loginWithSessions(changed, changed, changed);
+    assert.equal(errorKind(controller.getSnapshot()), 'login_changed');
+    for (let i = 0; i < 2; i++) {
+      await controller.refresh();
+      const state = controller.getSnapshot();
+      assert.equal(errorKind(state), 'login_changed');
+      assert.ok(!JSON.stringify(state).includes(changed.account.email));
+      assert.ok(!JSON.stringify(state).includes(wireSession.session_id));
+    }
+    assert.equal(posts(), 1);
   }
+});
+
+test('a 503 followed by an account switch never reveals the new account on retry', async () => {
+  const { controller, posts } = await loginWithSessions(new Response(null, { status: 503 }), otherAccount);
+  assert.equal(errorKind(controller.getSnapshot()), 'unavailable');
+  await controller.refresh();
+  const state = controller.getSnapshot();
+  assert.equal(errorKind(state), 'login_changed');
+  assert.doesNotMatch(JSON.stringify(state), /別の利用者|other@example/);
+  assert.equal(posts(), 1);
+});
+
+test('a 503 followed by the original session recovers without another login POST', async () => {
+  const { controller, posts } = await loginWithSessions(new Response(null, { status: 503 }), wireSession);
+  assert.equal(errorKind(controller.getSnapshot()), 'unavailable');
+  await controller.refresh();
+  const state = controller.getSnapshot();
+  assert.ok(state.status === 'ready' && state.session);
+  assert.equal(state.session.email, wireSession.account.email);
+  assert.equal(posts(), 1);
 });
 
 test('a different challenge after login also requires manual reconciliation', async () => {
@@ -138,8 +204,10 @@ test('a different challenge after login also requires manual reconciliation', as
   await f.controller.refresh();
   f.setContext(challenge);
   await f.controller.login(credentials);
-  assert.equal(errorKind(f.controller.getSnapshot()), 'login_unknown');
-  assert.deepEqual(f.calls, ['context', 'login', 'context']);
+  assert.equal(errorKind(f.controller.getSnapshot()), 'login_changed');
+  await f.controller.refresh();
+  assert.equal(errorKind(f.controller.getSnapshot()), 'login_changed');
+  assert.deepEqual(f.calls, ['context', 'login', 'context', 'context']);
 });
 
 test('rejected or ambiguous login requires a fresh context and never replays credentials', async () => {

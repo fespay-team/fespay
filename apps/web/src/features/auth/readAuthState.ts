@@ -22,8 +22,9 @@ export async function readAuthState(
   const expiresAt = deadline(start, context.checked_at, context.expires_at);
   if (!Number.isFinite(expiresAt)) return invalidResponse();
   if (expiresAt <= now()) return { status: 'stale' };
-  if (expectedLogin && context.authentication_stage !== expectedLogin.stage) {
-    throw new AuthRequestError(authIssue('login_unknown'));
+  // An anonymous context ends the pending login and allows a new sign-in.
+  if (expectedLogin && context.authentication_stage !== 'ANONYMOUS' && context.authentication_stage !== expectedLogin.stage) {
+    throw new AuthRequestError(authIssue('login_changed'));
   }
 
   if (!context.authenticated) {
@@ -32,7 +33,7 @@ export async function readAuthState(
         return { status: 'ready', context, expiresAt };
       case 'LOGIN_CHALLENGE': {
         if (expectedLogin?.stage === 'LOGIN_CHALLENGE' && context.login_challenge.challenge_id !== expectedLogin.challengeId) {
-          throw new AuthRequestError(authIssue('login_unknown'));
+          throw new AuthRequestError(authIssue('login_changed'));
         }
         const challengeExpiresAt = deadline(start, context.checked_at, context.login_challenge.expires_at);
         if (challengeExpiresAt <= now()) throw new AuthRequestError(authIssue('challenge_expired'));

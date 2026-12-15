@@ -76,7 +76,7 @@ export function readSession(value: unknown): { identity: SessionIdentity; detail
 export function parseMySession(value: unknown, expected?: SessionIdentity): MySession {
   const { identity, details } = readSession(value);
   if (expected && (identity.sessionId !== expected.sessionId || identity.accountId !== expected.accountId)) {
-    throw new AuthRequestError(authIssue('login_unknown'));
+    throw new AuthRequestError(authIssue('login_changed'));
   }
   return details;
 }

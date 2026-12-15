@@ -14,8 +14,9 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let state: AuthState = { status: 'loading' };
   let pendingRead: AbortController | undefined;
   let loginInvalidated = false;
+  // Keep only the login IDs across retries. Never expose them in the UI snapshot.
+  let expectedLogin: LoginResult | undefined;
   let rateLimit: AuthIssue | undefined;
-  // Remember only that sign-in may be needed, never the previous account or its dates.
   let promptOnNextAnonymous = false;
   const listeners = new Set<() => void>();
   const publish = (next: AuthState) => { state = next; listeners.forEach(listener => listener()); };
@@ -24,7 +25,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     if (needsLoginAction(issue.kind)) promptOnNextAnonymous = true;
     publish({ status: 'error', issue });
   }
-  async function read(expectedLogin?: LoginResult) {
+  async function read() {
     if (rateLimit?.retryAt !== undefined && now() < rateLimit.retryAt) {
       publish({ status: 'error', issue: rateLimit });
       return;
@@ -40,6 +41,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
         publish({ status: 'session-loading', expiresAt });
       }, expectedLogin);
       if (request.signal.aborted) return;
+      if (next.status === 'ready') expectedLogin = undefined;
       if (next.status === 'ready' && !next.session) {
         const awaitingChallenge = next.context.authentication_stage === 'LOGIN_CHALLENGE';
         const showLoginPrompt = !awaitingChallenge && promptOnNextAnonymous;
@@ -69,12 +71,13 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       return;
     }
     try {
-      const result = await adapter.loginEmail(credentials, token, new AbortController().signal);
+      expectedLogin = await adapter.loginEmail(credentials, token, new AbortController().signal);
+      promptOnNextAnonymous = true;
       if (loginInvalidated) {
         publishIssue(authIssue('login_unknown'));
         return;
       }
-      await read(result);
+      await read();
     } catch (error) {
       publishIssue(error instanceof AuthRequestError ? error.issue : authIssue('login_unknown'));
     }
