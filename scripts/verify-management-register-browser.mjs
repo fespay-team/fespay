@@ -112,8 +112,9 @@ async function teamRateLimits() {
     })()`));
     assert.ok(await origin.evaluate('qaPosts.creates===1&&qaPosts.cancels===1&&qa.server.inspect().transactions.length===1'));
     assert.ok(await observer.evaluate('qaPosts.creates===0&&qaPosts.cancels===0&&!qa.c.getSnapshot().transaction'));
+    assert.ok(await observer.evaluate("qa.c.getSnapshot().phase==='input' && qa.c.getSnapshot().commandStatus===undefined"));
     evidence.push({case:'team-R4-paid-after-cancel-429',waitedMs,cancelResult:'UNKNOWN',retainedReceipt:true,
-      retryHidden:true,creates:1,cancels:1,transactions:1,observerUnlocked:true,observerPosts:0});
+      retryHidden:true,creates:1,cancels:1,transactions:1,observerUnlocked:true,observerPosts:0,observerCommandCleared:true});
     await observer.close(true);
     await origin.close();
   }
@@ -141,6 +142,143 @@ async function teamRateLimits() {
       sameKeyAndBody:true,recheckedOriginal:true,noAutomaticPost:true});
     await p.close();
   }
+}
+
+// The M02 selector is also the recovery control for an unavailable settings source.
+async function restoreSettings(p, register) {
+  const selector = '#management-settings-scenario';
+  const locked = ['#management-profile', '#management-event', '#management-shop',
+    '#management-scenario', '#management-shop-scenario'];
+  if (register) locked.push('#register-id');
+  const scope = () => p.evaluate(`${JSON.stringify(locked)}.map(id=>{
+    const el=document.querySelector(id);return [el.value,el.disabled];
+  })`);
+  await p.wait(`${JSON.stringify(locked)}.every(id=>document.querySelector(id)?.disabled)`, 'locked selectors mounted');
+  const before = await scope();
+  assert.ok(before.every(([,disabled])=>disabled));
+  assert.ok(await p.evaluate(`(()=>{
+    const el=document.querySelector('${selector}');
+    return !el.disabled && el.value==='load-error' &&
+      [...el.options].filter(o=>!o.disabled && o.value!==el.value).map(o=>o.value).join()==='success';
+  })()`));
+  // Exercise the handler even for a change dispatched against a disabled option.
+  await p.select(selector, 'slow');
+  assert.equal(await p.evaluate(`document.querySelector('${selector}').value`), 'load-error');
+  await p.select(selector, 'success');
+  await p.wait(`document.querySelector('${selector}').disabled && document.querySelector('${selector}').value==='success'`, 'M02 recovery only');
+  await p.select(selector, 'load-error');
+  assert.equal(await p.evaluate(`document.querySelector('${selector}').value`), 'success');
+  assert.deepEqual(await scope(), before);
+}
+
+async function settingsIntegration() {
+  for (const dual of [false, true]) {
+    const owner = await page();
+    const cashier = dual ? await page('cashier') : undefined;
+    await owner.send('Page.bringToFront');
+    await owner.click('受付');
+    await owner.wait("!!document.querySelector('#charge-token')", 'M04 mounted');
+    // Count calls on the mounted adapter, including attempts that never commit.
+    await owner.evaluate(`(()=>{
+      const panel=document.querySelector('.mg-reception');
+      let f=panel[Object.keys(panel).find(k=>k.startsWith('__reactFiber$'))];
+      while(f && !f.memoizedProps?.actor?.fixture) f=f.return;
+      const adapter=f.memoizedProps.actor.fixture.adapter;
+      window.chargePosts=[];
+      for (const method of ['prepareCharge','completeCharge','cancelUnreceivedCharge']) {
+        const send=adapter[method];
+        adapter[method]=(...args)=>{chargePosts.push(method); return send(...args);};
+      }
+    })()`);
+    await owner.select('#management-settings-scenario', 'load-error');
+    await owner.evaluate("document.querySelector('.mg-reception details').open=true");
+    await owner.click('DEMO用受付tokenを生成');
+    await owner.click('受付QRを照合');
+    await owner.wait(`!!${owner.button('チャージを準備')} && !${owner.button('チャージを準備')}.matches(':disabled')`, 'verified QR');
+    await owner.click('チャージを準備');
+    await owner.wait("document.body.innerText.includes('処理中です')", 'M04 waiting on M02');
+    const charge = () => owner.evaluate(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('fespay:m04:v1:')))).records[0]`);
+    const pending = await charge();
+    assert.ok(pending.key && pending.phase==='pending');
+    let payment;
+    if (cashier) {
+      await cashier.send('Page.bringToFront');
+      await prepare(cashier);
+      await create(cashier);
+      payment = await cashier.evaluate('qa.c.getSnapshot().record');
+      assert.ok(payment.key && payment.requestId);
+      await owner.send('Page.bringToFront');
+      await owner.wait('qa.workspace.getSnapshot().locked', 'foreign M05 locked');
+      assert.deepEqual(await charge(), pending);
+    }
+    assert.ok(await owner.evaluate(`!!document.querySelector('.mg-reception') && !document.querySelector('.mg-register') &&
+      ${owner.button('スマホレジ')}.disabled && !document.body.innerText.includes('権限外のM05復帰記録')`));
+    await restoreSettings(owner, false);
+    await owner.wait("!!document.querySelector('#charge-reviewed')", 'same preparation after M02 recovery');
+    const prepared = await charge();
+    assert.ok(prepared.chargeId && prepared.key===pending.key && prepared.id===pending.id);
+    await owner.evaluate("document.querySelector('#charge-reviewed').click()");
+    await owner.click('現金を受領したことを確認');
+    await owner.offline(true); await owner.offline(false);
+    await owner.wait(`!!${owner.button('準備IDで正本を取得')} && !${owner.button('準備IDで正本を取得')}.disabled`, 'same preparation GET');
+    await owner.click('準備IDで正本を取得');
+    assert.deepEqual(await charge(), prepared);
+    assert.ok(await owner.evaluate("document.body.innerText.includes('受領確認済み') && document.querySelector('#management-settings-scenario').disabled"));
+    assert.deepEqual(await owner.evaluate('chargePosts'), ['prepareCharge']);
+    if (cashier) {
+      assert.deepEqual(await cashier.evaluate('qa.c.getSnapshot().record'), payment);
+      assert.ok(await cashier.evaluate("qa.server.inspect().transactions.length===0 && qa.server.inspect().writes===1"));
+      await owner.evaluate("document.querySelector('#charge-reviewed').click()");
+      await owner.click('同額のチャージを確定');
+      await owner.wait("document.body.innerText.includes('権限外のM05復帰記録')", 'M05 still locked after M04');
+      await cashier.send('Page.bringToFront');
+      assert.deepEqual(await owner.evaluate('chargePosts'), ['prepareCharge','completeCharge']);
+      await cashier.evaluate(`(()=>{
+        const r=qa.c.getSnapshot().record, key='fespay:m05:v1:'+r.actorId+':record:'+r.id;
+        window.dispatchEvent(new StorageEvent('storage',{key,oldValue:localStorage.getItem(key),newValue:null}));
+      })()`);
+      await cashier.wait('qa.c.getSnapshot().validated && !qa.c.getSnapshot().busy', 'reread after delayed notification');
+      assert.deepEqual(await cashier.evaluate('qa.c.getSnapshot().record'), payment);
+      assert.ok(await cashier.evaluate('qa.workspace.getSnapshot().locked && qa.server.inspect().writes===1'));
+      await cashier.close(true);
+    }
+    evidence.push({case:dual?'integration-M04-M05-M02':'integration-M04-M02',samePrepareKey:true,
+      sameChargeIdAfterReconnect:true,receivedCashRetained:true,scopeLocked:true,preparePosts:1,completePosts:dual?1:0,
+      ...(dual && {foreignPaymentRetained:true,delayedNotificationSafe:true})});
+    await owner.close();
+  }
+
+  // Seed a real fixture request before the outage. Deliver only its journal afterwards,
+  // so recovery can read the same page-local server without copying a token to storage.
+  const p = await observedCashier();
+  await prepare(p);
+  await p.evaluate(`(async()=>{
+    const s=qa.c.scope, state=qa.c.getSnapshot(), key=crypto.randomUUID();
+    const a=qa.server.merchant(s,()=>({authenticated:true,online:true,currentRevision:true}));
+    const payment=await a.createPaymentRequest(s.eventId,{mode:'B',basis:'AMOUNT',amount:state.amount,
+      shop_id:s.shopId,register_id:s.registerId,payer_token:state.token},key);
+    window.qaOriginal={...s,id:crypto.randomUUID(),key,operation:'createPaymentRequest',requestId:payment.payment_request_id};
+  })()`);
+  await p.select('#management-settings-scenario','load-error');
+  await p.evaluate(`(async()=>{
+    const {createRegisterRecovery,browserRegisterLease}=await import('/src/features/management/register/recovery.ts');
+    const storage={getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),keys:()=>Object.keys(localStorage)};
+    const recovery=createRegisterRecovery(qaOriginal.actorId,storage);
+    await browserRegisterLease(qaOriginal).run(async()=>recovery.put(qaOriginal));
+    await qa.workspace.revalidate();
+  })()`);
+  await p.wait("qa.c.getSnapshot().locked && !qa.c.getSnapshot().validated && qa.c.getSnapshot().error==='DEPENDENCY_UNAVAILABLE'", 'M05 blocked by M02');
+  await restoreSettings(p, true);
+  await p.click('元要求と正本を照会');
+  await p.wait("qa.c.getSnapshot().validated && qa.c.getSnapshot().phase==='awaiting' && !qa.c.getSnapshot().busy", 'M05 canonical recovery');
+  assert.ok(await p.evaluate(`(()=>{
+    const s=qa.c.getSnapshot(), r=qaOriginal, journal=JSON.parse(localStorage.getItem('fespay:m05:v1:'+r.actorId+':record:'+r.id));
+    return Object.keys(r).every(k=>s.record[k]===r[k] && journal[k]===r[k]) && s.request.payment_request_id===r.requestId &&
+      s.locked && s.commandStatus==='SUCCEEDED' && qaPosts.creates===1 && qaPosts.cancels===0 &&
+      qa.server.inspect().writes===1 && qa.server.inspect().transactions.length===0;
+  })()`));
+  evidence.push({case:'integration-M05-M02',delayedJournal:true,sameKeyAndRequest:true,scopeLocked:true,createPosts:1,cancelPosts:0,writes:1,transactions:0});
+  await p.close();
 }
 
 async function teamReview() {
@@ -425,7 +563,8 @@ try{
   if (process.env.FESPAY_REGISTER_SMOKE!=='1') {
     await teamReview();
     await teamRateLimits();
+    if (!teamCase || teamCase === 'integration') await settingsIntegration();
   }
-  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2,R4:1,R5:1}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:31;
+  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2,R4:1,R5:1,integration:3}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:34;
   assert.equal(evidence.length,expected);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
 }finally{for(const p of connections){if(p.ws.readyState===1)p.ws.close();}chrome.kill();}

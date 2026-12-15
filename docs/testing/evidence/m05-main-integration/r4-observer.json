@@ -1,0 +1,24 @@
+{
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Chrome/159.0.8154.58",
+    "revision": "@dddaafb376caed960222ec039fe068737c3bb2db",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "jsVersion": "15.9.128.52"
+  },
+  "evidence": [
+    {
+      "case": "team-R4-paid-after-cancel-429",
+      "waitedMs": 30041.099999997765,
+      "cancelResult": "UNKNOWN",
+      "retainedReceipt": true,
+      "retryHidden": true,
+      "creates": 1,
+      "cancels": 1,
+      "transactions": 1,
+      "observerUnlocked": true,
+      "observerPosts": 0,
+      "observerCommandCleared": true
+    }
+  ]
+}

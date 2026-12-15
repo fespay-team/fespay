@@ -11,6 +11,7 @@ import { Badge, EmptyState, ErrorState, LoadingState } from './components/Status
 import { ShopStatusList } from './components/ShopStatusList';
 import { OrganizerHome } from './pages/OrganizerHome';
 import { EventSettingsPage } from './pages/EventSettings';
+import { canSelectSettingsScenario } from './demoSettings';
 import { settingsScenarios, type SettingsScenario } from './settingsAdapter';
 import { createSettingsWorkspace, type SettingsWorkspace } from './settingsState';
 import { createShopFixture, shopScenarios, type ShopScenario } from './shopAdapter';
@@ -73,6 +74,8 @@ export function ManagementDemo() {
   const shopWorkspace = useMemo(() => createShopWorkspace(adapter), [adapter]);
   const registerDemo = useRegisterDemo(profile, settingsWorkspace, shopFixture);
   const interactionLocked = chargeState.locked || registerDemo.state.locked;
+  const settingsAllowed = (next: SettingsScenario) =>
+    canSelectSettingsScenario(settingsScenario, next, chargeState.locked, registerDemo.state.locked);
   const account = profiles.find(p => p.id === profile)!;
   return <div className="management-demo">
     <div className="mg-demo-banner"><strong>DEMO / fixture</strong><span>管理画面の実装確認用 · 架空データのみ · API通信なし</span></div>
@@ -84,11 +87,17 @@ export function ManagementDemo() {
       <div className="mg-field"><label htmlFor="management-scenario">データ・取得状態のfixture</label><select id="management-scenario" value={scenario} disabled={interactionLocked} onChange={e => { if (!chargeActor.getSnapshot().locked && !registerDemo.workspace.getSnapshot().locked) setScenario(e.target.value as ScenarioId); }}>
         {scenarios.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
       </select></div>
-      <div className="mg-field"><label htmlFor="management-settings-scenario">M02 保存・取得のfixture</label><select id="management-settings-scenario" value={settingsScenario} disabled={interactionLocked} onChange={e => {
-        if (chargeActor.getSnapshot().locked || registerDemo.workspace.getSnapshot().locked) return;
-        const value = e.target.value as SettingsScenario;
-        settingsWorkspace.fixture.setScenario(value); setSettingsScenario(value);
-      }}>{settingsScenarios.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>
+      <div className="mg-field"><label htmlFor="management-settings-scenario">M02 保存・取得のfixture</label>
+        <select id="management-settings-scenario" value={settingsScenario} disabled={!settingsAllowed('success')} onChange={e => {
+          const value = e.target.value as SettingsScenario;
+          if (!canSelectSettingsScenario(settingsWorkspace.fixture.getScenario(), value,
+            chargeActor.getSnapshot().locked, registerDemo.workspace.getSnapshot().locked)) return;
+          settingsWorkspace.fixture.setScenario(value);
+          setSettingsScenario(value);
+        }}>
+          {settingsScenarios.map(([id, label]) => <option key={id} value={id} disabled={id !== settingsScenario && !settingsAllowed(id)}>{label}</option>)}
+        </select>
+      </div>
       <div className="mg-field"><label htmlFor="management-shop-scenario">M03 店舗操作のfixture</label><select id="management-shop-scenario" value={shopScenario} disabled={interactionLocked} onChange={e => {
         if (chargeActor.getSnapshot().locked || registerDemo.workspace.getSnapshot().locked) return;
         const value = e.target.value as ShopScenario;

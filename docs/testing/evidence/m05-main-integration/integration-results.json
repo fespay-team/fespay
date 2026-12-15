@@ -1,0 +1,41 @@
+{
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Chrome/159.0.8154.58",
+    "revision": "@dddaafb376caed960222ec039fe068737c3bb2db",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "jsVersion": "15.9.128.52"
+  },
+  "evidence": [
+    {
+      "case": "integration-M04-M02",
+      "samePrepareKey": true,
+      "sameChargeIdAfterReconnect": true,
+      "receivedCashRetained": true,
+      "scopeLocked": true,
+      "preparePosts": 1,
+      "completePosts": 0
+    },
+    {
+      "case": "integration-M04-M05-M02",
+      "samePrepareKey": true,
+      "sameChargeIdAfterReconnect": true,
+      "receivedCashRetained": true,
+      "scopeLocked": true,
+      "preparePosts": 1,
+      "completePosts": 1,
+      "foreignPaymentRetained": true,
+      "delayedNotificationSafe": true
+    },
+    {
+      "case": "integration-M05-M02",
+      "delayedJournal": true,
+      "sameKeyAndRequest": true,
+      "scopeLocked": true,
+      "createPosts": 1,
+      "cancelPosts": 0,
+      "writes": 1,
+      "transactions": 0
+    }
+  ]
+}

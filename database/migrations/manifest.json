@@ -48,5 +48,10 @@
     "id": "0010-financial-policy-history",
     "file": "database/migrations/0010-financial-policy-history.sql",
     "sha256": "4c1f6cbd6f3c2f5d1c2464f4e9ee0dbe2c0927a5b45ded7806450cb0878f8014"
+  },
+  {
+    "id": "0011-product-catalog-indexes",
+    "file": "database/migrations/0011-product-catalog-indexes.sql",
+    "sha256": "28611734c8e6077726af4b9386e514d82435a36d05d83ff5da58efad848c774f"
   }
 ]
