@@ -12,7 +12,7 @@ export type EventMutationAccess = {
   create: <T>(headers: Headers, origin: string | undefined, csrfToken: string | undefined,
     action: (client: PoolClient, accountId: string, now: number) => Promise<T>) => Promise<{ value: T; cookie: string } | null>;
   updateSettings: <T>(headers: Headers, eventId: string, origin: string | undefined, csrfToken: string | undefined,
-    action: (client: PoolClient, accountId: string, now: number) => Promise<T>) => Promise<{ value: T; cookie: string } | null>;
+    action: (client: PoolClient, accountId: string, now: number, requirePrivilegedMfa: () => void) => Promise<T>) => Promise<{ value: T; cookie: string } | null>;
 };
 
 export function createPrivateEventAccess(sessionApi: SessionApi) {

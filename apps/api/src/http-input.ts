@@ -4,6 +4,7 @@ export class ApiError extends Error {
     public status: number,
     public retryable = false,
     options?: ErrorOptions,
+    public details?: Record<string, unknown>,
   ) {
     super(code, options);
   }

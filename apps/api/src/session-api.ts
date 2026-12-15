@@ -93,7 +93,7 @@ export type SessionApi = Hono & {
     eventId: string,
     origin: string | undefined,
     csrfToken: string | undefined,
-    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+    action: (client: PoolClient, accountId: string, now: number, requirePrivilegedMfa: () => void) => Promise<T>,
   ): Promise<{ value: T; cookie: string } | null>;
   withEventSettingsAccess<T>(
     headers: Headers,
@@ -853,7 +853,7 @@ export function createSessionApi(
     eventId: string,
     origin: string | undefined,
     csrfToken: string | undefined,
-    action: (client: PoolClient, accountId: string, now: number) => Promise<T>,
+    action: (client: PoolClient, accountId: string, now: number, requirePrivilegedMfa: () => void) => Promise<T>,
   ) => {
     if (origin !== config.origin) throw new ApiError('CSRF_INVALID', 403);
     return withActor(headers, async (client, actor) => {
@@ -866,9 +866,11 @@ export function createSessionApi(
         [eventId, actor.accountId],
       );
       if (owner.rowCount !== 1) throw new ApiError('RESOURCE_NOT_FOUND', 404);
-      if (!actor.privilegedMfa || actor.privilegedMfa.getTime() + 5 * 60_000 <= actor.now)
-        throw new ApiError('MFA_REQUIRED', 403);
-      const value = await action(client, actor.accountId, actor.now);
+      const requirePrivilegedMfa = () => {
+        if (!actor.privilegedMfa || actor.privilegedMfa.getTime() + 5 * 60_000 <= actor.now)
+          throw new ApiError('MFA_REQUIRED', 403);
+      };
+      const value = await action(client, actor.accountId, actor.now, requirePrivilegedMfa);
       return { value, cookie: sessionCookie(headers, actor) };
     });
   };

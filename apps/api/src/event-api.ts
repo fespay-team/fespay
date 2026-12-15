@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { Hono } from 'hono';
+import type { PoolClient } from 'pg';
 import { parseTimeWindow, utcDateTime } from './time-window.js';
 import type { Pool } from 'pg';
 import { ApiError, readJson } from './http-input.js';
@@ -49,7 +50,12 @@ type EventCursor = EventFilters & {
 const CURSOR_LIFETIME = 30 * 60 * 1000;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const dateOnly = /^\d{4}-\d\d-\d\d$/;
-const fail = (code: string, status: number, retryable = false) => new ApiError(code, status, retryable);
+const fail = (code: string, status: number, retryable = false, details?: Record<string, unknown>) => new ApiError(code, status, retryable, undefined, details);
+const updateHint = { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' };
+const clientUpdateRequired = () => fail('CLIENT_UPDATE_REQUIRED', 409, false, { update_hint: updateHint });
+async function lockIdempotencyKey(client: PoolClient, scope: 'EVENT' | 'GLOBAL', actorId: string, operation: string, key: string) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([scope, actorId, operation, key])]);
+}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -96,6 +102,19 @@ function validateContactInput(value: unknown): Record<string, string> {
     return contact;
   }
   catch { throw fail('VALIDATION_ERROR', 422); }
+}
+
+async function requireVerifiedContactEmails(client: import('pg').PoolClient, accountId: string, ...contacts: unknown[]) {
+  const addresses = [...new Set(contacts.flatMap((contact) =>
+    isRecord(contact) && typeof contact.verified_email === 'string' ? [contact.verified_email] : []))];
+  for (const address of addresses) {
+    const verified = await client.query(
+      `SELECT id FROM public.contact_email_verifications
+        WHERE account_id=$1::uuid AND email=$2::citext AND verified_at IS NOT NULL
+        ORDER BY verified_at DESC LIMIT 1 FOR SHARE`, [accountId,address],
+    );
+    if (!verified.rowCount) throw fail('VALIDATION_ERROR', 422);
+  }
 }
 
 function toGuide(row: EventRow, noindex: boolean) {
@@ -276,10 +295,11 @@ const versionText = (value: unknown) => typeof value === 'string' && /^[1-9][0-9
 const visibleKey = (value: string | undefined) => !!value && /^[!-~]{1,128}$/.test(value);
 type ParsedUtcDateTime = ReturnType<typeof utcDateTime>;
 
-function utcDateTimeInput(value: unknown): ParsedUtcDateTime {
-  if (typeof value !== 'string' || !value.endsWith('Z') ||
-    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value))
+function utcDateTimeInput(value: unknown, maxFractionDigits = 6): ParsedUtcDateTime {
+  if (typeof value !== 'string' || !value.endsWith('Z'))
     throw fail('VALIDATION_ERROR', 422);
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z$/.exec(value);
+  if (!match || (match[2] && match[2].length > maxFractionDigits)) throw fail('VALIDATION_ERROR', 422);
   try { return utcDateTime(value); }
   catch { throw fail('VALIDATION_ERROR', 422); }
 }
@@ -339,15 +359,15 @@ function validateUpdateSettings(value: Record<string, unknown>) {
     if (Object.keys(window).length !== 2 || typeof window.starts_at !== 'string' || typeof window.ends_at !== 'string')
       throw fail('VALIDATION_ERROR', 422);
     try {
-      const startsAt = utcDateTimeInput(window.starts_at);
-      const endsAt = utcDateTimeInput(window.ends_at);
+      const startsAt = utcDateTimeInput(window.starts_at, Number.POSITIVE_INFINITY);
+      const endsAt = utcDateTimeInput(window.ends_at, Number.POSITIVE_INFINITY);
       if (atOrAfter(startsAt, endsAt)) throw fail('VALIDATION_ERROR', 422);
       value[key] = { starts_at: startsAt.value, ends_at: endsAt.value };
     }
     catch (error) { if (error instanceof ApiError && error.status === 422) throw error; throw fail('VALIDATION_ERROR', 422); }
   }
   if (value.expiration_at !== null) {
-    try { value.expiration_at = utcDateTimeInput(value.expiration_at).value; }
+    try { value.expiration_at = utcDateTimeInput(value.expiration_at, Number.POSITIVE_INFINITY).value; }
     catch { throw fail('VALIDATION_ERROR', 422); }
   }
   for (const key of ['cash_refund_contact','settlement_cash_refund_contact']) {
@@ -356,8 +376,7 @@ function validateUpdateSettings(value: Record<string, unknown>) {
   const change = value.participation_password_change as Record<string, unknown>;
   const passwordShape = (change.action === 'KEEP' || change.action === 'CLEAR') ? Object.keys(change).length === 1 :
     change.action === 'SET' && Object.keys(change).length === 2 && typeof change.password === 'string' && [...change.password].length >= 8 && [...change.password].length <= 64;
-  if (!passwordShape || (value.participation_mode === 'PASSWORD' && change.action === 'CLEAR') ||
-      (value.participation_mode === 'PUBLIC' && change.action !== 'CLEAR')) throw fail('VALIDATION_ERROR', 422);
+  if (!passwordShape) throw fail('VALIDATION_ERROR', 422);
   return value;
 }
 
@@ -384,6 +403,7 @@ export function createEventApi(
       message: failure.code,
       request_id: requestId,
       retryable: failure.retryable,
+      ...(failure.details ?? {}),
     }, failure.status as 400);
   });
 
@@ -563,7 +583,7 @@ export function createEventApi(
     }
     if (!visibleKey(c.req.header('Idempotency-Key'))) throw fail('VALIDATION_ERROR', 422);
     const revision = c.req.header('X-FesPay-Client-Revision') ?? '0';
-    if (!/^(0|[1-9][0-9]*)$/.test(revision) || BigInt(revision) < 1n) throw fail('CLIENT_UPDATE_REQUIRED', 409);
+    const revisionCurrent = /^(0|[1-9][0-9]*)$/.test(revision) && BigInt(revision) >= 1n;
     if (!pool || !eventMutationAccess) throw fail('DB_UNAVAILABLE', 503, true);
     const hash = requestHash('POST', null, 'createEvent', body);
     const result = await eventMutationAccess.create(
@@ -572,6 +592,7 @@ export function createEventApi(
       c.req.header('X-CSRF-Token'),
       async (client, accountId, now) => {
         const key = c.req.header('Idempotency-Key')!;
+        await lockIdempotencyKey(client, 'GLOBAL', accountId, 'createEvent', key);
         const prior = await client.query(
           `SELECT request_hash,status,result_resource_id,rejection_code FROM public.idempotency_keys
             WHERE scope='GLOBAL' AND actor_account_id=$1 AND event_id IS NULL AND operation='createEvent' AND key=$2
@@ -581,7 +602,8 @@ export function createEventApi(
           const saved = prior.rows[0];
           if (!Buffer.from(saved.request_hash).equals(hash)) throw fail('IDEMPOTENCY_CONFLICT', 409);
           if (saved.status === 'REJECTED') throw fail(saved.rejection_code ?? 'CONFLICT', 409);
-          if (saved.status !== 'SUCCEEDED' || !saved.result_resource_id) throw fail('REQUEST_IN_PROGRESS', 409, true);
+          if (saved.status === 'PENDING') throw fail('REQUEST_IN_PROGRESS', 202, true);
+          if (saved.status !== 'SUCCEEDED' || !saved.result_resource_id) throw fail('REQUEST_IN_PROGRESS', 202, true);
           const replay = await client.query<EventRow>(
             `SELECT e.id::text,e.name,e.lifecycle,e.listed,e.guide_public,e.participation_mode,
                     to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_at,
@@ -592,11 +614,15 @@ export function createEventApi(
                     to_char(e.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_start
                FROM public.events e JOIN public.event_settings es ON es.event_id=e.id
                JOIN public.event_policies ep ON ep.event_id=es.event_id AND ep.policy_version=es.policy_version
-              WHERE e.id=$1::uuid`, [saved.result_resource_id],
+              WHERE e.id=$1::uuid AND ((e.lifecycle<>'DRAFT' AND e.guide_public) OR e.owner_account_id=$2::uuid)`,
+            [saved.result_resource_id,accountId],
           );
-          if (!replay.rowCount) throw fail('DB_UNAVAILABLE', 503, true);
-          return toGuide(replay.rows[0]!, true);
+          if (!replay.rowCount) throw fail('RESOURCE_NOT_FOUND', 404);
+          const row = replay.rows[0]!;
+          return toGuide(row, row.lifecycle === 'DRAFT' || !row.listed || !row.guide_public);
         }
+        if (!revisionCurrent) throw clientUpdateRequired();
+        await requireVerifiedContactEmails(client, accountId, body.contact);
         const commonTerms = eventTerms.commonEventTerms();
         if (!commonTerms) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
         if (!versionText(commonTerms.version) || [...commonTerms.participationTerms].length < 1 ||
@@ -699,12 +725,13 @@ export function createEventApi(
     const key = c.req.header('Idempotency-Key');
     if (!visibleKey(key)) throw fail('VALIDATION_ERROR', 422);
     const revision = c.req.header('X-FesPay-Client-Revision') ?? '0';
-    if (!/^(0|[1-9][0-9]*)$/.test(revision) || BigInt(revision) < 1n) throw fail('CLIENT_UPDATE_REQUIRED', 409);
+    const revisionCurrent = /^(0|[1-9][0-9]*)$/.test(revision) && BigInt(revision) >= 1n;
     if (!pool || !eventMutationAccess) throw fail('DB_UNAVAILABLE', 503, true);
     const hash = requestHash('PATCH', eventId, 'updateEventSettings', body);
     const result = await eventMutationAccess.updateSettings(
       c.req.raw.headers, eventId, c.req.header('Origin'), c.req.header('X-CSRF-Token'),
-      async (client, accountId, now) => {
+      async (client, accountId, now, requirePrivilegedMfa) => {
+        await lockIdempotencyKey(client, 'EVENT', accountId, 'updateEventSettings', key!);
         const prior = await client.query(
           `SELECT id,request_hash,status,result_resource_id,rejection_code FROM public.idempotency_keys
             WHERE scope='EVENT' AND actor_account_id=$1 AND event_id=$2::uuid AND operation='updateEventSettings' AND key=$3
@@ -714,16 +741,20 @@ export function createEventApi(
           const saved = prior.rows[0];
           if (!Buffer.from(saved.request_hash).equals(hash)) throw fail('IDEMPOTENCY_CONFLICT', 409);
           if (saved.status === 'REJECTED') throw fail(saved.rejection_code ?? 'CONFLICT', 409);
-          if (saved.status !== 'SUCCEEDED') throw fail('REQUEST_IN_PROGRESS', 409, true);
+          if (saved.status === 'PENDING') throw fail('REQUEST_IN_PROGRESS', 202, true);
+          if (saved.status !== 'SUCCEEDED' || !saved.result_resource_id) throw fail('REQUEST_IN_PROGRESS', 202, true);
           const current = await client.query<SettingsRow>(
             `SELECT es.id::text AS settings_id,es.event_id::text,es.version::text,e.participation_mode,es.settings,
                     ep.policy_version::text,ep.terms,CASE WHEN e.first_charge_at IS NULL THEN NULL ELSE to_char(e.first_charge_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END AS first_charge_at,
                     to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS checked_at
                FROM public.events e JOIN public.event_settings es ON es.event_id=e.id
-               JOIN public.event_policies ep ON ep.event_id=es.event_id AND ep.policy_version=es.policy_version WHERE e.id=$1::uuid`, [eventId]);
+               JOIN public.event_policies ep ON ep.event_id=es.event_id AND ep.policy_version=es.policy_version
+              WHERE e.id=$1::uuid AND es.id=$2::uuid`, [eventId,saved.result_resource_id]);
           if (!current.rowCount) throw fail('RESOURCE_NOT_FOUND', 404);
           return toEventSettings(current.rows[0]);
         }
+        if (!revisionCurrent) throw clientUpdateRequired();
+        requirePrivilegedMfa();
         const current = await client.query<SettingsRow & { first_charge_at: string | null; owner_account_id: string }>(
           `SELECT es.id::text AS settings_id,es.event_id::text,es.version::text,e.participation_mode,es.settings,
                   ep.policy_version::text,ep.terms,e.owner_account_id::text,
@@ -736,10 +767,12 @@ export function createEventApi(
         const row = current.rows[0];
         if (row.version !== body.expected_version) throw fail('VERSION_CONFLICT', 409);
         const passwordChange = body.participation_password_change as Record<string, unknown>;
-        if ((body.participation_mode === 'PASSWORD' && row.participation_mode === 'PUBLIC' && passwordChange.action !== 'SET') ||
-          (body.participation_mode === 'PASSWORD' && row.participation_mode === 'PASSWORD' && passwordChange.action === 'CLEAR') ||
-          (body.participation_mode === 'PUBLIC' && row.participation_mode === 'PASSWORD' && passwordChange.action !== 'CLEAR'))
+        const allowedPasswordAction = row.participation_mode === 'PUBLIC'
+          ? body.participation_mode === 'PUBLIC' ? ['KEEP','CLEAR'].includes(passwordChange.action as string) : passwordChange.action === 'SET'
+          : body.participation_mode === 'PUBLIC' ? passwordChange.action === 'CLEAR' : ['KEEP','SET'].includes(passwordChange.action as string);
+        if (!allowedPasswordAction)
           throw fail('VALIDATION_ERROR', 422);
+        await requireVerifiedContactEmails(client, accountId, body.cash_refund_contact, body.settlement_cash_refund_contact);
         const old = row.settings;
         const firstCharge = row.first_charge_at !== null;
         const protectedWindows = ['charge_window','payment_window','transfer_window','cash_refund_window','settlement_cash_refund_window'];
@@ -760,7 +793,7 @@ export function createEventApi(
         if ((features.products === 'PROHIBITED' && features.inventory === 'REQUIRED') ||
           (features.mobile_orders === 'REQUIRED' && body.mobile_orders_enabled !== true) ||
           (body.mobile_orders_enabled === true && ['products','orders','mobile_orders'].some((name) => features[name] === 'PROHIBITED')))
-          throw fail('FEATURE_DEPENDENCY', 422);
+          throw fail('VALIDATION_ERROR', 422);
         const paymentWindow = body.payment_window as Record<string, unknown>;
         const transferWindow = body.transfer_window as Record<string, unknown>;
         if (compareUtc(utcDateTime(transferWindow.ends_at), utcDateTime(paymentWindow.ends_at)) > 0)
@@ -771,13 +804,18 @@ export function createEventApi(
           !(body.expiration_terms as string).trim())) throw fail('VALIDATION_ERROR', 422);
         const shops = await client.query<{ id: string; features: Record<string, unknown> }>(
           `SELECT id::text,features FROM public.shops WHERE event_id=$1::uuid AND status<>'ARCHIVED' ORDER BY id FOR UPDATE`, [eventId]);
+        const featureConflicts: Array<{ shop_id: string; feature: string; required_action: string; fields: string[] }> = [];
         for (const shop of shops.rows) {
           for (const [name, rule] of Object.entries(features)) {
-            if ((rule === 'PROHIBITED' && shop.features[name] === true) || (rule === 'REQUIRED' && shop.features[name] !== true))
-              throw fail('FEATURE_DEPENDENCY', 422);
+            if (rule === 'PROHIBITED' && shop.features[name] === true)
+              featureConflicts.push({ shop_id: shop.id, feature: name, required_action: 'DISABLE_SHOP_FEATURE', fields: [`/features/${name}`] });
+            if (rule === 'REQUIRED' && shop.features[name] !== true)
+              featureConflicts.push({ shop_id: shop.id, feature: name, required_action: 'ENABLE_SHOP_FEATURE', fields: [`/features/${name}`] });
           }
-          if (shop.features.mobile_orders === true && body.mobile_orders_enabled !== true) throw fail('FEATURE_DEPENDENCY', 422);
+          if (shop.features.mobile_orders === true && body.mobile_orders_enabled !== true)
+            featureConflicts.push({ shop_id: shop.id, feature: 'mobile_orders', required_action: 'ENABLE_EVENT_MOBILE_ORDERS', fields: ['/mobile_orders_enabled'] });
         }
+        if (featureConflicts.length) throw fail('FEATURE_DEPENDENCY', 422, false, { feature_conflicts: featureConflicts });
         let passwordRef: string | null = null;
         const existingPass = await client.query<{ participation_password_ref: string | null }>(
           'SELECT participation_password_ref FROM public.event_settings WHERE event_id=$1::uuid', [eventId]);
@@ -843,8 +881,8 @@ export function createEventApi(
         const idemId = randomUUID();
         await client.query(
           `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status,result_kind,result_resource_id)
-           VALUES($1,'EVENT',$2::uuid,$3,'updateEventSettings',$4,$5,'SUCCEEDED','EVENT_SETTINGS',$2::uuid)`,
-          [idemId,eventId,accountId,key,hash]);
+          VALUES($1,'EVENT',$2::uuid,$3,'updateEventSettings',$4,$5,'SUCCEEDED','EVENT_SETTINGS',$6::uuid)`,
+          [idemId,eventId,accountId,key,hash,response.settings_id]);
         await client.query(
           `INSERT INTO public.audit(id,event_id,actor_account_id,action,target_type,target_id,reason,safe_changes,request_id)
            VALUES($1,$2::uuid,$3,'EVENT_SETTINGS_UPDATED','EVENT_SETTINGS',$4::uuid,$5,$6,$7)`,

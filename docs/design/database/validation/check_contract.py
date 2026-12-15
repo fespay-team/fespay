@@ -11,6 +11,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
 
+def verify_operation_mapping(operations, mapping):
+    indexed=re.findall(r'^\| `([A-Za-z][A-Za-z0-9]*)` \| `(?:GET|POST|PATCH|PUT|DELETE) ',mapping,re.M)
+    assert len(indexed)==len(set(indexed)), 'duplicate operation mapping'
+    assert set(indexed)==operations, f'missing={operations-set(indexed)} stale={set(indexed)-operations}'
+
 def main():
     p=argparse.ArgumentParser()
     group=p.add_mutually_exclusive_group()
@@ -32,10 +37,20 @@ def main():
         assert api['info']['version']==ref['version']
     ops={op['operationId'] for path in api['paths'].values() for verb,op in path.items()
          if verb in ('get','post','patch','put','delete')}
-    mapping=(ROOT/'api-mapping.md').read_text()
-    indexed=re.findall(r'^\| `([A-Za-z][A-Za-z0-9]*)` \| `(?:GET|POST|PATCH|PUT|DELETE) ',mapping,re.M)
-    assert len(indexed)==len(set(indexed)), 'duplicate operation mapping'
-    assert set(indexed)==ops, f'missing={ops-set(indexed)} stale={set(indexed)-ops}'
+    if a.api_file:
+        mapping=(ROOT/'api-mapping.md').read_text()
+    else:
+        mapping_commit=commit
+        if not a.api_ref:
+            # The pinned API commit predates api-mapping.md. Require byte-identical OpenAPI.
+            mapping_commit=ref.get('mapping_commit',commit)
+            mapping_api=subprocess.check_output(
+                ['git','show',mapping_commit+':docs/design/api/openapi.yaml'],cwd=REPO)
+            assert hashlib.sha256(mapping_api).hexdigest()==hashlib.sha256(raw).hexdigest(), \
+                'mapping snapshot does not match the pinned OpenAPI source'
+        mapping=subprocess.check_output(
+            ['git','show',mapping_commit+':docs/design/database/api-mapping.md'],cwd=REPO,text=True)
+    verify_operation_mapping(ops,mapping)
     if not a.api_ref and not a.api_file: assert len(ops)==ref['operation_count']
     sql=(ROOT/'sql/initial-schema-draft.sql').read_text()
     tables=set(re.findall(r'CREATE TABLE (\w+)',sql))
@@ -88,6 +103,7 @@ def main():
         row=re.search(r'^\| `'+operation+r'` \|.*$',mapping,re.M).group(0)
         mapped_tables={word.strip() for word in row.split('|')[3].split(',')}
         assert required_tables <= mapped_tables,(operation,required_tables-mapped_tables)
-    print(f'API {commit[:7]}: {len(ops)} operations, {len(tables)} SQL/ER/physical tables, enums and local links passed.')
+    source='working tree' if a.api_file else f'OpenAPI {commit[:7]}' + (f' / mapping {mapping_commit[:7]}' if mapping_commit != commit else '')
+    print(f'API {source}: {len(ops)} operations, {len(tables)} SQL/ER/physical tables, enums and local links passed.')
 
 if __name__=='__main__':main()

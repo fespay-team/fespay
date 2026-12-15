@@ -31,7 +31,7 @@ PY
 
 一致は対象版の確認であり試験の再実行ではない。README・レビュー確認票・証跡自身は説明資料として管理し、ハッシュ対象には含めない。
 
-check_contract.pyは既定ではapi-reference.jsonのGit commitからOpenAPIを読み、採択版の全171 operation、各対応表/列のCHECKにあるenum語彙、SQL/物理本文/ERの55表一致、レビューで抜けていた列、公開連絡先/払戻し訂正の保存先、相対リンクを検査する。新しいOpenAPIを含む作業ツリーの設計チェックでは`--api-file docs/design/api/openapi.yaml`を指定し、現在のAPI対応表との一致を検査する。API版更新の確認にはGit refも指定できる（例：`--api-ref origin/main`）。マージ後に自動削除されたapi-designブランチには依存しない。参照名は先にcommitへ解決し、その版を照合する。表名/語彙一致をBE実装の完成証明にしない。
+check_contract.pyは既定ではapi-reference.jsonのGit commitからOpenAPIを読み、採択版の全171 operation、各対応表/列のCHECKにあるenum語彙、SQL/物理本文/ERの55表一致、レビューで抜けていた列、公開連絡先/払戻し訂正の保存先、相対リンクを検査する。固定OpenAPIのcommitにはAPI/DB対応表がまだ存在しないため、api-reference.jsonの`mapping_commit`に同じOpenAPI SHA-256を持つ対応表スナップショットを記録し、参照前にSHA-256一致を検査する。操作不足・過剰・重複の検出は`test_check_contract.py`で単体検証できる。新しいOpenAPIを含む作業ツリーの設計チェックでは`--api-file docs/design/api/openapi.yaml`を指定し、現在のAPI対応表との一致を検査する。API版更新の確認にはGit refも指定できる（例：`--api-ref origin/main`）。マージ後に自動削除されたapi-designブランチには依存しない。参照名は先にcommitへ解決し、その版を照合する。表名/語彙一致をBE実装の完成証明にしない。
 
 追加確認では、訂正の所有列からNOT_REQUIREDだけを除去したSQL/物理本文と、confirmContactEmailの保存先から専用表を除去した対応表を一時コピーで与え、2件とも静的検証が拒否することを確認した。別の表やtriggerに同じ語彙があるだけでは列のenum一致を合格にしない。
 

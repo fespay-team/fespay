@@ -4336,7 +4336,7 @@ paths:
       tags:
       - Events
       summary: 主催者が条件・機能を版付き変更
-      description: 設定は全フィールド指定する置換案。初回チャージ後の払戻しOFF・期間短縮・失効新設/前倒しを拒否。有利な変更は新条件版＋監査。機能依存矛盾は影響店舗と必要操作で409。新terms_versionはサーバー採番。PWはKEEP/SET/CLEARで指定。PASSWORD移行はSET、PASSWORD既存はKEEP/SET、PUBLIC移行はCLEARを要求。秘密は応答せず無変更で再入力不要、変更は新規参加のみ。
+      description: 設定は全フィールド指定する置換案。初回チャージ後の払戻しOFF・期間短縮・失効新設/前倒しを拒否。有利な変更は新条件版＋監査。機能依存矛盾は影響店舗と必要操作を返し422で保存を拒否。新terms_versionはサーバー採番。PWはKEEP/SET/CLEARで指定。PASSWORD移行はSET、PASSWORD既存はKEEP/SET、PUBLIC移行はCLEARを要求。秘密は応答せず無変更で再入力不要、変更は新規参加のみ。
         精算専用受付は通常払戻しON/OFFから独立、既存返金請求に不利益な短縮を拒否。作成時は通常受付と同じ期間/連絡先、必要に応じ延長する。
       x-api-ids:
       - E05
@@ -12781,6 +12781,12 @@ components:
             $ref: '#/components/schemas/FieldViolation'
           minItems: 1
           maxItems: 50
+        feature_conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureDependencyConflict'
+          minItems: 1
+          maxItems: 100
         update_hint:
           $ref: '#/components/schemas/ClientUpdateHint'
       allOf:
@@ -12795,6 +12801,35 @@ components:
           - update_hint
           properties:
             update_hint: {}
+    FeatureDependencyConflict:
+      type: object
+      additionalProperties: false
+      required:
+      - shop_id
+      - feature
+      - required_action
+      - fields
+      properties:
+        shop_id:
+          $ref: '#/components/schemas/ResourceId'
+        feature:
+          type: string
+          minLength: 1
+          maxLength: 100
+        required_action:
+          type: string
+          enum:
+          - ENABLE_SHOP_FEATURE
+          - DISABLE_SHOP_FEATURE
+          - ENABLE_EVENT_MOBILE_ORDERS
+        fields:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          minItems: 1
+          maxItems: 10
     ResourceChanged:
       type: object
       additionalProperties: false
