@@ -29,6 +29,7 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
       content = <RetryNotice issue={state.issue} retry={retry} />;
       break;
     case 'stale':
+      if (hasForm) return null;
       content = <AuthNotice title="続ける前にログイン状態の確認が必要です" />;
       action = '続ける';
       break;
