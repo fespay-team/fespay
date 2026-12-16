@@ -157,21 +157,26 @@ export function ProductInventory({ event, shop, authority, reader, remaining, wo
       document.removeEventListener('visibilitychange', foreground); };
   }, []);
   let ticket;
+  let updateRequired = false;
   let storageError = false;
-  try { ticket = workspace?.ticket(context); } catch { storageError = true; }
+  try {
+    ticket = workspace?.ticket(context);
+    updateRequired = workspace?.requiresUpdate(authority.accountId) ?? false;
+  } catch { storageError = true; }
   const { catalog, stock } = productAccess(authority, event.event_id, shop.shop_id);
   if (shop.event_id !== event.event_id || !stock) return null;
   return <div className="mg-products"><div className="mg-page-heading"><div><h1>商品・在庫</h1>
     <p className="mg-event-name">{event.name} ／ {shop.name}</p></div></div>
     {storageError && <p role="alert">保存済みの操作を確認できません。更新を停止しています。</p>}
+    {updateRequired && <p role="alert">この画面版では新しい変更を開始できません。画面版を更新し、元の操作を確認してください。</p>}
     {workspace && ticket && <Recovery key={ticket.key} workspace={workspace} context={context} source={source} ticket={ticket} />}
-    {workspace && draft && online && !storageError && canWrite(context, draft.operation === 'createInventoryMove') &&
+    {workspace && draft && online && !storageError && canWrite(context, draft.operation === 'createInventoryMove', updateRequired) &&
       <fieldset hidden={!!ticket} disabled={!!ticket}><Editor target={draft} shopId={shop.shop_id} close={() => setDraft(undefined)} send={async command => {
         await workspace.start(source, command, () => setDraft(undefined));
       }} /></fieldset>}
     {!catalog ? <EmptyState title="在庫専任の担当者へ">現在の資格では業務商品一覧を取得できません。在庫を確認する商品の選択方法は未確定です。</EmptyState>
       : !online ? <p role="alert" className="mg-state">通信できません。接続が戻ると商品情報を再取得します。</p>
-      : <div hidden={!!draft && !ticket}><Catalog eventId={event.event_id} shopId={shop.shop_id} reader={reader} remaining={remaining} stockAllowed={stock} revision={tick} manageProduct={canWrite(context, false)} manageStock={canWrite(context, true)}
-        edit={workspace && !ticket && !storageError && !draft ? setDraft : undefined} /></div>}
+      : <div hidden={!!draft && !ticket}><Catalog eventId={event.event_id} shopId={shop.shop_id} reader={reader} remaining={remaining} stockAllowed={stock} revision={tick} manageProduct={canWrite(context, false, updateRequired)} manageStock={canWrite(context, true, updateRequired)}
+        edit={workspace && !ticket && !storageError && !draft && !updateRequired ? setDraft : undefined} /></div>}
   </div>;
 }

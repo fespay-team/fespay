@@ -69,8 +69,10 @@ export function ManagementDemo() {
   const shopWorkspace = useMemo(() => createShopWorkspace(adapter), [adapter]);
   const account = profiles.find(p => p.id === profile)!;
   const [productScenario, setProductScenario] = useState<ProductScenario>('normal');
-  const [productLimits] = useState(createProductReadLimits);
   const [productWorkspace] = useState(() => createProductWorkspace(browserRuntime()));
+  const [productLimits] = useState(() => createProductReadLimits(() => performance.now(), {
+    remaining: productWorkspace.readRemaining, observe: productWorkspace.observeReadWait,
+  }));
   const products = useMemo(() => ({
     scenario: productScenario, workspace: productWorkspace, locked: () => chargeActor.getSnapshot().locked,
     reader: createProductFixture(() => ({ accountId: account.accountId, ownedEventIds: account.ownedEventIds, grants }),

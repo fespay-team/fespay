@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { events, grants, profiles, shops, type ProfileId } from '../fixtures';
 import { applyCommand, nextOnHand, validate, type Command } from '../products/commands';
-import { seedCatalog } from '../products/fixture';
+import { createProductFixture, createProductReadLimits, seedCatalog } from '../products/fixture';
 import { createProductWorkspace, type Context } from '../products/workspace';
 
 const shop = shops[0];
@@ -20,16 +20,31 @@ function harness() {
   let online = true;
   let delay = async (_ms: number) => {};
   let chain = Promise.resolve();
+  let locks = 0;
+  const gates = new Map<number, { promise: Promise<void>; entered: () => void; release: () => void }>();
   const context: Context = { authority: authority('owner'), shop, lifecycle: events[0].lifecycle, scenario: 'normal', locked: false };
   const runtime = {
     read: () => raw, save: (value: string) => { raw = value; },
-    lock<T>(run: () => T) { const task = chain.then(run); chain = task.then(() => {}, () => {}); return task; },
+    lock<T>(run: () => T) {
+      const id = ++locks, gate = gates.get(id);
+      const task = chain.then(async () => { if (gate) { gate.entered(); await gate.promise; } return run(); });
+      chain = task.then(() => {}, () => {});
+      return task;
+    },
     changed() {}, now: () => time, online: () => online, sleep: (ms: number) => delay(ms),
   };
   const workspace = createProductWorkspace(runtime);
   return { workspace, context, source: () => context, tab: () => createProductWorkspace(runtime), db: () => JSON.parse(raw!),
     delay: (fn: typeof delay) => { delay = fn; },
-    advance: (ms: number) => { time += ms; }, online: (v: boolean) => { online = v; } };
+    advance: (ms: number) => { time += ms; }, now: () => time, online: (v: boolean) => { online = v; },
+    raw: () => raw, setRaw: (value: string) => { raw = value; },
+    holdLock(id: number) {
+      let markEntered!: () => void, unlock!: () => void;
+      const entered = new Promise<void>(resolve => { markEntered = resolve; });
+      const promise = new Promise<void>(resolve => { unlock = resolve; });
+      gates.set(locks + id, { promise, entered: markEntered, release: unlock });
+      return { entered, release: () => { gates.delete(locks + id); unlock(); } };
+    } };
 }
 test('create, edit exact price and independent versions, stop releases reservations, archive cannot revive', () => {
   const data = seedCatalog();
@@ -39,6 +54,11 @@ test('create, edit exact price and independent versions, stop releases reservati
   const update = { operation: 'updateProduct', id: seed.product_id, body: { ...fields, status: 'STOPPED', reason: '一時停止', expected_version: seed.version } } as const;
   applyCommand(data, shop, update, now);
   assert.equal(data.products[0].version, '9007199254740994'); assert.equal(data.stocks[seed.product_id].reserved, 0);
+  const sibling = data.products.find(row => row.product_id !== seed.product_id && row.shop_id === seed.shop_id && row.inventory_managed)!;
+  assert.equal(data.stocks[sibling.product_id].reserved, 0);
+  assert.equal(data.products.find(row => row.product_id === sibling.product_id)?.available_quantity, data.stocks[sibling.product_id].on_hand);
+  assert.equal(data.stocks[sibling.product_id].version, '15');
+  assert.equal(data.reservations.find(row => row.lines.some(line => line.product_id === seed.product_id))?.status, 'CANCELLED');
   assert.throws(() => applyCommand(data, shop, update, now), { code: 'VERSION_CONFLICT' });
   applyCommand(data, shop, { operation: 'archiveProduct', id, body: { expected_version: '1', reason: '販売終了' } }, now);
   assert.throws(() => applyCommand(data, shop, { ...update, id, body: { ...update.body, expected_version: '2' } }, now), { code: 'INVALID_STATE' });
@@ -140,13 +160,156 @@ test('current M04 lock, shop and operation grant gate sends independently of rea
   f.context.shop = shops[1]; assert.throws(() => f.workspace.inspect(f.source,t), { code: 'FORBIDDEN' });
 });
 test('revision rejection and conflict remain queryable without writing again', async () => {
-  const f = harness(); f.context.scenario = 'old-client'; await f.workspace.start(f.source,create);
-  let t = f.workspace.ticket(f.context)!; assert.equal(f.workspace.inspect(f.source,t).code,'CLIENT_UPDATE_REQUIRED');
-  await f.workspace.finish(f.source,t); f.context.scenario = 'normal';
+  const f = harness(); f.context.scenario = 'old-client';
+  await assert.rejects(f.workspace.start(f.source, create), { code: 'CLIENT_UPDATE_REQUIRED' });
+  let t = f.workspace.ticket(f.context)!; assert.equal(f.workspace.inspect(f.source,t).status,'CLIENT_UPDATE_REQUIRED');
+  f.context.scenario = 'normal'; await f.workspace.retry(f.source, t);
+  assert.equal(f.workspace.inspect(f.source,t).status,'SUCCEEDED');
+  await f.workspace.finish(f.source,t);
   await f.workspace.start(f.source,{ operation:'archiveProduct', id: seed.product_id, body:{ expected_version:'1',reason:'競合' } });
   t = f.workspace.ticket(f.context)!; const result = f.workspace.inspect(f.source,t);
   assert.equal(result.code,'VERSION_CONFLICT'); assert.equal(result.product?.version,seed.version);
-  assert.equal(f.db().writes,2);
+  assert.equal(f.db().writes,3);
+});
+
+test('CLIENT_UPDATE_REQUIRED is nonterminal, gates every shop, and only explicit current-policy replay reuses its key', async () => {
+  const f = harness();
+  f.context.scenario = 'old-client';
+  await assert.rejects(f.workspace.start(f.source, create), { code: 'CLIENT_UPDATE_REQUIRED' });
+  const original = f.workspace.ticket(f.context)!;
+  assert.equal(f.workspace.inspect(f.source, original).status, 'CLIENT_UPDATE_REQUIRED');
+  assert.equal(f.workspace.inspect(f.source, original).code, 'CLIENT_UPDATE_REQUIRED');
+  assert.equal(f.workspace.requiresUpdate(f.context.authority.accountId), true);
+  await assert.rejects(f.workspace.finish(f.source, original));
+  assert.equal(f.db().writes, 1);
+  f.context.shop = shops[1];
+  await assert.rejects(f.workspace.start(f.source, { ...create, body: { ...create.body, shop_id: shops[1].shop_id, name: 'another shop action' } }));
+  assert.equal(f.db().writes, 1);
+  f.context.shop = shop;
+  f.context.scenario = 'normal';
+  await f.workspace.retry(f.source, original);
+  assert.equal(f.workspace.ticket(f.context)?.key, original.key);
+  assert.equal(f.workspace.ticket(f.context)?.digest, original.digest);
+  assert.equal(f.workspace.inspect(f.source, original).status, 'SUCCEEDED');
+});
+
+test('a read 429 arriving while an explicit retry waits for the send lock preserves key, body and zero writes', async () => {
+  const f = harness();
+  f.context.scenario = '429';
+  await f.workspace.start(f.source, create);
+  const original = f.workspace.ticket(f.context)!;
+  f.context.scenario = 'normal';
+  let readWaitUntil = 0;
+  f.context.readWait = () => Math.max(0, readWaitUntil - f.now());
+  f.advance(5001);
+  const held = f.holdLock(1), retry = f.workspace.retry(f.source, original);
+  await held.entered;
+  readWaitUntil = f.now() + 30000;
+  held.release();
+  await assert.rejects(retry, { code: 'RATE_LIMITED' });
+  assert.equal(f.workspace.ticket(f.context)?.key, original.key);
+  assert.equal(f.workspace.ticket(f.context)?.digest, original.digest);
+  assert.equal(f.db().writes, 1);
+  f.advance(30000);
+  await f.workspace.retry(f.source, original);
+  assert.equal(f.db().writes, 2);
+  assert.equal(f.workspace.inspect(f.source, original).status, 'SUCCEEDED');
+});
+
+test('read Retry-After is shared across tabs/reloads, scopes, connection changes, and later shorter waits', async () => {
+  const f = harness(), actor = f.context.authority.accountId;
+  const limits = createProductReadLimits(f.now, { remaining: f.workspace.readRemaining, observe: f.workspace.observeReadWait });
+  await limits.observe(actor, 30);
+  f.advance(10000);
+  await limits.observe(actor, 5);
+  assert.equal(limits.remaining(actor), 20000);
+  const afterReload = createProductReadLimits(f.now, { remaining: f.tab().readRemaining, observe: f.tab().observeReadWait });
+  assert.equal(afterReload.remaining(actor), 20000);
+  f.context.shop = shops[1];
+  f.online(false);
+  assert.equal(afterReload.remaining(actor), 20000);
+  f.advance(19999);
+  assert.equal(afterReload.remaining(actor), 1);
+  f.online(true);
+  f.advance(1);
+  assert.equal(afterReload.remaining(actor), 0);
+});
+
+test('malformed tickets, mismatched receipt digests and stale keys fail closed without deleting recovery state', async () => {
+  const f = harness();
+  await f.workspace.start(f.source, create);
+  const ticket = f.workspace.ticket(f.context)!;
+  const value = f.db();
+  const receiptKey = JSON.stringify([ticket.actor, ticket.event, ticket.operation, ticket.key]);
+  value.receipts[receiptKey].digest = '0'.repeat(64);
+  f.setRaw(JSON.stringify(value));
+  assert.throws(() => f.workspace.inspect(f.source, ticket), /一致しません/);
+  await assert.rejects(f.workspace.finish(f.source, ticket), /一致しません/);
+  assert.ok(f.db().tickets[JSON.stringify([ticket.actor, ticket.event, ticket.shop])]);
+  assert.equal(f.db().writes, 1);
+  f.setRaw('{"tickets":{"broken":{"sent":true}}}');
+  assert.throws(() => f.workspace.ticket(f.context), /保存済みの操作記録/);
+  await assert.rejects(f.workspace.start(f.source, create), /保存済みの操作記録/);
+});
+
+test('current authority is checked again after lock wait; stale finish cannot remove a newer request', async () => {
+  const f = harness(), held = f.holdLock(1), pending = f.workspace.start(f.source, create);
+  await held.entered;
+  f.context.authority = authority('revoked');
+  held.release();
+  await assert.rejects(pending, { code: 'FORBIDDEN' });
+  assert.equal(f.raw(), null);
+  f.context.authority = authority('owner');
+  assert.equal(f.workspace.ticket(f.context), undefined);
+  await f.workspace.start(f.source, create);
+  const first = f.workspace.ticket(f.context)!;
+  await f.workspace.finish(f.source, first);
+  await f.workspace.start(f.source, create);
+  const second = f.workspace.ticket(f.context)!;
+  await assert.rejects(f.workspace.finish(f.source, first));
+  assert.equal(f.workspace.ticket(f.context)?.key, second.key);
+  assert.equal(f.db().writes, 2);
+});
+
+test('a read 429 is durably applied to other fixture instances and recovered only after its full wait', async () => {
+  const f = harness(), actor = f.context.authority.accountId;
+  const limits = createProductReadLimits(f.now, { remaining: f.workspace.readRemaining, observe: f.workspace.observeReadWait });
+  const reader = (scenario: '429' | 'normal', workspace = f.workspace) => createProductFixture(
+    () => f.context.authority, shops, scenario,
+    createProductReadLimits(f.now, { remaining: workspace.readRemaining, observe: workspace.observeReadWait }),
+    workspace.catalog, workspace.remaining,
+  );
+  const limitedReader = reader('429');
+  await assert.rejects(limitedReader.listProducts(shop.event_id, { shop_id: shop.shop_id, view: 'BUSINESS' }, new AbortController().signal));
+  assert.equal(limits.remaining(actor), 5000);
+  const otherTab = f.tab(), resumed = reader('normal', otherTab);
+  await assert.rejects(resumed.listProducts(shop.event_id, { shop_id: shop.shop_id, view: 'BUSINESS' }, new AbortController().signal));
+  f.advance(5000);
+  assert.equal((await resumed.listProducts(shop.event_id, { shop_id: shop.shop_id, view: 'BUSINESS' }, new AbortController().signal)).items.length, 6);
+});
+
+for (const operation of ['create', 'edit', 'archive', 'inventory'] as const) test(`${operation} rechecks a new read-side 429 inside the final send lock`, async () => {
+  const f = harness(), held = f.holdLock(2);
+  let readWaitUntil = 0;
+  f.context.readWait = () => Math.max(0, readWaitUntil - f.now());
+  const command: Command = operation === 'create' ? create
+    : operation === 'edit' ? { operation: 'updateProduct', id: seed.product_id, body: {
+      ...fields, expected_version: seed.version, reason: '価格変更', status: 'STOPPED',
+    } }
+    : operation === 'archive' ? { operation: 'archiveProduct', id: seed.product_id, body: {
+      expected_version: seed.version, reason: '販売終了',
+    } }
+    : { operation: 'createInventoryMove', body: {
+      product_id: seed.product_id, expected_version: '14', reason: '入荷', kind: 'ADD', quantity: 1,
+    } };
+  const pending = f.workspace.start(f.source, command);
+  await held.entered;
+  const ticket = f.workspace.ticket(f.context)!;
+  readWaitUntil = f.now() + 30000;
+  held.release();
+  await assert.rejects(pending);
+  assert.equal(f.workspace.inspect(f.source, ticket).status, 'UNSENT');
+  assert.equal(f.db().writes, 0);
 });
 
 test('late reply cannot replace another resolved action; captured inputs survive subsequent edits', async () => {

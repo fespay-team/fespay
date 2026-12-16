@@ -28,12 +28,15 @@ function failure(status: number, retryAfter?: string, code = errors[status][0]) 
 }
 
 // Kept by the demo above page mounts. Changing shop, search or scenario cannot shorten a wait.
-export function createProductReadLimits(now = () => performance.now()) {
+export function createProductReadLimits(now = () => performance.now(), shared?: {
+  remaining(actor: string): number; observe(actor: string, seconds: number): Promise<void> | void;
+}) {
   const deadlines = new Map<string, number>();
   return {
-    remaining(actor: string) { return Math.max(0, (deadlines.get(actor) ?? 0) - now()); },
-    observe(actor: string, seconds: number) {
+    remaining(actor: string) { return Math.max(0, (deadlines.get(actor) ?? 0) - now(), shared?.remaining(actor) ?? 0); },
+    async observe(actor: string, seconds: number) {
       deadlines.set(actor, Math.max(deadlines.get(actor) ?? 0, now() + seconds * 1000));
+      await shared?.observe(actor, seconds);
     },
   };
 }
@@ -55,12 +58,23 @@ for (const p of products) {
   if (!p.inventory_managed) continue;
   // The inventory read occurs after the list snapshot (one additional reservation on the first dish).
   const available = p.display_order === 0 && p.available_quantity === 8 ? 7 : p.available_quantity!;
+  const reserved = p.status === 'ON_SALE' ? 3 : 0;
   stocks.set(p.product_id, { event_id: p.event_id, shop_id: p.shop_id, product_id: p.product_id,
-    on_hand: available + 3, reserved: 3, available, version: '14', checked_at: '2026-10-15T03:01:00Z' });
+    on_hand: available + reserved, reserved, available, version: '14', checked_at: '2026-10-15T03:01:00Z' });
 }
 
 export function seedCatalog(): CatalogData {
-  return structuredClone({ products, stocks: Object.fromEntries(stocks), moves: {}, reservationHistory: products.filter(p => p.inventory_managed).map(p => p.product_id) });
+  const reservations = shops.flatMap(shop => {
+    const active = products.filter(p => p.event_id === shop.event_id && p.shop_id === shop.shop_id && p.status === 'ON_SALE' && p.inventory_managed);
+    const groups = active.length > 1 ? [active.slice(0, 2), ...active.slice(2).map(p => [p])] : active.map(p => [p]);
+    return groups.map((group, index) => ({
+      payment_request_id: `fixture-request-${shop.shop_id}-${index}`,
+      event_id: shop.event_id, shop_id: shop.shop_id, status: 'ACTIVE' as const,
+      lines: group.map(p => ({ product_id: p.product_id, quantity: stocks.get(p.product_id)!.reserved })),
+    }));
+  });
+  return structuredClone({ products, stocks: Object.fromEntries(stocks), moves: {},
+    reservationHistory: products.filter(p => p.inventory_managed).map(p => p.product_id), reservations });
 }
 
 export function createProductFixture(authority: () => DisplayAuthority, shopRecords: readonly Shop[],
@@ -85,7 +99,7 @@ export function createProductFixture(authority: () => DisplayAuthority, shopReco
     if (scenario === 'slow') await new Promise<void>(resolve => setTimeout(resolve, 750));
     check();
     if (scenario === '429') {
-      if (!limited) { limited = true; limits.observe(actor, 5); throw failure(429, '5'); }
+      if (!limited) { limited = true; await limits.observe(actor, 5); throw failure(429, '5'); }
     } else if (Object.hasOwn(errors, scenario)) throw failure(Number(scenario));
   }
   function lookup(eventId: string, id: string) {

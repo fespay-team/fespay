@@ -63,7 +63,7 @@ try {
   async function click(label) {
     await wait(`${button(label)} && !${button(label)}.disabled`);
     await evaluate(`${button(label)}.click()`);
-    if (label === '変更を確定' || label === '同じ内容で再試行') confirmedWrites++;
+    if (label === '変更を確定' || label === '同じ内容で再試行' || label === '更新を確認して元の要求を再開') confirmedWrites++;
   }
   async function select(id, value) {
     const el = `document.getElementById(${JSON.stringify(id)})`;
@@ -205,7 +205,7 @@ try {
   assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'));
   await screenshot('create-confirm-320-200'); await click('変更を確定'); await wait(has('PENDING'));
   const created = await original();
-  await send('Page.reload'); await chooseShop(1); await click('商品・在庫');
+  await send('Page.reload'); await actor('owner'); await chooseShop(1); await click('商品・在庫');
   const recoveredCreation = await original(); assert.deepEqual(recoveredCreation, created); await closeResult();
   assert.equal(await writes(),1);
   evidence.push('202後の再読込と元キー照会、30桁価格の作成1回');
@@ -243,12 +243,25 @@ try {
   await wait(has('アーカイブ済み')); assert.ok(!await evaluate(button('商品を編集')));
   assert.ok(!await evaluate(button('在庫を変更'))); assert.equal(await writes(),8);
   evidence.push('タイムアウト後の429と明示した同キー・同本文再試行、アーカイブ後の編集制限');
+  await chooseShop(2); await wait(has('ドリンクスタンドの季節の焼きそば')); await scenario('old-client');
+  await click('商品を作成'); await field('商品名','旧版更新ゲートの確認'); await field('価格（円）','500');
+  await confirm(); await wait(has('画面版更新が必要')); const oldClientRequest = await original();
+  assert.equal(await writes(),9);
+  await screenshot('old-client-update-required');
+  await scenario('normal'); await wait(has('画面版更新が必要'));
+  assert.ok(!await evaluate(button('商品を作成'))); assert.ok(!await evaluate(button('商品を編集')));
+  assert.equal(await writes(),9);
+  await click('更新を確認して元の要求を再開'); await wait(has('正本で更新を確認しました'));
+  const recoveredOldClient = await original(); assert.deepEqual(recoveredOldClient, oldClientRequest);
+  await closeResult(); assert.equal(await writes(),10);
+  evidence.push('CLIENT_UPDATE_REQUIRED後の新規書込み停止と画面版切替後の同キー・同本文の明示再開');
   assert.deepEqual(requests, []); assert.deepEqual(errors, []); assert.deepEqual(consoleErrors, []);
   const observedWrites = await writes();
   assert.equal(observedWrites, confirmedWrites);
   const writeChecks = { confirmedWrites, observedWrites, autoResends: observedWrites - confirmedWrites,
     sameRetryKeyAndDigest: retried.key === first.key && retried.digest === first.digest,
-    creationRecovered: recoveredCreation.key === created.key };
+  creationRecovered: recoveredCreation.key === created.key,
+  oldClientRecoveredSameKeyAndDigest: recoveredOldClient.key === oldClientRequest.key && recoveredOldClient.digest === oldClientRequest.digest };
   const results = { browser: (await send('Browser.getVersion')).product, evidence, apiRequests: requests.length, exceptions: errors.length, consoleErrors: consoleErrors.length, writeChecks };
   await writeFile(join(output, 'results.json'), JSON.stringify(results, null, 2) + '\n');
   console.log(JSON.stringify(results, null, 2));
@@ -258,5 +271,11 @@ try {
     chrome.kill();
     await new Promise(resolve => chrome.once('exit', resolve));
   }
-  await rm(profile, { recursive: true, force: true });
+  for (let attempt = 0; ; attempt++) {
+    try { await rm(profile, { recursive: true, force: true }); break; }
+    catch (error) {
+      if (error.code !== 'EBUSY' || attempt >= 9) throw error;
+      await sleep(250);
+    }
+  }
 }

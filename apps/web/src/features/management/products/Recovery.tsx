@@ -24,8 +24,10 @@ export function Recovery({ workspace, source, context, ticket }: { workspace: Wo
     return () => { clearTimeout(timer); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', onVisible); };
   }, [tick, state, ticket.sentAt, until]);
   const original = workspace.confirmed(ticket);
-  const mayRetry = canWrite(context, ticket.operation === 'createInventoryMove');
-  const mayReenter = result?.status === 'UNKNOWN' && result.reenter && mayRetry &&
+  const updateResumeReady = result?.status === 'CLIENT_UPDATE_REQUIRED' && context.scenario !== 'old-client';
+  const mayRetry = canWrite(context, ticket.operation === 'createInventoryMove',
+    workspace.requiresUpdate(ticket.actor), updateResumeReady);
+  const mayReenter = ((result?.status === 'UNKNOWN' && result.reenter) || updateResumeReady) && mayRetry &&
     productAccess(context.authority, ticket.event, ticket.shop).catalog;
   const delay = Math.max(0, Math.ceil((until - Date.now()) / 1000));
   async function act(f: () => Promise<unknown>) {
@@ -39,6 +41,7 @@ export function Recovery({ workspace, source, context, ticket }: { workspace: Wo
       {state === 'UNSENT' && <p>元の要求を確保しました。送信前です。</p>}
       {state === 'RATE_LIMITED' && <p>HTTP 429 · あと{delay}秒待って元の要求を照会してください。</p>}
       {state === 'UNKNOWN' && <p>結果確認中（UNKNOWN）。成立の有無を確認できません。</p>}
+      {state === 'CLIENT_UPDATE_REQUIRED' && <p>画面版更新が必要です。元の要求は失敗確定ではなく、記録を保持しています。fixtureでは画面版を通常へ切り替えてから、同じ要求を明示的に再開してください。</p>}
       {state === 'PENDING' && <p>受付済み（202 / PENDING）。元の要求を照会しています。</p>}
       {result?.status === 'REFUSED' && <p>要求受付前に拒否 · {result.code} · {result.message}</p>}
       {result?.status === 'REJECTED' && <><p>更新拒否 · {result.code} · {result.message}</p>
@@ -68,6 +71,8 @@ export function Recovery({ workspace, source, context, ticket }: { workspace: Wo
     }}>元の入力を再確認</button>}
     {reentry && mayReenter && <Editor target={reentry} shopId={ticket.shop}
       close={() => setReentry(undefined)} send={async command => { await workspace.retry(source, ticket, command); setReentry(undefined); refresh(); }} />}
+    {result?.status === 'CLIENT_UPDATE_REQUIRED' && original && mayRetry &&
+      <button className="mg-button" onClick={() => void act(() => workspace.retry(source, ticket))}>更新を確認して元の要求を再開</button>}
     {result?.status === 'UNKNOWN' && result.retry && mayRetry && <button className="mg-button" onClick={() => void act(() => workspace.retry(source, ticket))}>同じ内容で再試行</button>}
   </section>;
 }

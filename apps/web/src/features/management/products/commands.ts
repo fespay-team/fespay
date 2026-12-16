@@ -13,7 +13,9 @@ export type Command =
 export type Move = Pick<Stock, 'event_id' | 'shop_id' | 'product_id'> & {
   inventory_move_id: string; kind: MoveInput['kind']; quantity: number; reason: string; occurred_at: string;
 };
-export type CatalogData = { products: Product[]; stocks: Record<string, Stock>; moves: Record<string, Move>; reservationHistory: string[] };
+export type Reservation = { payment_request_id: string; event_id: string; shop_id: string; status: 'ACTIVE' | 'CANCELLED';
+  lines: { product_id: string; quantity: number }[] };
+export type CatalogData = { products: Product[]; stocks: Record<string, Stock>; moves: Record<string, Move>; reservationHistory: string[]; reservations: Reservation[] };
 export class CommandError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
@@ -65,6 +67,31 @@ function newStock(p: Product): Stock {
   return { product_id: p.product_id, event_id: p.event_id, shop_id: p.shop_id, on_hand: 0, reserved: 0, available: 0,
     version: '1', checked_at: p.checked_at };
 }
+function releaseProductReservations(data: CatalogData, product: Product, now: string) {
+  const ending = data.reservations.filter(row => row.status === 'ACTIVE' && row.event_id === product.event_id &&
+    row.shop_id === product.shop_id && row.lines.some(line => line.product_id === product.product_id));
+  const release = new Map<string, number>();
+  for (const reservation of ending) for (const line of reservation.lines) {
+    const stock = data.stocks[line.product_id];
+    if (!stock || stock.event_id !== reservation.event_id || stock.shop_id !== reservation.shop_id ||
+        !Number.isInteger(line.quantity) || line.quantity < 1 || stock.reserved < line.quantity)
+      refuse('INVALID_STATE', '予約記録と在庫の正本が一致しません。');
+    release.set(line.product_id, (release.get(line.product_id) ?? 0) + line.quantity);
+  }
+  for (const reservation of ending) reservation.status = 'CANCELLED';
+  for (const [id, quantity] of release) {
+    const stock = data.stocks[id];
+    Object.assign(stock, { reserved: stock.reserved - quantity, available: stock.on_hand - stock.reserved + quantity,
+      checked_at: now, version: advance(stock.version) });
+    const sibling = data.products.find(row => row.product_id === id && row.event_id === product.event_id && row.shop_id === product.shop_id);
+    if (sibling) sibling.available_quantity = stock.available;
+  }
+  if (!ending.length) {
+    const stock = data.stocks[product.product_id];
+    if (stock?.reserved) Object.assign(stock, { reserved: 0, available: stock.on_hand, version: advance(stock.version), checked_at: now });
+    product.available_quantity = stock?.available ?? null;
+  }
+}
 // Mutations occur on a transaction-local copy. A rejection discards that copy.
 export function applyCommand(data: CatalogData, shop: Shop, command: Command, now: string): string {
   validate(command);
@@ -109,9 +136,7 @@ export function applyCommand(data: CatalogData, shop: Shop, command: Command, no
     if (inventory_managed && !stock) data.stocks[p.product_id] = newStock(p);
     if (!inventory_managed) delete data.stocks[p.product_id];
   }
-  if (status !== 'ON_SALE' && stock?.reserved) {
-    Object.assign(stock, { reserved: 0, available: stock.on_hand, version: advance(stock.version), checked_at: now });
-  }
+  if (status !== 'ON_SALE') releaseProductReservations(data, p, now);
   Object.assign(p, { status, checked_at: now, version: advance(p.version), available_quantity: data.stocks[p.product_id]?.available ?? null });
   return p.product_id;
 }
