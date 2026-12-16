@@ -15,7 +15,9 @@ npm run db:status:dev
 npm run dev
 ```
 
-setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。通常の画面入口は[認証画面基盤](../../apps/web/src/features/auth/README.md)で、未ログインでは入力プレビュー、認証済みでは本人セッションGETによる本人情報を表示する。期限は内部で判定し、利用者には必要に応じて「続ける」「ログインし直す」を案内する。登録/loginのフォーム送信は今回の対象外。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
+setup:devは32byte乱数から`.env`を作り、既存ファイルは上書きしない。admin・app・認証secretは別の値。秘密は画面へ表示せずGitへ含めない。`.env.example`はキー一覧で、空欄のまま起動しない。ポートはFE 5173 / API 3000 / DB 54329、loopbackのみ。FEから/v1と/healthはVite proxyを通す。
+
+通常入口の[認証画面](../../apps/web/src/features/auth/README.md)では、メール確認済みの既存利用者がログインできる。通常の成功時は本人情報、追加認証が必要な場合は待機案内を表示する。期限は内部で判定し、利用者には必要に応じて「続ける」「ログインし直す」を案内する。登録フォームは入力プレビューのまま。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
 
 `http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
 
@@ -25,7 +27,7 @@ setup:devは32byte乱数から`.env`を作り、既存ファイルは上書き�
 2. `POST /v1/auth/email/register` にCookie、同じOrigin、`X-CSRF-Token`、`X-FesPay-Client-Revision: 1` を付ける。JSON本文は `email`、`password`（15～128文字）、`display_name`（1～40文字）、`terms_version: "1"`、`accepted: true`。登録規約の初版を `1` とする。
 3. 新規・登録済みともに `202` と `accepted: true`、`checked_at` が返る。登録後の認証状態は `ANONYMOUS`。初回はBetter Authの未確認ユーザーとパスワード認証手段、業務アカウント、プロフィール、規約同意の監査記録、確認メールの配送依頼が同一トランザクションで確定する。応答を受け取れず再送しても、これらは各1件で、既存のパスワード・表示名を維持する。
 
-配送依頼は `public.outbox` の `EMAIL_VERIFICATION_REQUESTED`。後続の配送処理には業務アカウントIDだけを渡す。実メールの送信、単回トークンによる確認、公開ログインは #13 の後続実装で扱う。
+配送依頼は `public.outbox` の `EMAIL_VERIFICATION_REQUESTED`。後続の配送処理には業務アカウントIDだけを渡す。メール確認・公開ログインのAPI側の実装と検証範囲は[認証試験報告](../testing/reports/2026-12-07-account-auth.md)を参照する。
 
 ## 検証
 

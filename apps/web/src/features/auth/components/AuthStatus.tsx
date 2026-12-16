@@ -14,6 +14,9 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
   let content: ReactNode;
   let action: string | undefined;
   switch (state.status) {
+    case 'signing-in':
+      content = <AuthNotice title="ログイン情報を確認しています" />;
+      break;
     case 'loading':
     case 'session-loading':
       content = (

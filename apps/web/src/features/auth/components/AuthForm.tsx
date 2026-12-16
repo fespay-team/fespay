@@ -8,7 +8,7 @@ import { PasswordField } from './PasswordField';
 export function AuthForm(props: AuthFormProps) {
   const id = useId();
   const { actionsDisabled, draft } = props;
-  const { values, errors, notice, change, submit, setNotice } = useAuthForm(props);
+  const { errors, notice, change, submit, setNotice } = useAuthForm(props);
   const isLogin = draft.mode === 'login';
 
   return (
@@ -17,21 +17,21 @@ export function AuthForm(props: AuthFormProps) {
         {!isLogin && (
           <AuthField
             id={`${id}-name`} name="displayName" label="表示名" required autoComplete="nickname"
-            value={values.displayName} error={errors.displayName} hint="1〜40文字で入力してください。"
+            defaultValue={draft.displayName} error={errors.displayName} hint="1〜40文字で入力してください。"
             onChange={event => change('displayName', event.target.value)}
           />
         )}
         <AuthField
           id={`${id}-email`} name="email" label="メールアドレス" type="email" required
           autoComplete="email" inputMode="email" autoCapitalize="none" spellCheck={false}
-          placeholder="name@example.com" value={values.email} error={errors.email}
+          placeholder="name@example.com" defaultValue={draft.email} error={errors.email}
           onChange={event => change('email', event.target.value)}
         />
         <PasswordField
           id={`${id}-password`} name="password" label="パスワード" required
           autoComplete={isLogin ? 'current-password' : 'new-password'}
           hint="15〜128文字で入力してください。前後の空白も文字数に含まれます。"
-          value={values.password} error={errors.password}
+          error={errors.password}
           onChange={event => change('password', event.target.value)}
         />
         {isLogin && (
@@ -47,7 +47,7 @@ export function AuthForm(props: AuthFormProps) {
         {Object.values(errors).some(Boolean) && (
           <AuthNotice kind="error" title="入力内容を確認してください。">各項目の案内に沿って修正してください。</AuthNotice>
         )}
-        {notice && <AuthNotice title={notice}>入力内容は送信されません。</AuthNotice>}
+        {notice && <AuthNotice title={notice} />}
         <button className="auth-button" type="submit" disabled={actionsDisabled}>
           {isLogin ? 'ログイン' : '新規登録'}
         </button>
