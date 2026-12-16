@@ -1,11 +1,9 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useState } from 'react';
 import { AuthForm } from './components/AuthForm';
-import { isSubmitKey, type FormView } from './formRecovery';
+import { editHandlers, type FormRecoveryProps } from './formRecovery';
 import type { AuthDraft, AuthFormProps } from './useAuthForm';
 
-interface Props {
-  view?: Exclude<FormView, 'discard'>;
-  recheck?: () => Promise<void>;
+interface Props extends FormRecoveryProps {
   loginRequired?: boolean;
   onLogin?: AuthFormProps['onLogin'];
 }
@@ -17,23 +15,8 @@ export function AccountForms({ view = 'editing', recheck, loginRequired = false,
   const isLogin = draft.mode === 'login';
   const actionsDisabled = view === 'checking';
 
-  function recheckOnInput(target: EventTarget) {
-    if (recheck && target instanceof HTMLInputElement) void recheck();
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (!(event.target instanceof HTMLInputElement)) return;
-    if (actionsDisabled && isSubmitKey(event.nativeEvent)) event.preventDefault();
-    recheckOnInput(event.target);
-  }
-
   return (
-    <section
-      aria-labelledby="auth-title"
-      onPointerDownCapture={event => recheckOnInput(event.target)}
-      onKeyDownCapture={handleKeyDown}
-      onInputCapture={event => recheckOnInput(event.target)}
-    >
+    <section aria-labelledby="auth-title" {...editHandlers({ view, recheck })}>
       <div className="auth-heading">
         <h1 id="auth-title">{isLogin ? 'ログイン' : '新規登録'}</h1>
         {isLogin && loginRequired && <p role="status">続けるには、もう一度ログインしてください。</p>}

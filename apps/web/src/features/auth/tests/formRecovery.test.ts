@@ -6,7 +6,7 @@ import { AccountForms } from '../AccountForms';
 import { authIssue, AuthRequestError } from '../authIssues';
 import type { AuthContext } from '../contracts';
 import { createAuthController } from '../controller';
-import { formViewFor, isSubmitKey } from '../formRecovery';
+import { editHandlers, formViewFor, isSubmitKey } from '../formRecovery';
 import { contextOnly, testSession } from './sessionFixtures';
 
 const context = {
@@ -76,4 +76,34 @@ test('only a submit Enter is blocked during recheck, not Enter accepting an IME 
   assert.equal(isSubmitKey({ ...enter, isComposing: true }), false);
   assert.equal(isSubmitKey({ ...enter, keyCode: 229 }), false);
   assert.equal(isSubmitKey({ ...enter, key: 'Tab', keyCode: 9 }), false);
+});
+
+test('submit Enter leaves the recheck to the form, but is blocked during an active check', t => {
+  // Node has no DOM. Use a scoped input stand-in for the same target check as the form.
+  class Input extends EventTarget {}
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'HTMLInputElement');
+  Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: Input });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'HTMLInputElement', original);
+    else Reflect.deleteProperty(globalThis, 'HTMLInputElement');
+  });
+
+  const recheck = t.mock.fn(async () => {});
+  const target = new Input();
+  const enter = { key: 'Enter', isComposing: false, keyCode: 13 };
+  function press(view: 'editing' | 'checking', nativeEvent = enter) {
+    const preventDefault = t.mock.fn();
+    const handlers = editHandlers({ view, recheck });
+    handlers.onKeyDownCapture({ target, nativeEvent, preventDefault });
+    return preventDefault.mock.callCount();
+  }
+
+  assert.equal(press('editing'), 0);
+  assert.equal(press('checking'), 1);
+  assert.equal(recheck.mock.callCount(), 0);
+
+  assert.equal(press('editing', { ...enter, isComposing: true }), 0);
+  assert.equal(recheck.mock.callCount(), 1);
+  assert.equal(press('editing', { ...enter, keyCode: 229 }), 0);
+  assert.equal(recheck.mock.callCount(), 2);
 });

@@ -1,5 +1,4 @@
 import type { AuthState } from './contracts';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 
 export type FormView = 'editing' | 'checking' | 'draft-only' | 'discard';
@@ -14,8 +13,10 @@ export function focusInvalidField(input: HTMLInputElement | undefined, showError
   input?.focus();
 }
 
+type FormKey = Pick<KeyboardEvent, 'key' | 'isComposing' | 'keyCode'>;
+
 /** Enter used to accept an IME candidate is an edit, not a submit key. */
-export function isSubmitKey(event: Pick<KeyboardEvent, 'key' | 'isComposing' | 'keyCode'>) {
+export function isSubmitKey(event: FormKey) {
   return event.key === 'Enter' && !event.isComposing && event.keyCode !== 229;
 }
 
@@ -27,7 +28,7 @@ export function editHandlers({ view, recheck }: FormRecoveryProps) {
   return {
     onPointerDownCapture: onEdit,
     onInputCapture: onEdit,
-    onKeyDownCapture(event: ReactKeyboardEvent<HTMLElement>) {
+    onKeyDownCapture(event: { target: EventTarget; nativeEvent: FormKey; preventDefault(): void }) {
       if (!(event.target instanceof HTMLInputElement)) return;
       // A submit starts its own recheck. Don't disable its button before Enter reaches the form.
       if (isSubmitKey(event.nativeEvent)) {
