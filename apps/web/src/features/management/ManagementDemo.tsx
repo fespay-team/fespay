@@ -19,6 +19,7 @@ import { ShopManagementPage } from './pages/ShopManagement';
 import { createChargeWorkspace, type ChargeActor } from './chargeWorkspace';
 import { chargeScenarios, type ChargeScenario } from './chargeFixture';
 import { ReceptionChargePage } from './pages/ReceptionCharge';
+import { browserRuntime, createProductWorkspace, type Workspace } from './products/workspace';
 import { ProductInventory } from './pages/ProductInventory';
 import { createProductFixture, createProductReadLimits, productScenarios, type ProductScenario } from './products/fixture';
 import './management.css';
@@ -69,12 +70,13 @@ export function ManagementDemo() {
   const account = profiles.find(p => p.id === profile)!;
   const [productScenario, setProductScenario] = useState<ProductScenario>('normal');
   const [productLimits] = useState(createProductReadLimits);
+  const [productWorkspace] = useState(() => createProductWorkspace(browserRuntime()));
   const products = useMemo(() => ({
-    scenario: productScenario,
+    scenario: productScenario, workspace: productWorkspace, locked: () => chargeActor.getSnapshot().locked,
     reader: createProductFixture(() => ({ accountId: account.accountId, ownedEventIds: account.ownedEventIds, grants }),
-      shopRecords, productScenario, productLimits),
-    remaining: () => productLimits.remaining(account.accountId),
-  }), [account, shopRecords, productScenario, productLimits]);
+      shopRecords, productScenario, productLimits, productWorkspace.catalog, productWorkspace.remaining),
+    remaining: () => Math.max(productLimits.remaining(account.accountId), productWorkspace.remaining(account.accountId)),
+  }), [account, shopRecords, productScenario, productLimits, productWorkspace, chargeActor]);
   return <div className="management-demo">
     <div className="mg-demo-banner"><strong>DEMO / fixture</strong><span>管理画面の実装確認用 · 架空データのみ · API通信なし</span></div>
     <details className="mg-demo-controls" open><summary>確認用データの切り替え</summary><div className="mg-demo-fields">
@@ -107,7 +109,7 @@ export function ManagementDemo() {
     <ManagementWorkspace key={`${profile}:${scenario}`} products={products} adapter={adapter} accountId={account.accountId} settingsWorkspace={settingsWorkspace} shopWorkspace={shopWorkspace} chargeActor={chargeActor} />
   </div>;
 }
-type ProductWorkspace = { scenario: ProductScenario; reader: ReturnType<typeof createProductFixture>; remaining: () => number };
+type ProductWorkspace = { workspace: Workspace; locked: () => boolean; scenario: ProductScenario; reader: ReturnType<typeof createProductFixture>; remaining: () => number };
 function ManagementWorkspace({ adapter, accountId, settingsWorkspace, shopWorkspace, chargeActor, products }: { adapter: ManagementAdapter; accountId: string; settingsWorkspace: SettingsWorkspace; shopWorkspace: ShopWorkspace; chargeActor: ChargeActor; products: ProductWorkspace }) {
   const [retry, setRetry] = useState(0);
   const [guideOverrides, setGuideOverrides] = useState<Record<string, EventGuide>>({});
@@ -174,7 +176,7 @@ function SelectedEventWorkspace({ adapter, accountId, events, event, ownedEvents
       <AuthoritySummary eventId={event.event_id} context={result.data} />
       {activeId === 'M04' ? <ReceptionChargePage key={`${accountId}:${event.event_id}`} event={event} actor={chargeActor} /> : activeId === 'M06' && selectedShop ?
         <ProductInventory key={JSON.stringify([accountId, event.event_id, selectedShop.shop_id, products.scenario])}
-          event={event} shop={selectedShop} authority={result.data.authority} reader={products.reader} remaining={products.remaining} />
+          event={event} shop={selectedShop} authority={result.data.authority} workspace={products.workspace} scenario={products.scenario} locked={products.locked} reader={products.reader} remaining={products.remaining} />
         : activeId === 'M03' ? <ShopManagementPage key={event.event_id} eventId={event.event_id} shops={shops} shopId={selectedShopId} authority={result.data.authority} workspace={shopWorkspace} onSelect={onShopChange} onSaved={onShopSaved} /> : activeId === 'M02' ? <EventSettingsPage key={event.event_id} event={event} authority={result.data.authority} workspace={settingsWorkspace} onGuideSaved={onGuideSaved} /> : activeId === 'M01' ? <OrganizerHome event={event} context={{ ...result.data, shops }} shopId={selectedShopId} /> : <>
         <div className="mg-page-heading"><div><p className="mg-eyebrow">MANAGEMENT CONTEXT</p><h1>選択中の管理対象</h1><p className="mg-event-name">{event.name}</p></div></div>
         <section className="mg-panel"><h2>現在の表示資格に対応するナビゲーション</h2><p>権限外の管理導線と主催者用の主要指標は表示しません。業務画面は後続の実装で追加します。</p></section>

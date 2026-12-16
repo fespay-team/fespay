@@ -32,3 +32,30 @@ npm.cmd run test:management --workspace @fespay/web
 npm.cmd run typecheck
 npm.cmd run build
 ```
+
+## 2026-12-16 商品・在庫更新fixtureの追加検証
+
+Windows、Node.js 24.21.0、Chrome 159.0.8154.58で、既存サーバーを停止せずChrome検証スクリプトを再実行した。今回の結果とスクリーンショットは `outputs/m06-browser-revalidation/` に保存した。`results.json` は11シナリオ群を記録し、従来の読み取り7群を維持したうえで、商品作成、2タブ競合、在庫移動、429後の再試行を追加している。
+
+| 追加確認 | 実測結果 |
+| --- | --- |
+| 商品作成 | 30桁価格を文字列のまま作成確認し、202後のページ再読込から元キーの結果を照会。成立した書込みは1回。 |
+| 商品編集・版競合 | 2タブで編集を競合させ、古い版を拒否。最新の正本と旧入力との差分を表示した。 |
+| 在庫移動 | 入荷・廃棄・目標手元数訂正を実行し、移動と現在庫を照会。予約数未満への訂正は送信前に拒否した。 |
+| アーカイブ・遅延429 | 応答期限後の429を待機し、明示再試行で元キー・本文を維持。アーカイブ後は編集操作を表示しなかった。 |
+
+読み取り・更新の全11シナリオ群で `/v1/` 通信0件、未処理例外0件、`console.error` 0件。320px・文字拡大200%の横スクロールなし、キーボード選択、M04現金受領中の操作保護も確認した。確定クリック8回に対してfixtureの書込みは8回、確認された自動再送は0回。再試行の元キーとdigestは一致し、作成結果の再読込復旧も一致した。
+
+| 検証 | コマンド | 結果 |
+| --- | --- | --- |
+| 管理画面・M06単体 | `npm.cmd run test:management --workspace @fespay/web` | 成功 530/530 |
+| 認証単体 | `npm.cmd run test:auth --workspace @fespay/web` | 成功 96/96 |
+| API単体 | `npm.cmd test` | 成功 11/11 |
+| 全workspace型チェック | `npm.cmd run typecheck` | 成功 |
+| 全workspaceビルド | `npm.cmd run build` | 成功 |
+| 正式ビルドとfixtureの分離 | `apps/web/dist` のHTML・JSを確認 | 成功。出力に `management-demo.html`、M06 fixture storage key、command workspaceは含まれない |
+| Chrome統合fixture | `$env:FESPAY_BROWSER_OUTPUT='outputs/m06-browser-revalidation'; node scripts/verify-management-products-browser.mjs` | 成功。詳細は同ディレクトリの `results.json` |
+| 設計チェック | `npm.cmd run check:design` | 未実施。実行環境にPythonランタイムがなく、WindowsのStore実行エイリアスのみ |
+| 商品API PostgreSQL統合試験 | `npm.cmd exec --workspace @fespay/api -- tsx --test test/product-api.test.ts` | 未実施。Docker DesktopのLinux Engineが起動しておらず、隔離DBコンテナを開始できなかった |
+
+この検証はfixtureの部分検証であり、実API接続や正式受入ではない。正式受入管理表70項目の状態は変更していない。

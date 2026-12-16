@@ -4,9 +4,10 @@ import { checkedAt, shops } from '../fixtures';
 import type { DisplayAuthority } from '../model';
 import type { Product, ProductReader, Stock } from './contracts';
 import { productAccess } from './model';
+import type { CatalogData } from './commands';
 
 export const productScenarios = {
-  normal: '通常', empty: '商品なし', slow: '遅延応答', offline: '通信断',
+  normal: '通常', accepted: '更新202・結果確認中', 'old-client': '旧リビジョンでの更新', lost: '更新結果の応答断', late: '更新応答の遅延', 'late-limit': '遅延429', empty: '商品なし', slow: '遅延応答', offline: '通信断',
   '401': '401 再ログイン', '403': '403 権限失効', '404': '404 商品なし',
   '422': '422 入力エラー', '429': '429 待機後に復帰', '500': '500 内部エラー', '503': '503 サービス停止',
 } as const;
@@ -58,10 +59,15 @@ for (const p of products) {
     on_hand: available + 3, reserved: 3, available, version: '14', checked_at: '2026-10-15T03:01:00Z' });
 }
 
+export function seedCatalog(): CatalogData {
+  return structuredClone({ products, stocks: Object.fromEntries(stocks), moves: {}, reservationHistory: products.filter(p => p.inventory_managed).map(p => p.product_id) });
+}
+
 export function createProductFixture(authority: () => DisplayAuthority, shopRecords: readonly Shop[],
-  scenario: ProductScenario, limits: ReturnType<typeof createProductReadLimits>): ProductReader {
+  scenario: ProductScenario, limits: ReturnType<typeof createProductReadLimits>, currentData: () => CatalogData = seedCatalog,
+  commandWait: (actor: string) => number = () => 0): ProductReader {
   let limited = false;
-  const cursors = new Map<string, { binding: string; offset: number; expires: number }>();
+  const cursors = new Map<string, { binding: string; order: number; id: string; expires: number }>();
   async function read(eventId: string, shopId: string | undefined, operation: 'catalog' | 'stock', signal: AbortSignal) {
     const actor = authority().accountId;
     const check = () => {
@@ -71,7 +77,7 @@ export function createProductFixture(authority: () => DisplayAuthority, shopReco
       if (scenario === '403') throw failure(403);
       if (!shopId || !shopRecords.some(s => s.event_id === eventId && s.shop_id === shopId)
           || !productAccess(current, eventId, shopId)[operation]) throw failure(404);
-      const remaining = limits.remaining(actor);
+      const remaining = Math.max(limits.remaining(actor), commandWait(actor));
       if (remaining > 0) throw failure(429, String(Math.ceil(remaining / 1000)));
       if (scenario === 'offline' || globalThis.navigator?.onLine === false) throw new TypeError('通信できません。接続を確認してください。');
     };
@@ -83,7 +89,7 @@ export function createProductFixture(authority: () => DisplayAuthority, shopReco
     } else if (Object.hasOwn(errors, scenario)) throw failure(Number(scenario));
   }
   function lookup(eventId: string, id: string) {
-    return scenario === 'empty' ? undefined : products.find(p => p.event_id === eventId && p.product_id === id);
+    return currentData().products.find(p => p.event_id === eventId && p.product_id === id && (scenario !== 'empty' || !products.some(seed => seed.product_id === id)));
   }
   return {
     async listProducts(eventId, query, signal) {
@@ -95,24 +101,26 @@ export function createProductFixture(authority: () => DisplayAuthority, shopReco
       const cursor = query.cursor === undefined ? undefined : cursors.get(query.cursor);
       if (query.cursor !== undefined && (!cursor || cursor.binding !== binding || cursor.expires <= performance.now()))
         throw failure(422, undefined, 'CURSOR_INVALID');
-      const rows = scenario === 'empty' ? [] : products.filter(p => p.event_id === eventId && p.shop_id === query.shop_id &&
-        p.name.toLowerCase().includes(query.name?.toLowerCase() ?? '')).sort((a, b) =>
+      const rows = currentData().products.filter(p => p.event_id === eventId && p.shop_id === query.shop_id &&
+        (scenario !== 'empty' || !products.some(seed => seed.product_id === p.product_id)) && p.name.toLowerCase().includes(query.name?.toLowerCase() ?? '')).sort((a, b) =>
           a.display_order - b.display_order || a.product_id.localeCompare(b.product_id));
-      const offset = cursor?.offset ?? 0;
-      const next = offset + limit < rows.length ? crypto.randomUUID() : null;
-      if (next) cursors.set(next, { binding, offset: offset + limit, expires: performance.now() + 30 * 60000 });
-      return { items: structuredClone(rows.slice(offset, offset + limit)), next_cursor: next, checked_at: checkedAt };
+      const after = cursor ? rows.filter(p => p.display_order > cursor.order || (p.display_order === cursor.order && p.product_id > cursor.id)) : rows;
+      const items = after.slice(0, limit);
+      const next = after.length > limit ? crypto.randomUUID() : null;
+      const last = items.at(-1);
+      if (next && last) cursors.set(next, { binding, order: last.display_order, id: last.product_id, expires: performance.now() + 30 * 60000 });
+      return { items: structuredClone(items), next_cursor: next, checked_at: new Date().toISOString() };
     },
     async getProduct(eventId, id, signal) {
       const row = lookup(eventId, id);
       await read(eventId, row?.shop_id, 'catalog', signal);
       if (!row) throw failure(404);
-      return structuredClone(row);
+      return structuredClone(lookup(eventId, id)!);
     },
     async getProductInventory(eventId, id, signal) {
       const row = lookup(eventId, id);
       await read(eventId, row?.shop_id, 'stock', signal);
-      const stock = stocks.get(id);
+      const stock = currentData().stocks[id];
       if (!row || !stock) throw failure(404);
       return structuredClone(stock);
     },

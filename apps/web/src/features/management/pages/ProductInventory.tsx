@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ManagementReadError } from '../adapter';
 import { Badge, EmptyState, LoadingState } from '../components/Status';
 import type { EventGuide, Shop } from '../contracts';
 import { formatCheckedAt, formatYen, type DisplayAuthority } from '../model';
 import type { Product, ProductReader } from '../products/contracts';
 import { checkScope, productAccess, saleLabels } from '../products/model';
+import { Editor, type DraftTarget } from '../products/Editor';
+import { Recovery } from '../products/Recovery';
+import { canWrite, catalogChanged, databaseKey, type Context, type Workspace } from '../products/workspace';
+import type { ProductScenario } from '../products/fixture';
 import { useManagementRead, type ReadState } from '../useManagement';
 
 function subscribeNetwork(listener: () => void) {
@@ -12,7 +16,7 @@ function subscribeNetwork(listener: () => void) {
   window.addEventListener('offline', listener);
   return () => { window.removeEventListener('online', listener); window.removeEventListener('offline', listener); };
 }
-type Scope = { eventId: string; shopId: string; reader: ProductReader; remaining: () => number };
+type Scope = { eventId: string; shopId: string; reader: ProductReader; remaining: () => number; revision: number; edit?: (target: DraftTarget) => void; manageProduct: boolean; manageStock: boolean };
 
 function ReadFailure({ error, remaining, retry }: { error: unknown; remaining: () => number; retry: () => void }) {
   const limited = error instanceof ManagementReadError && error.status === 429;
@@ -54,35 +58,40 @@ function ProductFacts({ product: p }: { product: Product }) {
     </dl>
   </>;
 }
-function Inventory({ eventId, shopId, reader, remaining, id }: Scope & { id: string }) {
+function Inventory({ eventId, shopId, reader, remaining, revision, edit, manageStock, product }: Scope & { product: Product }) {
+  const id = product.product_id;
   const [retry, setRetry] = useState(0);
   const load = useCallback(async (signal: AbortSignal) =>
     checkScope(await reader.getProductInventory(eventId, id, signal), eventId, shopId, id), [reader, eventId, shopId, id]);
-  const result = useManagementRead(JSON.stringify([eventId, shopId, id, retry]), load);
+  const result = useManagementRead(JSON.stringify([eventId, shopId, id, retry, revision]), load);
   return <section className="mg-panel" aria-label="在庫情報"><h2>在庫情報</h2>
-    <ReadResult result={result} remaining={remaining} retry={() => setRetry(n => n + 1)}>{stock =>
+    <ReadResult result={result} remaining={remaining} retry={() => setRetry(n => n + 1)}>{stock => <>
       <dl className="mg-shop-facts">
         <div><dt>現在庫</dt><dd>{stock.on_hand}個</dd></div><div><dt>予約済み</dt><dd>{stock.reserved}個</dd></div>
         <div><dt>販売可能</dt><dd>{stock.available}個</dd></div><div><dt>在庫版</dt><dd>{stock.version}</dd></div>
         <div><dt>在庫確認時刻</dt><dd><time dateTime={stock.checked_at}>{formatCheckedAt(stock.checked_at)}</time></dd></div>
-      </dl>}</ReadResult>
+      </dl>{edit && manageStock && product.status !== 'ARCHIVED' && <button className="mg-button" onClick={() => edit({ operation: 'createInventoryMove', product, stock })}>在庫を変更</button>}</>}</ReadResult>
   </section>;
 }
 
 function Detail({ id, stockAllowed, ...scope }: Scope & { id: string; stockAllowed: boolean }) {
-  const { reader, eventId, shopId } = scope;
+  const { reader, eventId, shopId, revision } = scope;
   const [retry, setRetry] = useState(0);
   const load = useCallback(async (signal: AbortSignal) =>
     checkScope(await reader.getProduct(eventId, id, signal), eventId, shopId, id), [reader, eventId, shopId, id]);
-  const result = useManagementRead(JSON.stringify([eventId, shopId, id, retry]), load);
+  const result = useManagementRead(JSON.stringify([eventId, shopId, id, retry, revision]), load);
   return <ReadResult result={result} remaining={scope.remaining} retry={() => setRetry(n => n + 1)}>{product => <>
-    <section className="mg-panel" aria-label="商品詳細"><h2>{product.name}</h2><ProductFacts product={product} /></section>
-    {stockAllowed && (product.inventory_managed ? <Inventory {...scope} id={id} /> : <p className="mg-scope-note">在庫管理対象外です。</p>)}
+    <section className="mg-panel" aria-label="商品詳細"><h2>{product.name}</h2><ProductFacts product={product} />
+      {product.status !== 'ARCHIVED' && scope.edit && scope.manageProduct && <>
+        <button className="mg-button" onClick={() => scope.edit?.({ operation: 'updateProduct', product })}>商品を編集</button>
+        <button className="mg-button" onClick={() => scope.edit?.({ operation: 'archiveProduct', product })}>アーカイブする</button></>}
+    </section>
+    {stockAllowed && (product.inventory_managed ? <Inventory {...scope} product={product} /> : <p className="mg-scope-note">在庫管理対象外です。</p>)}
   </>}</ReadResult>;
 }
 
 function Catalog({ stockAllowed, ...scope }: Scope & { stockAllowed: boolean }) {
-  const { reader, eventId, shopId } = scope;
+  const { reader, eventId, shopId, revision } = scope;
   const [name, setName] = useState('');
   const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
   const [id, setId] = useState<string | null>(null);
@@ -93,13 +102,13 @@ function Catalog({ stockAllowed, ...scope }: Scope & { stockAllowed: boolean }) 
     for (const product of page.items) checkScope(product, eventId, shopId);
     return page;
   }, [reader, eventId, shopId, name, cursor]);
-  const result = useManagementRead(JSON.stringify([eventId, shopId, name, cursor, retry]), load);
+  const result = useManagementRead(JSON.stringify([eventId, shopId, name, cursor, retry, revision]), load);
   if (id) return <>
     <button className="mg-button" onClick={() => setId(null)}>商品一覧に戻る</button>
     <Detail {...scope} id={id} stockAllowed={stockAllowed} />
   </>;
   return <section className="mg-panel mg-settings" aria-label="商品一覧">
-    <h2>商品一覧</h2>
+    <h2>商品一覧</h2>{scope.edit && scope.manageProduct && <button className="mg-button" onClick={() => scope.edit?.({ operation: 'createProduct' })}>商品を作成</button>}
     <div className="mg-field"><label htmlFor="m06-search">商品名で検索</label>
       <input id="m06-search" type="search" value={name} onChange={e => { setName(e.target.value); setPages([undefined]); }} />
     </div>
@@ -122,16 +131,47 @@ function Catalog({ stockAllowed, ...scope }: Scope & { stockAllowed: boolean }) 
   </section>;
 }
 
-export function ProductInventory({ event, shop, authority, reader, remaining }: {
+export function ProductInventory({ event, shop, authority, reader, remaining, workspace, scenario = 'normal', locked }: {
   event: EventGuide; shop: Shop; authority: DisplayAuthority; reader: ProductReader; remaining: () => number;
+  workspace?: Workspace; scenario?: ProductScenario; locked?: () => boolean;
 }) {
   const online = useSyncExternalStore(subscribeNetwork, () => navigator.onLine, () => true);
+  const [draft, setDraft] = useState<DraftTarget>();
+  const [tick, setTick] = useState(0);
+  const mounted = useRef(false);
+  const context = { authority, shop, lifecycle: event.lifecycle, scenario, locked: locked?.() ?? false, readWait: remaining };
+  const latest = useRef(context);
+  useLayoutEffect(() => { latest.current = context; mounted.current = true; return () => { mounted.current = false; }; });
+  const source = (): Context => {
+    if (!mounted.current) throw new Error('選択対象が変わりました。元の店舗で照会してください。');
+    return { ...latest.current, locked: locked?.() ?? false, readWait: remaining };
+  };
+  useEffect(() => {
+    const refresh = () => setTick(n => n + 1);
+    const storage = (e: StorageEvent) => { if (e.key === databaseKey || e.key === null) refresh(); };
+    const foreground = () => { if (!document.hidden) refresh(); };
+    window.addEventListener('storage', storage);
+    window.addEventListener(catalogChanged, refresh);
+    document.addEventListener('visibilitychange', foreground);
+    return () => { window.removeEventListener('storage', storage); window.removeEventListener(catalogChanged, refresh);
+      document.removeEventListener('visibilitychange', foreground); };
+  }, []);
+  let ticket;
+  let storageError = false;
+  try { ticket = workspace?.ticket(context); } catch { storageError = true; }
   const { catalog, stock } = productAccess(authority, event.event_id, shop.shop_id);
   if (shop.event_id !== event.event_id || !stock) return null;
   return <div className="mg-products"><div className="mg-page-heading"><div><h1>商品・在庫</h1>
     <p className="mg-event-name">{event.name} ／ {shop.name}</p></div></div>
+    {storageError && <p role="alert">保存済みの操作を確認できません。更新を停止しています。</p>}
+    {workspace && ticket && <Recovery key={ticket.key} workspace={workspace} context={context} source={source} ticket={ticket} />}
+    {workspace && draft && online && !storageError && canWrite(context, draft.operation === 'createInventoryMove') &&
+      <fieldset hidden={!!ticket} disabled={!!ticket}><Editor target={draft} shopId={shop.shop_id} close={() => setDraft(undefined)} send={async command => {
+        await workspace.start(source, command, () => setDraft(undefined));
+      }} /></fieldset>}
     {!catalog ? <EmptyState title="在庫専任の担当者へ">現在の資格では業務商品一覧を取得できません。在庫を確認する商品の選択方法は未確定です。</EmptyState>
       : !online ? <p role="alert" className="mg-state">通信できません。接続が戻ると商品情報を再取得します。</p>
-      : <Catalog eventId={event.event_id} shopId={shop.shop_id} reader={reader} remaining={remaining} stockAllowed={stock} />}
+      : <div hidden={!!draft && !ticket}><Catalog eventId={event.event_id} shopId={shop.shop_id} reader={reader} remaining={remaining} stockAllowed={stock} revision={tick} manageProduct={canWrite(context, false)} manageStock={canWrite(context, true)}
+        edit={workspace && !ticket && !storageError && !draft ? setDraft : undefined} /></div>}
   </div>;
 }

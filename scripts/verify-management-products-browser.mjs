@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -17,7 +17,9 @@ const chrome = spawn(executable, ['--headless=new', '--remote-debugging-port=0',
 { windowsHide: true, stdio: 'ignore' });
 let launchError;
 chrome.on('error', error => { launchError = error; });
-const evidence = [], errors = [], requests = [];
+const evidence = [], errors = [], consoleErrors = [], requests = [];
+let sessionId;
+let confirmedWrites = 0;
 let ws;
 try {
   let port;
@@ -36,6 +38,7 @@ try {
     const m = JSON.parse(data);
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails);
     if (m.method === 'Network.requestWillBeSent' && new URL(m.params.request.url).pathname.startsWith('/v1/')) requests.push(m.params.request.url);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.push(m.params.args.map(a => a.value ?? a.description));
     const reply = pending.get(m.id);
     if (reply) { pending.delete(m.id); reply(m); }
   };
@@ -44,7 +47,7 @@ try {
       const id = ++seq;
       const timer = setTimeout(() => { pending.delete(id); fail(new Error(method + ' timed out')); }, 10000);
       pending.set(id, m => { clearTimeout(timer); if (m.error) fail(new Error(m.error.message)); else ok(m.result); });
-      ws.send(JSON.stringify({ id, method, params }));
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
   async function evaluate(expression) {
@@ -60,11 +63,15 @@ try {
   async function click(label) {
     await wait(`${button(label)} && !${button(label)}.disabled`);
     await evaluate(`${button(label)}.click()`);
+    if (label === '変更を確定' || label === '同じ内容で再試行') confirmedWrites++;
   }
   async function select(id, value) {
     const el = `document.getElementById(${JSON.stringify(id)})`;
-    await wait(`${el} && !${el}.disabled && [...${el}.options].some(o=>o.value===${JSON.stringify(value)})`);
-    await evaluate(`${el}.value=${JSON.stringify(value)}; ${el}.dispatchEvent(new Event('change',{bubbles:true}))`);
+    for (let i = 0; i < 120; i++) {
+      if (await evaluate(`(()=>{const e=${el};if(!e||e.disabled||![...e.options].some(o=>o.value===${JSON.stringify(value)}))return false;e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)) return;
+      await sleep(75);
+    }
+    throw new Error('select unavailable: ' + id + '=' + value);
   }
   const has = value => `document.body.innerText.includes(${JSON.stringify(value)})`;
   const selector = css => `document.querySelector(${JSON.stringify(css)})`;
@@ -178,11 +185,78 @@ try {
   assert.equal(JSON.parse(await evaluate(journal)).records.length, 0);
   await click('商品・在庫'); await wait(has('あおぞら食堂の季節の焼きそば'));
   evidence.push('M04現金受領中のナビ・セレクタロック、元記録保持、確定後のM06復帰');
-  assert.deepEqual(requests, []); assert.deepEqual(errors, []);
-  const results = { browser: (await send('Browser.getVersion')).product, evidence, apiRequests: requests.length, exceptions: errors.length };
+  const store = "JSON.parse(localStorage.getItem('fespay:m06:fixture:v1'))";
+  const writes = () => evaluate(store + '?.writes ?? 0');
+  const original = () => evaluate(`Object.values(${store}.tickets).map(({key,digest,operation})=>({key,digest,operation}))[0]`);
+  async function field(label, value) {
+    const input = `[...document.querySelectorAll('[aria-label="変更内容"] label')].find(l=>l.firstChild.textContent.trim()===${JSON.stringify(label)})?.querySelector('input,textarea,select')`;
+    await wait(input);
+    await evaluate(`{const e=${input};Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));}`);
+  }
+  const confirm = async () => { await click('変更内容を確認'); await click('変更を確定'); };
+  const closeResult = async () => { await wait(has('正本で更新を確認しました')); await click('結果を確認して閉じる'); };
+  const name = 'M06更新検証のお茶';
+  const openProduct = async () => { await wait(selector('#m06-search')); await search(name); await click(name); };
+  assert.equal(await writes(),0);
+  await scenario('accepted'); await click('商品を作成');
+  await field('商品名', name); await field('価格（円）', '123456789012345678901234567890');
+  await pageWidth(320); await evaluate("document.documentElement.style.fontSize='200%'");
+  await click('変更内容を確認');
+  assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'));
+  await screenshot('create-confirm-320-200'); await click('変更を確定'); await wait(has('PENDING'));
+  const created = await original();
+  await send('Page.reload'); await chooseShop(1); await click('商品・在庫');
+  const recoveredCreation = await original(); assert.deepEqual(recoveredCreation, created); await closeResult();
+  assert.equal(await writes(),1);
+  evidence.push('202後の再読込と元キー照会、30桁価格の作成1回');
+  await pageWidth(1280); await openProduct(); await click('商品を編集'); await field('理由','版競合の確認');
+  await click('変更内容を確認');
+  const peer = await send('Target.createTarget', {url: 'about:blank'});
+  const attached = await send('Target.attachToTarget',{targetId:peer.targetId,flatten:true});
+  sessionId = attached.sessionId;
+  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+  await send('Page.navigate',{url:url.href}); await actor('manager'); await chooseShop(1); await click('商品・在庫');
+  await openProduct(); await click('商品を編集'); await field('価格（円）','600'); await field('販売状態','STOPPED'); await field('理由','価格と販売状態変更');
+  await confirm(); await closeResult();
+  sessionId = undefined;
+  await send('Page.bringToFront'); await click('変更を確定'); await wait(has('VERSION_CONFLICT'));
+  assert.ok(await evaluate(has('600円'))); assert.ok(await evaluate(has('123456789012345678901234567890')));
+  await screenshot('version-conflict'); await click('結果を確認して閉じる');
+  assert.equal(await writes(),3);
+  evidence.push('2タブの商品編集、通知後の正本再取得と旧商品版・最新値の比較');
+  for (const [kind, value, expected] of [['ADD','8',8],['WASTE','2',6],['CORRECTION','3',3]]) {
+    await click('在庫を変更'); await field('在庫操作',kind); await field(kind==='CORRECTION'?'訂正後の手元数':'数量',value);
+    await field('理由','棚卸'); await confirm(); await wait(has('移動ID')); await wait(has('手元 '+expected+' ／ 予約 0'));
+    await closeResult();
+  }
+  await click('商品一覧に戻る'); await search('季節の焼きそば'); await click('あおぞら食堂の季節の焼きそば');
+  await click('在庫を変更'); await field('在庫操作','CORRECTION'); await field('訂正後の手元数','2'); await field('理由','予約保護');
+  await click('変更内容を確認'); await wait(has('予約済み数量より少なくできません')); await click('閉じる');
+  assert.equal(await writes(),6);
+  evidence.push('入荷・廃棄・目標数訂正の正本照会と予約数未満の送信前拒否');
+  await scenario('late-limit'); await openProduct(); await click('アーカイブする'); await field('理由','販売終了');
+  await confirm(); await wait(has('UNKNOWN')); const first = await original();
+  await sleep(10100); await wait("document.querySelector('[aria-label=更新結果]')?.innerText.includes('HTTP 429')"); await scenario('normal');
+  await wait(has('HTTP 429')); assert.equal(await writes(),7);
+  await click('同じ内容で再試行'); await wait(has('正本で更新を確認しました'));
+  const retried = await original(); assert.deepEqual(retried,first); await closeResult(); await openProduct();
+  await wait(has('アーカイブ済み')); assert.ok(!await evaluate(button('商品を編集')));
+  assert.ok(!await evaluate(button('在庫を変更'))); assert.equal(await writes(),8);
+  evidence.push('タイムアウト後の429と明示した同キー・同本文再試行、アーカイブ後の編集制限');
+  assert.deepEqual(requests, []); assert.deepEqual(errors, []); assert.deepEqual(consoleErrors, []);
+  const observedWrites = await writes();
+  assert.equal(observedWrites, confirmedWrites);
+  const writeChecks = { confirmedWrites, observedWrites, autoResends: observedWrites - confirmedWrites,
+    sameRetryKeyAndDigest: retried.key === first.key && retried.digest === first.digest,
+    creationRecovered: recoveredCreation.key === created.key };
+  const results = { browser: (await send('Browser.getVersion')).product, evidence, apiRequests: requests.length, exceptions: errors.length, consoleErrors: consoleErrors.length, writeChecks };
   await writeFile(join(output, 'results.json'), JSON.stringify(results, null, 2) + '\n');
   console.log(JSON.stringify(results, null, 2));
 } finally {
   ws?.close();
-  chrome.kill();
+  if (chrome.exitCode === null) {
+    chrome.kill();
+    await new Promise(resolve => chrome.once('exit', resolve));
+  }
+  await rm(profile, { recursive: true, force: true });
 }
