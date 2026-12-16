@@ -12786,7 +12786,7 @@ components:
           items:
             $ref: '#/components/schemas/FeatureDependencyConflict'
           minItems: 1
-          maxItems: 100
+          description: 該当する全店舗・機能の競合を省略せず返す
         update_hint:
           $ref: '#/components/schemas/ClientUpdateHint'
       allOf:
@@ -14167,11 +14167,30 @@ components:
         ends_at:
           $ref: '#/components/schemas/StoredUtcDateTime'
       description: timestamptz保存対象の期間。開始を含み終了を含まない
-    NullableStoredUtcDateTime:
+    JsonbUtcDateTime:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$'
+      description: JSONB保存対象のUTC日時。小数秒の桁数を制限せず、取得値の精度を保持する
+      examples:
+      - '2027-05-01T00:00:00.1000001Z'
+    JsonbTimeWindow:
+      type: object
+      additionalProperties: false
+      required:
+      - starts_at
+      - ends_at
+      properties:
+        starts_at:
+          $ref: '#/components/schemas/JsonbUtcDateTime'
+        ends_at:
+          $ref: '#/components/schemas/JsonbUtcDateTime'
+      description: JSONB保存対象の期間。開始を含み終了を含まない。取得時の小数秒精度を保持する
+    NullableJsonbUtcDateTime:
       oneOf:
-      - $ref: '#/components/schemas/StoredUtcDateTime'
+      - $ref: '#/components/schemas/JsonbUtcDateTime'
       - type: 'null'
-      description: timestamptz保存対象のUTC日時または未設定
+      description: JSONB保存対象のUTC日時または未設定
     CurrentEventTerms:
       type: object
       additionalProperties: false
@@ -14601,17 +14620,17 @@ components:
           minLength: 1
           maxLength: 4000
         charge_window:
-          $ref: '#/components/schemas/StoredTimeWindow'
+          $ref: '#/components/schemas/JsonbTimeWindow'
         payment_window:
-          $ref: '#/components/schemas/StoredTimeWindow'
+          $ref: '#/components/schemas/JsonbTimeWindow'
         transfer_window:
-          $ref: '#/components/schemas/StoredTimeWindow'
+          $ref: '#/components/schemas/JsonbTimeWindow'
         transfer_enabled:
           type: boolean
         cash_refund_enabled:
           type: boolean
         cash_refund_window:
-          $ref: '#/components/schemas/StoredTimeWindow'
+          $ref: '#/components/schemas/JsonbTimeWindow'
         cash_refund_location:
           type: string
           minLength: 1
@@ -14619,7 +14638,7 @@ components:
         cash_refund_contact:
           $ref: '#/components/schemas/PublicContact'
         expiration_at:
-          $ref: '#/components/schemas/NullableStoredUtcDateTime'
+          $ref: '#/components/schemas/NullableJsonbUtcDateTime'
         expiration_terms:
           type: string
           minLength: 0
@@ -14633,7 +14652,7 @@ components:
         participation_password_change:
           $ref: '#/components/schemas/ParticipationPasswordChange'
         settlement_cash_refund_window:
-          $ref: '#/components/schemas/StoredTimeWindow'
+          $ref: '#/components/schemas/JsonbTimeWindow'
         settlement_cash_refund_location:
           type: string
           minLength: 1

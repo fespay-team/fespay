@@ -1,10 +1,11 @@
-import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { parseTimeWindow, utcDateTime } from './time-window.js';
 import type { Pool } from 'pg';
 import { ApiError, readJson } from './http-input.js';
 import { tokenCodec } from './auth-tokens.js';
+import { passwordHasher } from './password.js';
 import type { EventMutationAccess, EventSettingsAccess } from './event-auth.js';
 import { eventTermsCatalog, type EventTermsCatalog } from './event-terms.js';
 
@@ -53,6 +54,12 @@ const dateOnly = /^\d{4}-\d\d-\d\d$/;
 const fail = (code: string, status: number, retryable = false, details?: Record<string, unknown>) => new ApiError(code, status, retryable, undefined, details);
 const updateHint = { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' };
 const clientUpdateRequired = () => fail('CLIENT_UPDATE_REQUIRED', 409, false, { update_hint: updateHint });
+function readClientRevision(value: string | undefined): number {
+  const revision = value ?? '0';
+  if (!/^(0|[1-9][0-9]*)$/.test(revision) || revision.length > 10 || Number(revision) > 2_147_483_647)
+    throw fail('VALIDATION_ERROR', 422);
+  return Number(revision);
+}
 async function lockIdempotencyKey(client: PoolClient, scope: 'EVENT' | 'GLOBAL', actorId: string, operation: string, key: string) {
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([scope, actorId, operation, key])]);
 }
@@ -582,8 +589,7 @@ export function createEventApi(
       throw fail('VALIDATION_ERROR', 422);
     }
     if (!visibleKey(c.req.header('Idempotency-Key'))) throw fail('VALIDATION_ERROR', 422);
-    const revision = c.req.header('X-FesPay-Client-Revision') ?? '0';
-    const revisionCurrent = /^(0|[1-9][0-9]*)$/.test(revision) && BigInt(revision) >= 1n;
+    const revision = readClientRevision(c.req.header('X-FesPay-Client-Revision'));
     if (!pool || !eventMutationAccess) throw fail('DB_UNAVAILABLE', 503, true);
     const hash = requestHash('POST', null, 'createEvent', body);
     const result = await eventMutationAccess.create(
@@ -621,7 +627,7 @@ export function createEventApi(
           const row = replay.rows[0]!;
           return toGuide(row, row.lifecycle === 'DRAFT' || !row.listed || !row.guide_public);
         }
-        if (!revisionCurrent) throw clientUpdateRequired();
+        if (revision < 1) throw clientUpdateRequired();
         await requireVerifiedContactEmails(client, accountId, body.contact);
         const commonTerms = eventTerms.commonEventTerms();
         if (!commonTerms) throw fail('DEPENDENCY_UNAVAILABLE', 503, true);
@@ -724,8 +730,7 @@ export function createEventApi(
     const body = validateUpdateSettings(await readJson(c.req.raw));
     const key = c.req.header('Idempotency-Key');
     if (!visibleKey(key)) throw fail('VALIDATION_ERROR', 422);
-    const revision = c.req.header('X-FesPay-Client-Revision') ?? '0';
-    const revisionCurrent = /^(0|[1-9][0-9]*)$/.test(revision) && BigInt(revision) >= 1n;
+    const revision = readClientRevision(c.req.header('X-FesPay-Client-Revision'));
     if (!pool || !eventMutationAccess) throw fail('DB_UNAVAILABLE', 503, true);
     const hash = requestHash('PATCH', eventId, 'updateEventSettings', body);
     const result = await eventMutationAccess.updateSettings(
@@ -753,7 +758,7 @@ export function createEventApi(
           if (!current.rowCount) throw fail('RESOURCE_NOT_FOUND', 404);
           return toEventSettings(current.rows[0]);
         }
-        if (!revisionCurrent) throw clientUpdateRequired();
+        if (revision < 1) throw clientUpdateRequired();
         requirePrivilegedMfa();
         const current = await client.query<SettingsRow & { first_charge_at: string | null; owner_account_id: string }>(
           `SELECT es.id::text AS settings_id,es.event_id::text,es.version::text,e.participation_mode,es.settings,
@@ -812,8 +817,15 @@ export function createEventApi(
             if (rule === 'REQUIRED' && shop.features[name] !== true)
               featureConflicts.push({ shop_id: shop.id, feature: name, required_action: 'ENABLE_SHOP_FEATURE', fields: [`/features/${name}`] });
           }
-          if (shop.features.mobile_orders === true && body.mobile_orders_enabled !== true)
-            featureConflicts.push({ shop_id: shop.id, feature: 'mobile_orders', required_action: 'ENABLE_EVENT_MOBILE_ORDERS', fields: ['/mobile_orders_enabled'] });
+          if (shop.features.mobile_orders === true && body.mobile_orders_enabled !== true) {
+            const blockingPolicies = ['products','orders','mobile_orders'].filter((name) => features[name] === 'PROHIBITED');
+            if (blockingPolicies.length && features.mobile_orders !== 'PROHIBITED') {
+              featureConflicts.push({ shop_id: shop.id, feature: 'mobile_orders', required_action: 'DISABLE_SHOP_FEATURE',
+                fields: blockingPolicies.map((name) => `/features/${name}`) });
+            } else if (!blockingPolicies.length) {
+              featureConflicts.push({ shop_id: shop.id, feature: 'mobile_orders', required_action: 'ENABLE_EVENT_MOBILE_ORDERS', fields: ['/mobile_orders_enabled'] });
+            }
+          }
         }
         if (featureConflicts.length) throw fail('FEATURE_DEPENDENCY', 422, false, { feature_conflicts: featureConflicts });
         let passwordRef: string | null = null;
@@ -823,8 +835,7 @@ export function createEventApi(
           if (row.participation_mode === 'PASSWORD' && !existingPass.rows[0]?.participation_password_ref) throw fail('INVALID_STATE', 409);
           passwordRef = existingPass.rows[0]?.participation_password_ref ?? null;
         } else if (passwordChange.action === 'SET') {
-          const salt = randomBytes(16);
-          passwordRef = `scrypt$${salt.toString('hex')}$${scryptSync(passwordChange.password as string, salt, 64).toString('hex')}`;
+          passwordRef = await passwordHasher.hash(passwordChange.password as string);
         }
         const nextSettings: Record<string, unknown> = {
           ...old,

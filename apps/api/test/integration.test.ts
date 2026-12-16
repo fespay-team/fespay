@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
@@ -13,6 +13,7 @@ import { applyDevelopmentMigrations } from '../src/migrations.js';
 import { createEventMutationAccess, createEventSettingsAccess, createPrivateEventAccess } from '../src/event-auth.js';
 import { createSessionApi } from '../src/session-api.js';
 import { tokenCodec, SESSION_COOKIE } from '../src/auth-tokens.js';
+import { passwordHasher } from '../src/password.js';
 import { insertFinancialPolicy } from './financial-policy-fixture.js';
 import { eventTermsCatalog } from '../src/event-terms.js';
 import { startDatabase } from './database.js';
@@ -221,12 +222,13 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       const api = createApp(async () => {}, sessionApi, app, createPrivateEventAccess(sessionApi), config.secret,
         createEventSettingsAccess(sessionApi), createEventMutationAccess(sessionApi));
       const contractRecords: Array<Record<string, unknown>> = [];
-      const recordWriteResponse = (path: string, method: string, response: Response, body: unknown) => {
+      const recordWriteResponse = (path: string, method: string, response: Response, body: unknown,
+        requestBody?: unknown, requestValid = true) => {
         contractRecords.push({ path, method, status: response.status, headers: {
           'cache-control': response.headers.get('cache-control'),
           'x-fespay-contract-revision': response.headers.get('x-fespay-contract-revision'),
           'x-fespay-min-write-revision': response.headers.get('x-fespay-min-write-revision'),
-        }, body });
+        }, body, ...(requestBody === undefined ? {} : { request_body: requestBody, request_valid: requestValid }) });
       };
       const get = async (target: typeof api, path: string, headers?: Headers) => {
         const response = await target.request(path, { headers });
@@ -334,7 +336,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.deepEqual(precisionRaw.rows[0], {
         payment_end: '2027-05-01T09:00:00.1000001+09:00', expiration_at: '2027-05-04T00:00:00.123456Z', financial_policy_version: '1',
       });
-      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', precisionRoundTripResponse, precisionRoundTripBody);
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', precisionRoundTripResponse, precisionRoundTripBody, precisionRoundTrip);
       const transition = async (version: number, mode: 'PUBLIC' | 'PASSWORD', action: Record<string, unknown>, key: string) => {
         const response = await api.request(`/v1/events/${publicListedId}/settings`, {
           method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': key },
@@ -353,21 +355,31 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       const publicToPasswordKeep = await transition(5, 'PASSWORD', { action: 'KEEP' }, 'settings-public-password-keep-001');
       assert.equal(publicToPasswordKeep.response.status, 422);
       assert.equal(publicToPasswordKeep.result.code, 'VALIDATION_ERROR');
-      const passwordSet = await transition(5, 'PASSWORD', { action: 'SET', password: 'secret-password' }, 'settings-password-set-001');
+      const passwordSet = await transition(5, 'PASSWORD', { action: 'SET', password: '日本語の参加パスワード' }, 'settings-password-set-001');
       assert.equal(passwordSet.response.status, 200);
       assert.equal(passwordSet.result.version, '6');
-      assert.equal(JSON.stringify(passwordSet.result).includes('secret-password'), false);
+      assert.equal(JSON.stringify(passwordSet.result).includes('日本語の参加パスワード'), false);
       assert.equal(JSON.stringify(passwordSet.result).includes('participation_password_ref'), false);
+      const savedPassword = (await owner.query<{ participation_password_ref: string }>(
+        'SELECT participation_password_ref FROM public.event_settings WHERE event_id=$1', [publicListedId],
+      )).rows[0].participation_password_ref;
+      assert.equal(await passwordHasher.verify({ hash: savedPassword, password: '日本語の参加パスワード' }), true);
+      assert.equal(await passwordHasher.verify({ hash: savedPassword, password: '別の参加パスワード' }), false);
       const passwordToPublicKeep = await transition(6, 'PUBLIC', { action: 'KEEP' }, 'settings-password-public-keep-001');
       assert.equal(passwordToPublicKeep.response.status, 422);
       assert.equal(passwordToPublicKeep.result.code, 'VALIDATION_ERROR');
       const passwordKeep = await transition(6, 'PASSWORD', { action: 'KEEP' }, 'settings-password-keep-001');
       assert.equal(passwordKeep.response.status, 200);
       assert.equal(passwordKeep.result.version, '7');
-      const passwordChange = await transition(7, 'PASSWORD', { action: 'SET', password: 'new-secret-password' }, 'settings-password-change-001');
+      const passwordChange = await transition(7, 'PASSWORD', { action: 'SET', password: '新しい参加パスワード' }, 'settings-password-change-001');
       assert.equal(passwordChange.response.status, 200);
       assert.equal(passwordChange.result.version, '8');
-      assert.equal(JSON.stringify(passwordChange.result).includes('new-secret-password'), false);
+      assert.equal(JSON.stringify(passwordChange.result).includes('新しい参加パスワード'), false);
+      const changedPassword = (await owner.query<{ participation_password_ref: string }>(
+        'SELECT participation_password_ref FROM public.event_settings WHERE event_id=$1', [publicListedId],
+      )).rows[0].participation_password_ref;
+      assert.equal(await passwordHasher.verify({ hash: changedPassword, password: '新しい参加パスワード' }), true);
+      assert.equal(await passwordHasher.verify({ hash: changedPassword, password: '日本語の参加パスワード' }), false);
       const passwordToPublic = await transition(8, 'PUBLIC', { action: 'CLEAR' }, 'settings-password-public-clear-001');
       assert.equal(passwordToPublic.response.status, 200);
       assert.equal(passwordToPublic.result.version, '9');
@@ -398,6 +410,19 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(updatedSettingsBody.terms_version, '3');
       assert.equal(updatedSettingsBody.participation_mode, 'PUBLIC');
       assert.equal(updatedSettingsBody.participation_terms, '更新後の試験用参加条件');
+      const invalidRevisions = ['bad', '-1', '1.5', '2147483648'];
+      for (const [index, revision] of invalidRevisions.entries()) {
+        const invalidRevision = await api.request(`/v1/events/${privateId}/settings`, {
+          method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': `settings-invalid-revision-${index}`, 'x-fespay-client-revision': revision },
+          body: JSON.stringify({ ...updateBody, expected_version: '4' }),
+        });
+        const invalidRevisionBody = await invalidRevision.json() as { code: string };
+        assert.equal(invalidRevision.status, 422, `revision ${revision}`);
+        assert.equal(invalidRevisionBody.code, 'VALIDATION_ERROR');
+        assert.equal(invalidRevision.headers.get('set-cookie'), null);
+        recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', invalidRevision, invalidRevisionBody);
+      }
+      assert.equal((await owner.query('SELECT version::text FROM public.event_settings WHERE event_id=$1', [privateId])).rows[0].version, '4');
       const settingsRequestHash = (await owner.query(
         "SELECT request_hash FROM public.idempotency_keys WHERE key='settings-update-test-001'",
       )).rows[0].request_hash;
@@ -409,7 +434,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       );
       const pendingSettingsHeaders = { ...updateHeaders, 'idempotency-key': pendingSettingsKey };
       const pendingSettings = await api.request(`/v1/events/${privateId}/settings`, {
-        method: 'PATCH', headers: pendingSettingsHeaders, body: JSON.stringify(updateBody),
+        method: 'PATCH', headers: { ...pendingSettingsHeaders, 'x-fespay-client-revision': '0' }, body: JSON.stringify(updateBody),
       });
       const pendingSettingsBody = await pendingSettings.json() as { code: string; retryable: boolean };
       assert.equal(pendingSettings.status, 202);
@@ -417,6 +442,16 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(pendingSettingsBody.retryable, true);
       assert.equal(pendingSettings.headers.get('set-cookie'), null);
       recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', pendingSettings, pendingSettingsBody);
+      for (const revision of invalidRevisions) {
+        const pendingSettingsInvalidRevision = await api.request(`/v1/events/${privateId}/settings`, {
+          method: 'PATCH', headers: { ...pendingSettingsHeaders, 'x-fespay-client-revision': revision }, body: JSON.stringify(updateBody),
+        });
+        const pendingSettingsInvalidRevisionBody = await pendingSettingsInvalidRevision.json() as { code: string };
+        assert.equal(pendingSettingsInvalidRevision.status, 422, `PENDING revision ${revision}`);
+        assert.equal(pendingSettingsInvalidRevisionBody.code, 'VALIDATION_ERROR');
+        assert.equal(pendingSettingsInvalidRevision.headers.get('set-cookie'), null);
+        recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', pendingSettingsInvalidRevision, pendingSettingsInvalidRevisionBody);
+      }
       const pendingSettingsChanged = await api.request(`/v1/events/${privateId}/settings`, {
         method: 'PATCH', headers: pendingSettingsHeaders,
         body: JSON.stringify({ ...updateBody, reason: '保存済みPENDINGに異なる内容' }),
@@ -456,6 +491,21 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       });
       assert.equal(versionZeroReplay.status, 200);
       assert.equal((await versionZeroReplay.json() as { settings_id: string }).settings_id, updatedSettingsBody.settings_id);
+      for (const revision of invalidRevisions) {
+        const invalidRevisionReplay = await api.request(`/v1/events/${privateId}/settings`, {
+          method: 'PATCH', headers: { ...updateHeaders, 'x-fespay-client-revision': revision }, body: JSON.stringify(updateBody),
+        });
+        const invalidRevisionReplayBody = await invalidRevisionReplay.json() as { code: string };
+        assert.equal(invalidRevisionReplay.status, 422, `successful replay revision ${revision}`);
+        assert.equal(invalidRevisionReplayBody.code, 'VALIDATION_ERROR');
+        assert.equal(invalidRevisionReplay.headers.get('set-cookie'), null);
+        recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', invalidRevisionReplay, invalidRevisionReplayBody);
+      }
+      const maximumRevisionReplay = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'x-fespay-client-revision': '2147483647' }, body: JSON.stringify(updateBody),
+      });
+      assert.equal(maximumRevisionReplay.status, 200);
+      assert.equal((await maximumRevisionReplay.json() as { settings_id: string }).settings_id, updatedSettingsBody.settings_id);
       const simultaneousReplays = await Promise.all([patchSettings(), patchSettings()]);
       assert.deepEqual(simultaneousReplays.map(response => response.status), [200, 200]);
       assert.equal((await owner.query('SELECT version::text FROM public.event_settings WHERE event_id=$1', [privateId])).rows[0].version, '4');
@@ -483,6 +533,59 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       ]);
       assert.equal((await owner.query('SELECT version::text FROM public.event_settings WHERE event_id=$1', [privateId])).rows[0].version, '4');
       recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', featureConflict, featureConflictBody);
+      const mobileConflictShop = randomUUID();
+      await owner.query(
+        `INSERT INTO public.shops(id,event_id,name,status,features)
+         VALUES($1,$2,'モバイル注文停止確認','OPEN',$3::jsonb)`,
+        [mobileConflictShop, privateId, JSON.stringify({ products: true, orders: true, mobile_orders: true })],
+      );
+      const mobileProhibited = await api.request(`/v1/events/${privateId}/settings`, {
+        method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-mobile-prohibited-conflict-001' },
+        body: JSON.stringify({ ...updateBody, expected_version: '4', features: {
+          amount_input: 'OPTIONAL', payment_a: 'OPTIONAL', payment_b: 'OPTIONAL', fixed_qr: 'OPTIONAL',
+          products: 'OPTIONAL', inventory: 'OPTIONAL', orders: 'OPTIONAL', mobile_orders: 'PROHIBITED',
+        }, mobile_orders_enabled: false }),
+      });
+      const mobileProhibitedBody = await mobileProhibited.json() as { code: string; feature_conflicts: Array<Record<string, unknown>> };
+      assert.equal(mobileProhibited.status, 422);
+      assert.equal(mobileProhibitedBody.code, 'FEATURE_DEPENDENCY');
+      assert.deepEqual(mobileProhibitedBody.feature_conflicts, [{
+        shop_id: mobileConflictShop, feature: 'mobile_orders', required_action: 'DISABLE_SHOP_FEATURE', fields: ['/features/mobile_orders'],
+      }]);
+      assert.equal(mobileProhibitedBody.feature_conflicts.some(conflict => conflict.required_action === 'ENABLE_EVENT_MOBILE_ORDERS'), false);
+      recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', mobileProhibited, mobileProhibitedBody);
+      await owner.query("UPDATE public.shops SET features=features || '{\"mobile_orders\":false,\"products\":false}'::jsonb WHERE id=$1", [mobileConflictShop]);
+
+      const boundaryShops: string[] = [];
+      for (let index = 0; index < 50; index++) {
+        const id = randomUUID();
+        boundaryShops.push(id);
+        await owner.query(
+          `INSERT INTO public.shops(id,event_id,name,status,features)
+           VALUES($1,$2,$3,'OPEN',$4::jsonb)`,
+          [id, privateId, `競合上限試験${index + 1}`, JSON.stringify({ products: true, orders: false, mobile_orders: false })],
+        );
+      }
+      const boundaryFeatureBody = { ...updateBody, expected_version: '4', features: {
+        amount_input: 'OPTIONAL', payment_a: 'OPTIONAL', payment_b: 'OPTIONAL', fixed_qr: 'OPTIONAL',
+        products: 'PROHIBITED', inventory: 'OPTIONAL', orders: 'REQUIRED', mobile_orders: 'OPTIONAL',
+      } };
+      const assertFeatureConflictCount = async (expected: number, key: string) => {
+        const response = await api.request(`/v1/events/${privateId}/settings`, {
+          method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': key }, body: JSON.stringify(boundaryFeatureBody),
+        });
+        const body = await response.json() as { code: string; feature_conflicts: Array<Record<string, unknown>> };
+        assert.equal(response.status, 422);
+        assert.equal(body.code, 'FEATURE_DEPENDENCY');
+        assert.equal(body.feature_conflicts.length, expected);
+        assert.equal(new Set(body.feature_conflicts.map(item => `${item.shop_id}:${item.feature}`)).size, expected);
+        recordWriteResponse('/v1/events/{event_id}/settings', 'PATCH', response, body);
+      };
+      await assertFeatureConflictCount(102, 'settings-feature-conflicts-102');
+      await owner.query("UPDATE public.shops SET features=features || '{\"orders\":true}'::jsonb WHERE id=$1", [boundaryShops[0]]);
+      await assertFeatureConflictCount(101, 'settings-feature-conflicts-101');
+      await owner.query("UPDATE public.shops SET features=features || '{\"orders\":true}'::jsonb WHERE id=$1", [boundaryShops[1]]);
+      await assertFeatureConflictCount(100, 'settings-feature-conflicts-100');
       const zeroRevisionNewKey = await api.request(`/v1/events/${privateId}/settings`, {
         method: 'PATCH', headers: { ...updateHeaders, 'idempotency-key': 'settings-update-old-client-001', 'x-fespay-client-revision': '0' },
         body: JSON.stringify({ ...updateBody, expected_version: '4' }),
@@ -600,7 +703,46 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(createResponseBody.noindex, true);
       const createdEventId = createResponseBody.event_id as string;
       assert.match(createdEventId, /^[0-9a-f-]{36}$/i);
-      recordWriteResponse('/v1/events', 'POST', createResponse, createResponseBody);
+      recordWriteResponse('/v1/events', 'POST', createResponse, createResponseBody, invalidCreate);
+      const createInvalidRevisions = ['bad', '-1', '1.5', '2147483648'];
+      for (const [index, revision] of createInvalidRevisions.entries()) {
+        const invalidRevision = await api.request('/v1/events', { method: 'POST', headers: {
+          ...createHeaders, 'idempotency-key': `event-create-invalid-revision-${index}`, 'x-fespay-client-revision': revision,
+        }, body: JSON.stringify(invalidCreate) });
+        const invalidRevisionBody = await invalidRevision.json() as { code: string };
+        assert.equal(invalidRevision.status, 422, `revision ${revision}`);
+        assert.equal(invalidRevisionBody.code, 'VALIDATION_ERROR');
+        assert.equal(invalidRevision.headers.get('set-cookie'), null);
+        recordWriteResponse('/v1/events', 'POST', invalidRevision, invalidRevisionBody);
+      }
+      const createVersionZeroReplay = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'x-fespay-client-revision': '0',
+      }, body: JSON.stringify(invalidCreate) });
+      assert.equal(createVersionZeroReplay.status, 201);
+      assert.equal((await createVersionZeroReplay.json() as { event_id: string }).event_id, createdEventId);
+      const maximumRevisionCreateBody = { ...invalidCreate, name: '上限リビジョン作成' };
+      const maximumRevisionCreate = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'idempotency-key': 'event-create-max-revision-001', 'x-fespay-client-revision': '2147483647',
+      }, body: JSON.stringify(maximumRevisionCreateBody) });
+      const maximumRevisionCreateResponse = await maximumRevisionCreate.json() as Record<string, unknown>;
+      assert.equal(maximumRevisionCreate.status, 201);
+      assert.equal(maximumRevisionCreateResponse.name, '上限リビジョン作成');
+      recordWriteResponse('/v1/events', 'POST', maximumRevisionCreate, maximumRevisionCreateResponse, maximumRevisionCreateBody);
+      for (const revision of createInvalidRevisions) {
+        const createInvalidRevisionReplay = await api.request('/v1/events', { method: 'POST', headers: {
+          ...createHeaders, 'x-fespay-client-revision': revision,
+        }, body: JSON.stringify(invalidCreate) });
+        const createInvalidRevisionReplayBody = await createInvalidRevisionReplay.json() as { code: string };
+        assert.equal(createInvalidRevisionReplay.status, 422, `successful create replay revision ${revision}`);
+        assert.equal(createInvalidRevisionReplayBody.code, 'VALIDATION_ERROR');
+        assert.equal(createInvalidRevisionReplay.headers.get('set-cookie'), null);
+        recordWriteResponse('/v1/events', 'POST', createInvalidRevisionReplay, createInvalidRevisionReplayBody);
+      }
+      const createMaximumRevisionReplay = await api.request('/v1/events', { method: 'POST', headers: {
+        ...createHeaders, 'x-fespay-client-revision': '2147483647',
+      }, body: JSON.stringify(invalidCreate) });
+      assert.equal(createMaximumRevisionReplay.status, 201);
+      assert.equal((await createMaximumRevisionReplay.json() as { event_id: string }).event_id, createdEventId);
       const createdRows = await owner.query(
         `SELECT e.lifecycle,e.listed,e.guide_public,e.participation_mode,es.version::text AS settings_version,
                 es.policy_version::text AS settings_policy_version,ep.policy_version::text AS terms_version,
@@ -680,7 +822,8 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       const excessFractionCreateBody = await excessFractionCreate.json();
       assert.equal(excessFractionCreate.status, 422);
       assert.equal((excessFractionCreateBody as { code: string }).code, 'VALIDATION_ERROR');
-      recordWriteResponse('/v1/events', 'POST', excessFractionCreate, excessFractionCreateBody);
+      recordWriteResponse('/v1/events', 'POST', excessFractionCreate, excessFractionCreateBody,
+        { ...invalidCreate, hosting_window: window('2027-05-01T00:00:00.1234567Z', '2027-05-02T00:00:00.123456Z') }, false);
       const wrongTerms = await api.request('/v1/events', { method: 'POST', headers: {
         ...createHeaders, 'idempotency-key': 'event-create-wrong-terms-001',
       }, body: JSON.stringify({ ...invalidCreate, terms_version: '2' }) });
@@ -710,7 +853,7 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
         [ownerId,pendingCreateKey,createRequestHash],
       );
       const pendingCreate = await api.request('/v1/events', {
-        method: 'POST', headers: { ...createHeaders, 'idempotency-key': pendingCreateKey }, body: JSON.stringify(invalidCreate),
+        method: 'POST', headers: { ...createHeaders, 'idempotency-key': pendingCreateKey, 'x-fespay-client-revision': '0' }, body: JSON.stringify(invalidCreate),
       });
       const pendingCreateBody = await pendingCreate.json() as { code: string; retryable: boolean };
       assert.equal(pendingCreate.status, 202);
@@ -718,6 +861,14 @@ test('isolated PostgreSQL migrations and fixed Better Auth adapter', { timeout: 
       assert.equal(pendingCreateBody.retryable, true);
       assert.equal(pendingCreate.headers.get('set-cookie'), null);
       recordWriteResponse('/v1/events', 'POST', pendingCreate, pendingCreateBody);
+      const pendingCreateInvalidRevision = await api.request('/v1/events', {
+        method: 'POST', headers: { ...createHeaders, 'idempotency-key': pendingCreateKey, 'x-fespay-client-revision': 'bad' },
+        body: JSON.stringify(invalidCreate),
+      });
+      const pendingCreateInvalidRevisionBody = await pendingCreateInvalidRevision.json() as { code: string };
+      assert.equal(pendingCreateInvalidRevision.status, 422);
+      assert.equal(pendingCreateInvalidRevisionBody.code, 'VALIDATION_ERROR');
+      recordWriteResponse('/v1/events', 'POST', pendingCreateInvalidRevision, pendingCreateInvalidRevisionBody);
       const pendingCreateChanged = await api.request('/v1/events', {
         method: 'POST', headers: { ...createHeaders, 'idempotency-key': pendingCreateKey },
         body: JSON.stringify({ ...invalidCreate, name: 'PENDING後の異なる要求' }),
