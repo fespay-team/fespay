@@ -27,7 +27,7 @@ test('a 503 suspends the form; even a pending retry must not show the draft unti
   await controller.refresh();
   assert.equal(view(), 'editing');
   controller.invalidate();
-  assert.equal(view(), 'checking');
+  assert.equal(view(), 'editing');
   fail = true;
   const recheck = controller.refresh();
   assert.equal(view(), 'checking');
@@ -53,6 +53,14 @@ test('a credential failure or a different authentication stage discards the enti
   assert.equal(formViewFor({ status: 'session-loading', expiresAt: 100 }), 'discard');
   assert.equal(formViewFor({ status: 'ready', context: authenticated, session: testSession(0), expiresAt: 100 }), 'discard');
   assert.equal(formViewFor({ status: 'ready', context: challenge, expiresAt: 100 }), 'discard');
+});
+
+test('returning from the terms tab keeps form actions available until a check starts', () => {
+  const view = formViewFor({ status: 'stale', checkingAnonymous: true });
+  assert.equal(view, 'editing');
+  const html = renderToStaticMarkup(createElement(AccountForms, { view, onLogin: async () => {} }));
+  assert.doesNotMatch(html, /<button[^>]*disabled/);
+  assert.equal(formViewFor({ status: 'stale' }), 'draft-only');
 });
 
 test('background verification leaves editing fields enabled and blocks submission and mode changes', () => {

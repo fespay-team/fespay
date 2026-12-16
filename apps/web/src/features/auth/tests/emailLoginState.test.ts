@@ -81,6 +81,17 @@ test('expired, unconfirmed and read-only contexts cannot write', async () => {
   assert.deepEqual(preview.calls, ['context']);
 });
 
+test('after a tab switch a new session or challenge prevents login with the old form', async () => {
+  for (const next of [account, challenge]) {
+    const f = fixture(async () => signedIn);
+    await f.controller.refresh();
+    f.controller.invalidate();
+    f.setContext(next);
+    await f.controller.login(credentials);
+    assert.deepEqual(f.calls, ['context', 'context', ...(next === account ? ['session'] : [])]);
+  }
+});
+
 test('double submit, focus and manual recheck do not race a pending cookie change', async () => {
   let finish!: (result: typeof signedIn) => void;
   const f = fixture(() => new Promise(resolve => { finish = resolve; }));

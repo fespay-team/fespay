@@ -2,6 +2,8 @@ export type AuthFormMode = 'login' | 'register';
 export type AuthFormValues = { displayName: string; email: string; password: string };
 export type AuthFormErrors = Partial<Record<keyof AuthFormValues, string>>;
 
+export const registrationPasswordAdvice = 'よく使われるパスワードや同じ文字の繰り返しは使えません。';
+
 // Match the API's z.email() for new input. Existing account data is read separately.
 const emailPattern = /^(?:[a-z0-9_'+-]+\.)*[a-z0-9_'+-]*[a-z0-9_+-]@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i;
 

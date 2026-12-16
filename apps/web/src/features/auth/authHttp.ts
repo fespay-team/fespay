@@ -1,4 +1,5 @@
-import { authIssue, AuthRequestError, rateLimitIssue } from './authIssues';
+import { authIssue, AuthRequestError, rateLimitIssue, unknownEmailOutcome } from './authIssues';
+import type { EmailAction } from './contracts';
 import { invalidResponse } from './responseChecks';
 
 export const clientRevision = 1;
@@ -57,14 +58,15 @@ interface EmailPost {
   path: string;
   body: object;
   csrfToken: string;
+  action: EmailAction['kind'] | 'login';
 }
 
 /** A missing acknowledgement can follow a committed write. Never retry the POST automatically. */
 export async function postEmail<T>(
-  fetcher: typeof fetch, signal: AbortSignal, { path, body, csrfToken }: EmailPost,
+  fetcher: typeof fetch, signal: AbortSignal, { path, body, csrfToken, action }: EmailPost,
   read: (status: number, payload: unknown, code: unknown) => T,
 ): Promise<T> {
-  const invalidContext = 'login_context_invalid';
+  const invalidContext = action === 'login' ? 'login_context_invalid' : 'email_context_invalid';
   if (!csrfToken) throw new AuthRequestError(authIssue(invalidContext));
   try {
     return await requestAuth(fetcher, path, signal, {
@@ -83,6 +85,13 @@ export async function postEmail<T>(
       if ((status === 403 && code === 'CSRF_INVALID') || (status === 401 && code === 'AUTH_REQUIRED')) {
         throw new AuthRequestError(authIssue(invalidContext));
       }
+      if (status === 413 && code === 'PAYLOAD_TOO_LARGE') {
+        throw new AuthRequestError(authIssue('email_too_large'));
+      }
+      if ((status === 400 && code === 'MALFORMED_REQUEST')
+        || (status === 415 && code === 'UNSUPPORTED_MEDIA_TYPE')) {
+        throw new AuthRequestError(authIssue('email_format_invalid'));
+      }
       return read(status, payload, code);
     });
   } catch (error) {
@@ -90,6 +99,6 @@ export async function postEmail<T>(
     if (error instanceof AuthRequestError && !['timeout', 'network', 'invalid_response'].includes(error.issue.kind)) {
       throw error;
     }
-    throw new AuthRequestError(authIssue('login_unknown'));
+    throw new AuthRequestError(unknownEmailOutcome(action));
   }
 }
