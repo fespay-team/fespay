@@ -35,7 +35,7 @@ export const suspensions: Suspension[] = [
   { suspension_id: id(3, 2), event_id: eventIds[0], scope: 'SHOP', shop_id: shopIds[1], active: false, reason: 'デモ：解除済みの店舗停止', version: '2', checked_at: checkedAt },
   { suspension_id: id(3, 3), event_id: eventIds[1], scope: 'EVENT', active: true, reason: 'デモ：イベントの緊急停止を確認', version: '1', checked_at: checkedAt },
 ];
-export type ProfileId = 'owner' | 'operator' | 'manager' | 'cashier' | 'report-cashier' | 'revoked' | 'owner-staff';
+export type ProfileId = 'owner' | 'operator' | 'manager' | 'cashier' | 'report-cashier' | 'revoked' | 'owner-staff' | 'stock-manager' | 'catalog-operator';
 // Fixture metadata is outside all wire DTOs. Ownership is supplied by OWNED pages.
 export const profiles: { id: ProfileId; label: string; accountId: string; ownedEventIds: string[] }[] = [
   { id: 'owner', label: '主催者（grantも兼務）', accountId: id(4, 1), ownedEventIds: eventIds },
@@ -45,6 +45,8 @@ export const profiles: { id: ProfileId; label: string; accountId: string; ownedE
   { id: 'report-cashier', label: 'レジ担当（自店舗の集計権限あり）', accountId: id(4, 5), ownedEventIds: [] },
   { id: 'revoked', label: '権限解除済み', accountId: id(4, 6), ownedEventIds: [] },
   { id: 'owner-staff', label: '主催＋担当兼務', accountId: id(4, 7), ownedEventIds: [eventIds[0]] },
+  { id: 'stock-manager', label: '在庫専任担当', accountId: id(4, 8), ownedEventIds: [] },
+  { id: 'catalog-operator', label: 'イベント運営（商品管理）', accountId: id(4, 9), ownedEventIds: [] },
 ];
 const grant = (n: number, profile: number, event: number, scope: GrantScope, active = true): Grant => ({
   grant_id: id(5, n), account_id: profiles[profile].accountId, event_id: eventIds[event], scope, active, version: '1', checked_at: checkedAt,
@@ -60,6 +62,8 @@ export const grants: Grant[] = [
   grant(8, 5, 0, { role: 'EVENT_OPERATOR', permissions: ['READ_REPORT', 'READ_AUDIT'] }, false),
   grant(9, 6, 0, { role: 'CASHIER', shop_id: shopIds[0], register_ids: [id(6, 1)], permissions: ['CREATE_PAYMENT_REQUEST'] }),
   grant(10, 6, 1, { role: 'EVENT_OPERATOR', permissions: ['READ_REPORT'] }),
+  grant(11, 7, 0, { role: 'SHOP_MANAGER', shop_id: shopIds[0], permissions: ['MANAGE_INVENTORY'] }),
+  grant(12, 8, 0, { role: 'EVENT_OPERATOR', permissions: ['MANAGE_PRODUCTS'] }),
 ];
 export type ScenarioId = 'normal' | 'long-values' | 'zero' | 'negative' | 'empty-events' | 'empty-shops' | 'error' | 'slow';
 export const scenarios: { id: ScenarioId; label: string }[] = [
