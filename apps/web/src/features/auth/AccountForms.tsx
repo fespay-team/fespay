@@ -1,18 +1,18 @@
 import { useState, type KeyboardEvent } from 'react';
 import { AuthForm } from './components/AuthForm';
 import { isSubmitKey, type FormView } from './formRecovery';
-import type { AuthDraft } from './useAuthForm';
+import type { AuthDraft, AuthFormProps } from './useAuthForm';
 
 interface Props {
   view?: Exclude<FormView, 'discard'>;
   recheck?: () => Promise<void>;
   loginRequired?: boolean;
+  onLogin?: AuthFormProps['onLogin'];
 }
 
-/** The entry is a UI preview until the public authentication APIs are connected. */
-export function AuthFormPreview({ view = 'editing', recheck, loginRequired = false }: Props) {
+export function AccountForms({ view = 'editing', recheck, loginRequired = false, onLogin }: Props) {
   const [draft, setDraft] = useState<AuthDraft>({ mode: 'login', displayName: '', email: '' });
-  // Unmount the password field and its local state on failure, not on an ordinary recheck.
+  // Only non-secret fields survive submission or a failed context check.
   if (view === 'draft-only') return null;
   const isLogin = draft.mode === 'login';
   const actionsDisabled = view === 'checking';
@@ -37,9 +37,11 @@ export function AuthFormPreview({ view = 'editing', recheck, loginRequired = fal
       <div className="auth-heading">
         <h1 id="auth-title">{isLogin ? 'ログイン' : '新規登録'}</h1>
         {isLogin && loginRequired && <p role="status">続けるには、もう一度ログインしてください。</p>}
-        <p>入力確認用のプレビューです。入力内容は送信されません。</p>
+        <p>{isLogin && onLogin
+          ? '登録済みのメールアドレスとパスワードを入力してください。'
+          : '入力確認用のプレビューです。入力内容は送信されません。'}</p>
       </div>
-      <AuthForm key={draft.mode} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled} />
+      <AuthForm key={draft.mode} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled} onLogin={onLogin} />
       <p className="auth-switch">
         {isLogin ? 'はじめての方は' : 'アカウントをお持ちの方は'}
         <button

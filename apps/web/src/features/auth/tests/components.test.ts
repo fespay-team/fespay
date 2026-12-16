@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AuthField } from '../components/AuthField';
 import { AuthNotice } from '../components/AuthNotice';
-import { AuthFormPreview } from '../AuthFormPreview';
+import { AccountForms } from '../AccountForms';
 
 test('field labels and instructions remain connected when errors are displayed', () => {
   const html = renderToStaticMarkup(createElement(AuthField, {
@@ -34,7 +34,7 @@ test('notices expose errors as alerts and information as non-success statuses', 
 });
 
 test('the preview clearly identifies unsent input and does not claim registration or login success', () => {
-  const html = renderToStaticMarkup(createElement(AuthFormPreview));
+  const html = renderToStaticMarkup(createElement(AccountForms));
   assert.match(html, /入力内容は送信されません/);
   assert.match(html, /<h1 id="auth-title">ログイン<\/h1>/);
   assert.match(html, /Google で続ける/);
@@ -47,7 +47,13 @@ test('the preview clearly identifies unsent input and does not claim registratio
 });
 
 test('the login form explains why the user is back after confirmed sign-out', () => {
-  const html = renderToStaticMarkup(createElement(AuthFormPreview, { loginRequired: true }));
+  const html = renderToStaticMarkup(createElement(AccountForms, { loginRequired: true }));
   assert.match(html, /role="status">続けるには、もう一度ログインしてください。/);
   assert.match(html, /入力内容は送信されません/);
+});
+
+test('only the connected login form invites an actual sign-in', () => {
+  const html = renderToStaticMarkup(createElement(AccountForms, { onLogin: async () => {} }));
+  assert.match(html, /登録済みのメールアドレスとパスワード/);
+  assert.doesNotMatch(html, /プレビュー|入力内容は送信されません/);
 });

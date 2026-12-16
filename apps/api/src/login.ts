@@ -81,9 +81,13 @@ export async function emailLogin(pool: Pool, secret: string, binding: string, bo
   const input = parse(z.strictObject({ email: z.email().max(254), password: passwordInput }), body);
   const email = input.email.toLowerCase();
   const result = await inTransaction(pool, async (db) => {
-    const key = keyed(secret, 'login', email, binding);
-    const limited = await attempt(db, key, 10, 600000, 900000);
-    if (limited) return limited;
+    // SEC-08: lock the shared counter first, then the counter for this sign-in context.
+    const limitKeys = [keyed(secret, 'login-identifier', email), keyed(secret, 'login', email, binding)];
+    for (const key of limitKeys) {
+      const limited = await attempt(db, key, 10, 10 * 60_000, 15 * 60_000);
+      // A blocked request must not consume an attempt in the other counter.
+      if (limited) throw limited;
+    }
     const row = (
       await db.query(
         `SELECT a.id,a.status,u."emailVerified",u."twoFactorEnabled",c.password,p.email_verified_at
@@ -101,7 +105,7 @@ export async function emailLogin(pool: Pool, secret: string, binding: string, bo
       return new ApiError('AUTH_INVALID', 401);
     if (!row.emailVerified || !row.email_verified_at || row.status !== 'ACTIVE')
       return new ApiError('FORBIDDEN', 403);
-    await db.query('DELETE FROM auth.attempt_limits WHERE key=$1', [key]);
+    await db.query('DELETE FROM auth.attempt_limits WHERE key = ANY($1::text[])', [limitKeys]);
     await db.query('DELETE FROM auth.login_challenges WHERE binding=$1', [binding]);
     if (row.twoFactorEnabled) {
       const challenge = (

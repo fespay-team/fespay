@@ -1,5 +1,5 @@
 import { authIssue, AuthRequestError } from './authIssues';
-import type { AuthAdapter, AuthState } from './contracts';
+import type { AuthAdapter, AuthState, LoginResult } from './contracts';
 import { invalidResponse } from './responseChecks';
 import { wholeMillisecondsBetween } from './utcTime';
 
@@ -13,6 +13,7 @@ export async function readAuthState(
   signal: AbortSignal,
   now: () => number,
   onSessionStart: (contextDeadline: number) => void,
+  expectedLogin?: LoginResult,
 ): Promise<AuthState> {
   const start = now();
   signal.throwIfAborted();
@@ -21,12 +22,19 @@ export async function readAuthState(
   const expiresAt = deadline(start, context.checked_at, context.expires_at);
   if (!Number.isFinite(expiresAt)) return invalidResponse();
   if (expiresAt <= now()) return { status: 'stale' };
+  // An anonymous context ends the pending login and allows a new sign-in.
+  if (expectedLogin && context.authentication_stage !== 'ANONYMOUS' && context.authentication_stage !== expectedLogin.stage) {
+    throw new AuthRequestError(authIssue('login_changed'));
+  }
 
   if (!context.authenticated) {
     switch (context.authentication_stage) {
       case 'ANONYMOUS':
         return { status: 'ready', context, expiresAt };
       case 'LOGIN_CHALLENGE': {
+        if (expectedLogin?.stage === 'LOGIN_CHALLENGE' && context.login_challenge.challenge_id !== expectedLogin.challengeId) {
+          throw new AuthRequestError(authIssue('login_changed'));
+        }
         const challengeExpiresAt = deadline(start, context.checked_at, context.login_challenge.expires_at);
         if (challengeExpiresAt <= now()) throw new AuthRequestError(authIssue('challenge_expired'));
         return { status: 'ready', context, expiresAt, challengeExpiresAt };
@@ -42,7 +50,9 @@ export async function readAuthState(
   signal.throwIfAborted();
   const sessionStart = now();
   if (expiresAt <= sessionStart) return { status: 'stale' };
-  const session = await adapter.getMySession(signal);
+  // Another tab can replace the cookie between a successful login and this read.
+  const expected = expectedLogin?.stage === 'AUTHENTICATED' ? expectedLogin.identity : undefined;
+  const session = await adapter.getMySession(signal, expected);
   signal.throwIfAborted();
   const usableUntil = Math.min(
     expiresAt,

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
 import { mailToken } from '../src/email-actions.js';
+import { keyed } from '../src/auth-db.js';
 import { purgeNextProfile } from '../src/account-deletion.js';
 import { exportDeletionJournal, replayDeletionJournal } from '../src/deletion-restore.js';
 import { Pool } from 'pg';
@@ -58,15 +59,18 @@ test(
       const { api, validate } = observeAuthContract(
         createApp(async () => {}, createSessionApi(config, auth, pool)),
       );
-      const context = await api.request('/v1/auth/context');
-      let cookie = context.headers.getSetCookie()[0].split(';')[0];
-      const headers = {
-        origin: config.origin,
-        cookie,
-        'content-type': 'application/json',
-        'X-CSRF-Token': (await context.json()).csrf_token,
-        'X-FesPay-Client-Revision': '1',
-      };
+      async function preauthHeaders() {
+        const context = await api.request('/v1/auth/context');
+        return {
+          origin: config.origin,
+          cookie: context.headers.getSetCookie()[0].split(';')[0],
+          'content-type': 'application/json',
+          'X-CSRF-Token': (await context.json()).csrf_token,
+          'X-FesPay-Client-Revision': '1',
+        };
+      }
+      const headers = await preauthHeaders();
+      let cookie = headers.cookie;
       const post = async (path: string, body: unknown, h?: typeof headers) => {
         if (!h) {
           const ctx = await api.request('/v1/auth/context', { headers: { cookie } });
@@ -127,6 +131,38 @@ test(
           );
         },
       );
+      await t.test('login failures accumulate across contexts for the same identifier only', async () => {
+        const address = 'limit-check@example.invalid';
+        const aggregate = keyed(config.secret, 'login-identifier', address);
+        await pool.query(
+          `INSERT INTO auth.attempt_limits(key, attempts, expires_at)
+           VALUES ($1, array_fill(now(), ARRAY[9]), now() + interval '10 minutes')`,
+          [aggregate],
+        );
+        assert.equal((await post('email/login', { email: address, password })).status, 401);
+        const otherContext = await preauthHeaders();
+        const blocked = await post('email/login', { email: address.toUpperCase(), password }, otherContext);
+        assert.equal(blocked.status, 429);
+        const seconds = Number(blocked.headers.get('Retry-After'));
+        assert.ok(seconds > 0 && seconds <= 900);
+        assert.equal((await post('email/login', { email, password }, otherContext)).status, 200);
+        const remaining = await pool.query('SELECT key FROM auth.attempt_limits WHERE key=$1', [
+          keyed(config.secret, 'login-identifier', email),
+        ]);
+        assert.equal(remaining.rowCount, 0);
+      });
+      await t.test(
+        'concurrent logins from distinct contexts both succeed after a failed attempt',
+        async () => {
+          const failed = await post('email/login', { email, password: nextPassword });
+          assert.equal(failed.status, 401);
+          const devices = await Promise.all([preauthHeaders(), preauthHeaders()]);
+          const logins = await Promise.all(
+            devices.map((h) => post('email/login', { email, password }, h)),
+          );
+          assert.deepEqual(logins.map((r) => r.status), [200, 200]);
+        },
+      );
       await t.test(
         'reset request is uniform, throttled, and SMTP reset revokes all sessions',
         async () => {
@@ -152,12 +188,7 @@ test(
         },
       );
       await t.test('concurrent logins retire their preauth cookie once', async () => {
-        const ctx = await api.request('/v1/auth/context');
-        const frozen = {
-          ...headers,
-          cookie: ctx.headers.getSetCookie()[0].split(';')[0],
-          'X-CSRF-Token': (await ctx.json()).csrf_token,
-        };
+        const frozen = await preauthHeaders();
         const login = () => post('email/login', { email, password: nextPassword }, frozen);
         const both = await Promise.all([login(), login()]);
         assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);

@@ -1,24 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateAuthForm, type AuthFormValues } from '../formValidation';
+import { emailError, validateAuthForm, type AuthFormValues } from '../formValidation';
 
 const values = (overrides: Partial<AuthFormValues> = {}): AuthFormValues => ({
-  displayName: 'お祭り参加者', email: 'guest@example.com', password: 'a'.repeat(15), ...overrides,
+  displayName: 'お祭り参加者', email: 'guest@example.com', password: 'test passphrase', ...overrides,
 });
 
 test('password boundaries count Unicode code points, including supplementary characters', () => {
   for (const character of ['a', '界', '🎆']) {
-    for (const size of [15, 128]) assert.equal(validateAuthForm('register', values({ password: character.repeat(size) })).password, undefined);
-    for (const size of [14, 129]) assert.ok(validateAuthForm('register', values({ password: character.repeat(size) })).password);
+    const input = (size: number) => values({ password: '!' + character.repeat(size - 1) });
+    for (const size of [15, 128]) assert.equal(validateAuthForm('register', input(size)).password, undefined);
+    for (const size of [14, 129]) assert.ok(validateAuthForm('register', input(size)).password);
   }
 });
 
 test('leading/trailing spaces and decomposed Unicode passwords are neither trimmed nor normalized', () => {
-  for (const password of [' ' + 'a'.repeat(13) + ' ', 'e\u0301'.repeat(7) + 'a', ' '.repeat(15)]) {
+  for (const password of [' ' + 'a'.repeat(13) + ' ', 'e\u0301'.repeat(7) + 'a']) {
     const input = Object.freeze(values({ password }));
     assert.equal(validateAuthForm('register', input).password, undefined);
     assert.equal(input.password, password);
   }
+});
+
+test('email entry rejects invalid dots and top-level domains before a POST', () => {
+  for (const email of ['.a@example.test', 'a.@example.test', 'a..b@example.test', 'a@example.x', 'a@example.12']) {
+    assert.ok(emailError(email));
+  }
+  assert.equal(emailError("o'hara+42@festival.example.test"), undefined);
 });
 
 test('empty and short passwords get a field error for both registration and login', () => {

@@ -10,6 +10,8 @@ export function isSubmitKey(event: Pick<KeyboardEvent, 'key' | 'isComposing' | '
 /** 'draft-only' retains the mode, email and display name in memory, with no form DOM. */
 export function formViewFor(state: AuthState): FormView {
   switch (state.status) {
+    case 'signing-in':
+      return 'draft-only';
     case 'session-loading':
       return 'discard';
     case 'ready':
@@ -23,6 +25,10 @@ export function formViewFor(state: AuthState): FormView {
         case 'timeout':
         case 'rate_limited':
         case 'unavailable':
+        case 'invalid_credentials':
+        case 'login_input_invalid':
+        case 'login_context_invalid':
+        case 'login_unknown':
           return 'draft-only';
         default:
           return 'discard';
