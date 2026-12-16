@@ -32,9 +32,14 @@ export class RateLimit extends ApiError {
 
 // Call inside the operation's transaction. Return the error so failed proofs can commit their counter.
 export async function attempt(db: PoolClient, key: string, max: number, window: number, pause: number, spacing = 0) {
-  await db.query('INSERT INTO auth.attempt_limits(key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
-  const { rows: [row] } = await db.query('SELECT attempts, expires_at FROM auth.attempt_limits WHERE key=$1 FOR UPDATE', [key]);
-  const now: number = (await db.query('SELECT clock_timestamp() AS t')).rows[0].t.getTime();
+  // A concurrent login can delete the counter while we wait. Lock or recreate it in one statement.
+  const { rows: [row] } = await db.query(
+    `INSERT INTO auth.attempt_limits(key) VALUES ($1)
+     ON CONFLICT (key) DO UPDATE SET key = EXCLUDED.key
+     RETURNING attempts, expires_at, clock_timestamp() AS now`,
+    [key],
+  );
+  const now: number = row.now.getTime();
   const previous: Date[] = row.attempts;
   if (previous.length >= max && row.expires_at.getTime() > now)
     return new RateLimit(Math.ceil((row.expires_at.getTime() - now) / 1000));

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AuthFormPreview } from '../AuthFormPreview';
+import { AccountForms } from '../AccountForms';
 import { authIssue, AuthRequestError } from '../authIssues';
 import type { AuthContext } from '../contracts';
 import { createAuthController } from '../controller';
 import { formViewFor, isSubmitKey } from '../formRecovery';
+import { contextOnly, testSession } from './sessionFixtures';
 
 const context = {
   csrf_token: 'dummy',
@@ -17,10 +18,10 @@ const context = {
 test('a 503 suspends the form; even a pending retry must not show the draft until anonymous is confirmed', async () => {
   const anonymous: AuthContext = { ...context, authentication_stage: 'ANONYMOUS', authenticated: false };
   let fail = false;
-  const controller = createAuthController({ async getContext() {
+  const controller = createAuthController(contextOnly(async () => {
     if (fail) throw new AuthRequestError(authIssue('unavailable'));
     return anonymous;
-  } });
+  }));
   const view = () => formViewFor(controller.getSnapshot());
 
   await controller.refresh();
@@ -32,7 +33,7 @@ test('a 503 suspends the form; even a pending retry must not show the draft unti
   assert.equal(view(), 'checking');
   await recheck;
   assert.equal(view(), 'draft-only');
-  assert.equal(renderToStaticMarkup(createElement(AuthFormPreview, { view: 'draft-only' })), '');
+  assert.equal(renderToStaticMarkup(createElement(AccountForms, { view: 'draft-only' })), '');
   fail = false;
   const retry = controller.refresh();
   assert.equal(view(), 'draft-only');
@@ -49,13 +50,13 @@ test('a credential failure or a different authentication stage discards the enti
     ...context, authentication_stage: 'LOGIN_CHALLENGE', authenticated: false,
     login_challenge: { challenge_id: '00000000-0000-4000-8000-000000000001', methods: ['TOTP'], expires_at: context.expires_at },
   };
-  for (const current of [authenticated, challenge]) {
-    assert.equal(formViewFor({ status: 'ready', context: current, expiresAt: 100 }), 'discard');
-  }
+  assert.equal(formViewFor({ status: 'session-loading', expiresAt: 100 }), 'discard');
+  assert.equal(formViewFor({ status: 'ready', context: authenticated, session: testSession(0), expiresAt: 100 }), 'discard');
+  assert.equal(formViewFor({ status: 'ready', context: challenge, expiresAt: 100 }), 'discard');
 });
 
 test('background verification leaves editing fields enabled and blocks submission and mode changes', () => {
-  const html = renderToStaticMarkup(createElement(AuthFormPreview, { view: 'checking' }));
+  const html = renderToStaticMarkup(createElement(AccountForms, { view: 'checking' }));
   assert.doesNotMatch(html, /<(?:fieldset|input)\b[^>]*\bdisabled/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
   assert.match(html, /<button[^>]*disabled[^>]*>新規登録<\/button>/);

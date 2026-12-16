@@ -59,6 +59,12 @@ test('invalid calendar dates cannot be normalized into a valid authentication li
     expires_at: '2026-03-03T00:00:00Z' }), isIssue('invalid_response'));
 });
 
+test('the opaque CSRF token length is measured in Unicode code points, as in OpenAPI', () => {
+  const atLimit = '🔑'.repeat(1024);
+  assert.equal(parseAuthContext({ ...anonymous(), csrf_token: atLimit }).csrf_token, atLimit);
+  assert.throws(() => parseAuthContext({ ...anonymous(), csrf_token: atLimit + 'x' }), isIssue('invalid_response'));
+});
+
 test('the live adapter reads only the same-origin public context with credentials and no cache', async () => {
   let observed: { input: RequestInfo | URL; init?: RequestInit } | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -76,7 +82,7 @@ test('the live adapter reads only the same-origin public context with credential
   assert.equal(observed?.init?.body, undefined);
 });
 
-for (const [status, kind] of [[401, 'unauthorized'], [403, 'forbidden'], [429, 'rate_limited'], [503, 'unavailable']] as const) {
+for (const [status, kind] of [[401, 'context_unauthorized'], [403, 'forbidden'], [429, 'rate_limited'], [503, 'unavailable']] as const) {
   test(`HTTP ${status} is ${kind} and never exposes a raw server body`, async () => {
     const secret = 'password=private-value&csrf_token=private-token';
     const adapter = createAuthAdapter(fetchResponse(Response.json({ code: secret, message: secret, request_id: secret },

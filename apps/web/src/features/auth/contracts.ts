@@ -1,3 +1,5 @@
+import type { MySession, SessionIdentity } from './mySession';
+
 /** Subset of the adopted getAuthContext contract; never persist this object. */
 export interface LoginChallenge {
   challenge_id: string;
@@ -17,8 +19,10 @@ export type AuthContext = ContextBase & (
   | { authentication_stage: 'LOGIN_CHALLENGE'; authenticated: false; login_challenge: LoginChallenge }
 );
 
-export type AuthIssueKind = 'network' | 'timeout' | 'unauthorized' | 'forbidden'
-  | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired';
+export type AuthIssueKind = 'network' | 'timeout' | 'context_unauthorized' | 'unauthorized' | 'forbidden'
+  | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired'
+  | 'invalid_credentials' | 'login_forbidden' | 'login_context_invalid' | 'login_input_invalid'
+  | 'login_unknown' | 'login_changed';
 
 export interface AuthIssue {
   kind: AuthIssueKind;
@@ -30,9 +34,42 @@ export interface AuthIssue {
 
 export type AuthState =
   | { status: 'loading' | 'stale'; checkingAnonymous?: true }
+  | { status: 'signing-in' }
+  | { status: 'session-loading'; expiresAt: number }
   | { status: 'error'; issue: AuthIssue }
-  | { status: 'ready'; context: AuthContext; expiresAt: number; challengeExpiresAt?: number };
+  | {
+      status: 'ready';
+      context: Extract<AuthContext, { authenticated: false }>;
+      expiresAt: number;
+      challengeExpiresAt?: number;
+      session?: never;
+      loginRequired?: true;
+    }
+  | {
+      status: 'ready';
+      context: Extract<AuthContext, { authenticated: true }>;
+      expiresAt: number;
+      session: MySession;
+      challengeExpiresAt?: never;
+    };
+
+export interface EmailCredentials {
+  email: string;
+  password: string;
+}
+
+/** Match follow-up reads, including retries. Never added to a session snapshot. */
+export type LoginResult =
+  | { stage: 'AUTHENTICATED'; identity: SessionIdentity }
+  | { stage: 'LOGIN_CHALLENGE'; challengeId: string };
+
+export type EmailLogin = (
+  credentials: EmailCredentials, csrfToken: string, signal: AbortSignal,
+) => Promise<LoginResult>;
 
 export interface AuthAdapter {
+  /** The adapter validates the wire response before resolving either read. */
   getContext(signal: AbortSignal): Promise<AuthContext>;
+  getMySession(signal: AbortSignal, expected?: SessionIdentity): Promise<MySession>;
+  loginEmail?: EmailLogin;
 }

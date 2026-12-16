@@ -1,0 +1,78 @@
+{
+  "dateJst": "2026-12-09",
+  "base": "1a9df59d5e3da55e3cef068a07264f0c59e4fb21",
+  "before": {
+    "managementAdded": {
+      "tests": 8,
+      "pass": 1,
+      "fail": 7,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "cases": [
+      "✖ R1 opening another visitor’s cancelled preparation only uses cash facts for that ID (46.9531ms)",
+      "✖ R2 delayed QR cannot cross session generations (6.4474ms)",
+      "✖ R2 delayed QR cannot cross actor generations (4.3453ms)",
+      "✖ R3 shared wait between journal and POST, reload=false (5.638ms)",
+      "✔ R3 shared wait between journal and POST, reload=true (3.2979ms)",
+      "✖ R4 late POST 429 after PENDING resumes automatic original-key GET after the longest wait (7.4139ms)",
+      "✖ R5 same screen can retry settled preparation after 503 (168.0973ms)",
+      "✖ R5 same screen can retry settled preparation after 404 (8.4568ms)"
+    ],
+    "chromeR6": "M02 fault selector disabled after the same prepare operation returned PENDING",
+    "reloadFaultInjection": {
+      "tests": 4,
+      "pass": 2,
+      "fail": 2,
+      "failures": [
+        "transient navigation error escaped",
+        "persistent navigation error escaped before timeout"
+      ]
+    }
+  },
+  "after": {
+    "management": {
+      "tests": 493,
+      "pass": 493,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "reloadFaultInjection": {
+      "tests": 4,
+      "pass": 4,
+      "fail": 0
+    },
+    "typecheck": [
+      "api",
+      "web"
+    ],
+    "build": [
+      "api",
+      "web"
+    ],
+    "productionFixtureSeparation": {
+      "demoModules": 44,
+      "productionModules": 33,
+      "demoTextAssets": 3,
+      "productionTextAssets": 3,
+      "positiveControlMarkers": 4,
+      "productionMarkerMatches": 0,
+      "productionDemoEntrypoint": false
+    }
+  }
+}
