@@ -43,11 +43,21 @@ export function observeRegistrationPolicy(
 ) {
   let request: AbortController | undefined;
   let retryAt = 0;
-  async function refresh() {
+  let checkingReturn = false;
+
+  function refresh() { return check('refresh'); }
+  function onReturn() { void check('return'); }
+  function onBlur() { checkingReturn = false; }
+
+  async function check(reason: 'refresh' | 'return') {
     if (performance.now() < retryAt) return;
+    const visible = page.visibilityState === 'visible';
+    // A tab can emit both visibilitychange and focus. A new blur ends that return.
+    if (visible && reason === 'return' && checkingReturn) return;
+    checkingReturn = visible && reason === 'return';
     request?.abort();
     publish('checking');
-    if (page.visibilityState !== 'visible') return;
+    if (!visible) return;
     const current = new AbortController();
     request = current;
     try {
@@ -72,14 +82,20 @@ export function observeRegistrationPolicy(
         ? authIssue('unavailable')
         : authIssue(timedOut ? 'timeout' : 'network');
       publish({ issue, retry: refresh });
+    } finally {
+      if (request === current) checkingReturn = false;
     }
   }
   void refresh();
-  page.addEventListener('visibilitychange', refresh);
+  page.addEventListener('visibilitychange', onReturn);
+  events.addEventListener('focus', onReturn);
+  events.addEventListener('blur', onBlur);
   events.addEventListener('online', refresh);
   function stop() {
     request?.abort();
-    page.removeEventListener('visibilitychange', refresh);
+    page.removeEventListener('visibilitychange', onReturn);
+    events.removeEventListener('focus', onReturn);
+    events.removeEventListener('blur', onBlur);
     events.removeEventListener('online', refresh);
   }
   return { refresh, stop };

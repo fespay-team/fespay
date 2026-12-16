@@ -72,6 +72,7 @@ test('policy retries respect Retry-After on manual retry, tab return and reconne
   await refresh();
   events.dispatchEvent(new Event('online'));
   page.dispatchEvent(new Event('visibilitychange'));
+  events.dispatchEvent(new Event('focus'));
   await blocked.retry();
   assert.equal(fetcher.mock.callCount(), 1);
   assert.equal(states.at(-1), blocked);
@@ -79,6 +80,64 @@ test('policy retries respect Retry-After on manual retry, tab return and reconne
   await blocked.retry();
   assert.equal(fetcher.mock.callCount(), 2);
   assert.equal(states.at(-1), 'available');
+});
+
+function policyResponse(minimum: number) {
+  return Response.json({
+    current_revision: 2, minimum_write_revision: minimum, recovery_revision: 1,
+    recovery_operations: ['loginEmail'], checked_at: checkedAt,
+  });
+}
+
+test('returning from the terms link with focus alone rechecks before allowing registration', async t => {
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
+  const events = new EventTarget();
+  const states: Registration['policy'][] = [];
+  let minimum = 1;
+  const fetcher = t.mock.method(globalThis, 'fetch', async () => policyResponse(minimum));
+  const { stop } = observeRegistrationPolicy(state => states.push(state), page, events);
+  await afterRequests();
+  assert.equal(states.at(-1), 'available');
+
+  events.dispatchEvent(new Event('blur'));
+  minimum = 2;
+  events.dispatchEvent(new Event('focus'));
+  assert.equal(states.at(-1), 'checking');
+  await afterRequests();
+  assert.equal(states.at(-1), 'outdated');
+  assert.equal(fetcher.mock.callCount(), 2);
+
+  stop();
+  events.dispatchEvent(new Event('focus'));
+  assert.equal(fetcher.mock.callCount(), 2);
+});
+
+test('visibility and focus share one check, but another return supersedes its pending response', async t => {
+  const page = Object.assign(new EventTarget(), { visibilityState: 'hidden' as DocumentVisibilityState });
+  const events = new EventTarget();
+  const states: Registration['policy'][] = [];
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const fetcher = t.mock.method(globalThis, 'fetch', async () => policyResponse(2));
+  fetcher.mock.mockImplementationOnce(() => pending);
+  t.after(observeRegistrationPolicy(state => states.push(state), page, events).stop);
+  events.dispatchEvent(new Event('focus'));
+  assert.equal(fetcher.mock.callCount(), 0);
+
+  page.visibilityState = 'visible';
+  page.dispatchEvent(new Event('visibilitychange'));
+  events.dispatchEvent(new Event('focus'));
+  assert.equal(fetcher.mock.callCount(), 1);
+  events.dispatchEvent(new Event('blur'));
+  events.dispatchEvent(new Event('focus'));
+  assert.equal(fetcher.mock.callCount(), 2);
+  await afterRequests();
+  assert.equal(states.at(-1), 'outdated');
+
+  finish(policyResponse(1));
+  await afterRequests();
+  assert.equal(states.at(-1), 'outdated');
+  assert.ok(!states.includes('available'));
 });
 
 test('a stale policy response cannot re-enable registration after a newer update requirement', async t => {
