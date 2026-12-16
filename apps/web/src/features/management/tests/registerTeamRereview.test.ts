@@ -354,8 +354,9 @@ test('R4 a cancel receipt records UNKNOWN, excludes pending peers and cannot rel
   h.advance(30000);
   await h.c.next();
   const slot = JSON.parse(h.storage.getItem(`fespay:m05:v1:${cancel.actorId}:record:${cancel.id}`)!);
-  const { finishedAt, cancelResult, ...retained } = slot;
+  const { finishedAt, cancelResult, terminalConfirmed, ...retained } = slot;
   assert.ok(finishedAt > 0);
+  assert.equal(terminalConfirmed, true);
   assert.equal(cancelResult, 'UNKNOWN');
   assert.deepEqual(retained, cancel);
   assert.equal(h.recovery.finished({ ...cancel, pendingObserved: true }), false);

@@ -66,7 +66,7 @@ test('R2 receipt expires after a day and is removed on the next new journal in i
   const r = h.recovery.records()[0]; await approve(h); await h.c.next();
   const slot = [...h.data.keys()].find(k=>k.endsWith(r.id))!;
   const receipt = JSON.parse(h.data.get(slot)!);
-  assert.deepEqual(Object.keys(receipt).sort(), [...Object.keys(r),'finishedAt','keyResolvedRequest'].sort());
+  assert.deepEqual(Object.keys(receipt).sort(), [...Object.keys(r),'finishedAt','terminalConfirmed','keyResolvedRequest'].sort());
   t.mock.method(Date,'now',()=>receipt.finishedAt+86400000);
   await peer.refresh(); assert.deepEqual(peer.getSnapshot().record,r);
   await h.create('700'); assert.ok(!h.data.has(slot)); assert.equal(h.recovery.records().length,1);

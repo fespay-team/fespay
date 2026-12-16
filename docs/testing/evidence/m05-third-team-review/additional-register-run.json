@@ -1,0 +1,31 @@
+{
+  "pullRequest": "fespay-team/fespay#74",
+  "date": "2026-12-16",
+  "status": "incomplete",
+  "supersedes": "No files; this is an additional later run and does not replace results.json.",
+  "runner": "Node.js v24.21.0 built-in TypeScript transform with extension resolver",
+  "suites": [
+    "registerController.test.ts",
+    "registerFixture.test.ts",
+    "registerReview.test.ts",
+    "registerRereview.test.ts",
+    "registerIntegration.test.ts",
+    "registerTeamReview.test.ts",
+    "registerTeamRereview.test.ts",
+    "registerR6R7.test.ts"
+  ],
+  "tests": 204,
+  "passed": 202,
+  "failed": 2,
+  "failedCases": [
+    {
+      "case": "R6 refuses an awaiting request and a terminal request while the cancellation wait remains active",
+      "failure": "Expected the controller's request snapshot to be CANCELLED while a new active shared wait prevents its canonical GET; actual snapshot remained AWAITING_APPROVAL."
+    },
+    {
+      "case": "R7 terminal receipt must link the exact verified create key and request",
+      "failure": "Expected pendingObserved to block a receipt, but the test calls finish without cancelResult UNKNOWN; the UNKNOWN-specific guard is not exercised."
+    }
+  ],
+  "note": "The two failing new tests remain unresolved. This run is not the standard npm test runner and does not replace the required workspace test command."
+}

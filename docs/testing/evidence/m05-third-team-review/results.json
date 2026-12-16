@@ -1,0 +1,57 @@
+{
+  "pullRequest": "fespay-team/fespay#74",
+  "headUnderTest": "0f4c0545fbd150d44fe610084b1a17fee709b161 plus uncommitted changes",
+  "date": "2026-12-16",
+  "status": "incomplete",
+  "focusedRegisterTests": {
+    "runner": "Node.js v24.21.0 built-in TypeScript transform with extension resolver",
+    "suites": [
+      "registerTeamReview.test.ts",
+      "registerTeamRereview.test.ts",
+      "registerR6R7.test.ts"
+    ],
+    "tests": 72,
+    "passed": 70,
+    "failed": 2,
+    "failedCases": [
+      {
+        "case": "R6 refuses an awaiting request and a terminal request while the cancellation wait remains active",
+        "reason": "The assertion expects a fresh CANCELLED payment snapshot while the shared 429 wait correctly prevents that GET."
+      },
+      {
+        "case": "R7 terminal receipt must link the exact verified create key and request",
+        "reason": "The test fixture creates a normal terminal receipt without marking the cancellation result UNKNOWN, but expects the UNKNOWN-specific pending-observation guard."
+      }
+    ]
+  },
+  "verifiedByFocusedTests": [
+    "R6 canonical DECLINED, EXPIRED, and CANCELLED after the cancellation-specific 429 wait",
+    "R6 existing SUCCEEDED transaction verification",
+    "R6 no cancellation 429 and a 429 belonging only to another operation do not permit finish",
+    "R7 held create-key GET, missed intermediate updates, receipt recovery without reload, and zero observer POSTs",
+    "R7 repeated cancellation retains the verified create-key/request mapping",
+    "R7 listed request without a verified create key does not receive a fabricated key",
+    "Existing R4/R5 wait, PENDING/202, access revocation, transaction mismatch, and locked-journal cases"
+  ],
+  "browser": {
+    "m05Chrome": "not_run",
+    "m04Chrome": "not_run",
+    "reason": "Workspace dependencies are absent; npm ci was blocked by the assisted-permission gate."
+  },
+  "staticChecks": {
+    "browserScriptSyntax": {
+      "command": "node --check scripts/verify-management-register-browser.mjs",
+      "result": "passed"
+    },
+    "diffWhitespace": {
+      "command": "git diff --check",
+      "result": "passed at the recorded check; rerun required after final edits"
+    }
+  },
+  "secretsAndFixtures": {
+    "rawKeysInEvidence": false,
+    "operationBodiesInEvidence": false,
+    "qrTokensInEvidence": false,
+    "formalAcceptanceStatusChanged": false
+  }
+}

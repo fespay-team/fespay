@@ -1,0 +1,17 @@
+{
+    "browser-m05-evidence":  0,
+    "browser-m04-evidence":  0,
+    "m04-script-unchanged":  0,
+    "management":  0,
+    "auth":  0,
+    "api":  0,
+    "typecheck":  0,
+    "build":  0,
+    "fixture-isolation":  0,
+    "browser-script-syntax":  0,
+    "diff-check":  0,
+    "reload":  0,
+    "m05FinalBrowser":  0,
+    "m04FinalBrowser":  0,
+    "verifiedWorkspace":  true
+}

@@ -162,7 +162,18 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
         if(operation==='cancelPaymentRequest'&&(!cancelReady()||(body as CancelPayment).expected_version!==state.request?.version)){publish({validated:false,message:'会計状態が変わりました。取消は送信していません。正本を再確認してください。'});return;}
         if(operation==='createPaymentRequest'&&(record||!state.preview||!state.reviewed||state.token!==(body as CreateAmountPayment).payer_token||state.amount!==(body as CreateAmountPayment).amount))return;
         const key=crypto.randomUUID();attempt={operation,body:structuredClone(body),key,hash:canonical(body),payerId:operation==='createPaymentRequest'?state.preview!.subject.account_id:undefined,rateLimited:false};
-        const next:RegisterRecord={...scope,id:record?.id??crypto.randomUUID(),operation,key,...(record?.requestId?{requestId:record.requestId}:{})};writeRecord(next);started=now();pendingObserved=false;evidence=undefined;
+        const verifiedCreateLink=operation==='cancelPaymentRequest'&&record?.operation==='createPaymentRequest'&&
+          !!record.key&&!!record.requestId&&evidence?.identity===identity(record)&&evidence.ticket===ticket&&
+          evidence.status==='SUCCEEDED'&&evidence.resolvedCreateId===record.requestId;
+        const inheritedCreateLink=record?.operation==='cancelPaymentRequest'&&!!record.createKey&&
+          !!record.createRequestId&&record.createRequestId===record.requestId;
+        const cancelKeyHistory=operation==='cancelPaymentRequest'&&record?.operation==='cancelPaymentRequest'&&record.key
+          ?[...(record.cancelKeyHistory??[]),record.key]:undefined;
+        const next:RegisterRecord={...scope,id:record?.id??crypto.randomUUID(),operation,key,...(record?.requestId?{requestId:record.requestId}:{}),
+          ...(cancelKeyHistory?{cancelKeyHistory}:{}),
+          ...(verifiedCreateLink?{createKey:record!.key,createRequestId:record!.requestId}:inheritedCreateLink?
+            {createKey:record!.createKey,createRequestId:record!.createRequestId}:{})};
+        writeRecord(next);started=now();pendingObserved=false;evidence=undefined;
       }
       const a=attempt!, submitted=record!;
       // Keep the journal before initiating the request; a timeout never cancels accepted server work.
@@ -240,11 +251,14 @@ export function createRegisterController(options:{scope:RegisterScope;adapter:Re
     if(record.key && evidence.status!=='REJECTED' && evidence.status!=='SUCCEEDED'){
       // A verified payment is irreversible even if the rate-limited cancellation is still UNKNOWN.
       if(evidence.status!=='UNKNOWN' || record.operation!=='cancelPaymentRequest' || !limitedOriginal() ||
-        !state.validated || state.retryAt!==undefined || state.request?.status!=='SUCCEEDED')return false;
+        !state.validated || state.retryAt!==undefined || !state.request ||
+        !['SUCCEEDED','DECLINED','EXPIRED','CANCELLED'].includes(state.request.status))return false;
     }
     if(!record.requestId)return record.operation==='createPaymentRequest' && evidence.status==='REJECTED';
     return state.request?.payment_request_id===record.requestId && terminal(state.request) &&
-      (state.request.status!=='SUCCEEDED'||!!state.transaction && state.transaction.transaction_id===state.request.transaction_id);
+      (state.request.status==='SUCCEEDED'
+        ? !!state.transaction && state.transaction.transaction_id===state.request.transaction_id
+        : !state.transaction);
   }
   return controller;
 }

@@ -21,6 +21,7 @@
 | [PR #74 チームレビュー3件](reports/2026-12-10-management-register-team-review.md) | 受領済みM04の優先、別タブの会計終了、成立取引GETの再開。Windows実Chromeと管理画面の回帰 |
 | [PR #74 チーム再レビュー R4・R5](reports/2026-12-14-management-register-team-rereview.md) | 取消429後の本人承認、タイムアウト後の遅延429。会計終了と取消結果の分離、別タブの受理済み観測、同じ元キー・本文の手動再送 |
 | [PR #74 M05 と main の最終統合試験](reports/2026-12-15-management-register-main-integration.md) | main `3fc40b4` での回帰、M02・M04・M05 の同時復帰、実 Chrome の送信回数、正式認証入口と管理デモの分離 |
+| [PR #74 M05 チームレビュー R6・R7](reports/2026-12-16-management-register-third-team-review.md) | 取消429後の終端復帰・別タブの終了記録照合。管理画面706件、認証96件、API単体11件、再読込4件、M05実Chrome38件、M04実Chrome30件。正式AT未実施 |
 
 公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
 

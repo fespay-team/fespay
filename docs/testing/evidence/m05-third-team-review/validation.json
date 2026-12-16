@@ -1,0 +1,84 @@
+{
+  "pullRequest": "fespay-team/fespay#74",
+  "branch": "fix/74-register-r6-r7",
+  "head": "0f4c0545fbd150d44fe610084b1a17fee709b161",
+  "date": "2026-12-16",
+  "status": "blocked_before_commit",
+  "prerequisites": {
+    "nodeModulesPresent": false,
+    "npmCi": {
+      "result": "blocked",
+      "reason": "Assisted-permission gate denied the dependency-install action; no retry or alternate install was attempted."
+    },
+    "python": "unavailable (Windows app execution alias; python --version reported not found)",
+    "docker": "unavailable (Docker CLI could not connect to Docker Desktop Linux engine pipe)"
+  },
+  "checks": [
+    {
+      "name": "修正前R6/R7再現",
+      "result": "実行",
+      "evidence": "before-fix.json",
+      "summary": "6件中1件成功、5件失敗"
+    },
+    {
+      "name": "R4/R5/R6/R7 focused tests",
+      "result": "失敗",
+      "evidence": "results.json",
+      "summary": "72件中70件成功、2件失敗"
+    },
+    {
+      "name": "M05実Chrome",
+      "result": "未実施",
+      "reason": "依存関係が未導入。npm ciが権限ゲートでブロック。"
+    },
+    {
+      "name": "M04実Chrome",
+      "result": "未実施",
+      "evidence": "m04-results.json"
+    },
+    {
+      "name": "管理画面全体テスト",
+      "result": "未実施",
+      "reason": "標準テスト依存が未導入。"
+    },
+    {
+      "name": "認証テスト・API単体テスト",
+      "result": "未実施",
+      "reason": "標準テスト依存が未導入。"
+    },
+    {
+      "name": "再読込ヘルパー4ケース",
+      "result": "未実施",
+      "reason": "依存導入が未完了。"
+    },
+    {
+      "name": "型チェック・production build・fixture分離",
+      "result": "未実施",
+      "reason": "依存導入が未完了。"
+    },
+    {
+      "name": "browser script syntax",
+      "result": "成功",
+      "command": "node --check scripts/verify-management-register-browser.mjs"
+    },
+    {
+      "name": "git diff --check",
+      "result": "成功",
+      "command": "git diff --check",
+      "note": "最終編集後に再実行が必要。"
+    },
+    {
+      "name": "Python/Docker dependent validation",
+      "result": "未実施",
+      "reason": "Python interpreterとDocker engineが利用不能。CI確認待ち。"
+    }
+  ],
+  "repositorySafety": {
+    "acceptanceMatrix70Changed": false,
+    "m06OrOtherWorktreeTouched": false,
+    "pushPerformed": false,
+    "commitCreated": false,
+    "prMerged": false,
+    "reviewThreadsResolved": false
+  }
+}

@@ -1,0 +1,18 @@
+[
+    {
+        "path":  "apps/web/src/features/management/register/controller.ts",
+        "sha256":  "F8F7C47813398ABEE6431A59DF7418DE8CBB364B83A2A386C6C9CD6CC42FCEA6"
+    },
+    {
+        "path":  "apps/web/src/features/management/register/recovery.ts",
+        "sha256":  "470A5DFA5E3E2A526EFEB4476D6039EE7ABD4F8C60C931EB75430EFDC75EBFF9"
+    },
+    {
+        "path":  "scripts/verify-management-register-browser.mjs",
+        "sha256":  "22D30C0EFD55CDD9D6F3D31286D5E445CED278135CD0195B36DB9F1109FCA017"
+    },
+    {
+        "path":  "scripts/verify-management-charge-browser.mjs",
+        "sha256":  "00874675D8C966066800132CA8B48F57B70C7ED2A88A58052FB9B7EF909535D4"
+    }
+]

@@ -10,28 +10,29 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms)),connections=[],evidence=[];let 
 async function connect(target){
   const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
   let seq=0;const pending=new Map(),errors=[],api=[];
-  ws.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args);if(m.method==='Network.requestWillBeSent'&&new URL(m.params.request.url).pathname.startsWith('/v1/'))api.push(m.params.request.url);if(m.method==='Page.javascriptDialogOpening')void send('Page.handleJavaScriptDialog',{accept:true});const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);});
-  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(new Error(`CDP timeout ${method}`));},10000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});
+  ws.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args);if(m.method==='Network.requestWillBeSent'&&new URL(m.params.request.url).pathname.startsWith('/v1/'))api.push(m.params.request.url);if(m.method==='Page.javascriptDialogOpening')void send('Page.handleJavaScriptDialog',{accept:true});const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error(`CDP ${p.method}: ${JSON.stringify(m.error)}`)):p.resolve(m.result);});
+  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(new Error(`CDP timeout ${method}`));},10000);pending.set(id,{resolve,reject,timer,method});ws.send(JSON.stringify({id,method,params}));});
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   const wait=async(expression,label,ms=12000)=>{const start=Date.now();while(Date.now()-start<ms){if(await evaluate(expression))return;await delay(60);}throw new Error(`Timeout ${label}: ${await evaluate('document.body.innerText')}`);};
   const button=label=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
-  const click=async label=>{await evaluate(`(()=>{const b=${button(label)};if(!b||b.disabled)throw new Error('Missing or disabled: '+${JSON.stringify(label)});b.click();})()`);await delay(80);};
-  const fill=async(selector,value)=>{await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);await delay(60);};
-  const select=async(selector,value)=>{await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);await delay(100);};
+  const activate=async()=>{await send('Page.bringToFront');await wait('!document.hidden','tab foreground');};
+  const click=async label=>{await activate();await wait(`${button(label)}&&!${button(label)}.disabled`,`button available: ${label}`);await evaluate(`(()=>{const b=${button(label)};if(!b||b.disabled)throw new Error('Missing or disabled: '+${JSON.stringify(label)});b.click();})()`);await delay(80);};
+  const fill=async(selector,value)=>{await activate();await wait(`document.querySelector(${JSON.stringify(selector)})&&!document.querySelector(${JSON.stringify(selector)}).disabled`,`input available: ${selector}`);await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);await delay(60);};
+  const select=async(selector,value)=>{await activate();await wait(`!!document.querySelector(${JSON.stringify(selector)})`,`select exists: ${selector}`);await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);await delay(100);};
   const live=()=>evaluate(`(()=>{let e=document.querySelector('.mg-register'),f=e[Object.keys(e).find(k=>k.startsWith('__reactFiber$'))];while(f){if(f.memoizedProps?.controller&&f.memoizedProps?.workspace){window.qa={c:f.memoizedProps.controller,server:f.memoizedProps.workspace.server,workspace:f.memoizedProps.workspace};return true;}f=f.return;}throw new Error('M05 controller not mounted');})()`);
   const screen=async name=>{await send('Page.bringToFront');const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await writeFile(resolve(out,name),Buffer.from(r.data,'base64'));};
   const width=async()=>{const sizes=await evaluate('({viewport:innerWidth,document:document.documentElement.scrollWidth})');assert.ok(sizes.document<=sizes.viewport,JSON.stringify(sizes));return sizes;};
   const offline=async value=>{await send('Network.emulateNetworkConditions',{offline:value,latency:0,downloadThroughput:-1,uploadThroughput:-1});await wait(`navigator.onLine===${!value}`,'native network');};
   const close=async(preserveStorage=false)=>{assert.deepEqual(errors,[]);assert.deepEqual(api,[]);if(!preserveStorage)await evaluate(`Object.keys(localStorage).filter(k=>k.startsWith('fespay:m05:')||k.startsWith('fespay:m04:')).forEach(k=>localStorage.removeItem(k))`);await admin.send('Target.closeTarget',{targetId:target.id});ws.close();};
   await send('Runtime.enable');await send('Page.enable');await send('Network.enable');
-  const p={send,evaluate,wait,button,click,fill,select,live,screen,width,offline,close,ws,errors,api};connections.push(p);return p;
+  const p={send,evaluate,wait,button,click,fill,select,live,screen,width,offline,close,ws,errors,api,activate};connections.push(p);return p;
 }
 async function page(actor='owner'){const target=await(await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'})).json();const p=await connect(target);await p.send('Emulation.setDeviceMetricsOverride',{width:320,height:1000,deviceScaleFactor:1,mobile:false});await p.send('Page.navigate',{url:'http://127.0.0.1:5182/management-demo.html'});await p.wait('!!document.querySelector("#management-shop")&&!document.querySelector("#management-shop").disabled','management');if(actor!=='owner'){await p.select('#management-profile',actor);await p.wait('!!document.querySelector("#management-shop")&&!document.querySelector("#management-shop").disabled','actor context');}await p.select('#management-shop','00000002-0000-4000-8000-000000000001');await p.wait(`!!${p.button('スマホレジ')}&&!${p.button('スマホレジ')}.disabled`,'M05 nav');await p.click('スマホレジ');await p.live();await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','current access');return p;}
 async function prepare(p,amount='1000'){await p.click('DEMO店舗の緊急停止を解除');await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','stop released');await p.evaluate(`document.querySelector('.mg-register-qa').open=true`);await p.click('来場者fixtureからB tokenを受け取る');await p.fill('#register-amount',amount);await p.click('B支払tokenを照合');await p.wait('!!qa.c.getSnapshot().preview','payer preview');await p.evaluate(`document.querySelector('#register-reviewed').focus()`);await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' '});await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space'});await p.wait('qa.c.getSnapshot().reviewed','keyboard review');}
 async function create(p){await p.click('本人へ支払要求を送る');await p.wait('!!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy','submitted');}
 const teamCase = process.env.FESPAY_REGISTER_TEAM_CASE;
 // Instrument the next cashier's fixture adapter and keep all request data inside this tab.
-async function observedCashier(delayCreate = false) {
+async function observedCashier(delayCreate = false, holdCreateLookup = false) {
   const p = await page();
   await p.evaluate(`(async()=>{
     const {registerFailure}=await import('/src/features/management/register/fixture.ts');
@@ -65,6 +66,13 @@ async function observedCashier(delayCreate = false) {
       adapter.getMyTransactionResultByKey=async(...params)=>{
         run.lookups++;
         run.lookupKey=params[2];
+        if(${holdCreateLookup} && params[1]==='createPaymentRequest' && !run.createLookupHeld){
+          run.createLookupHeld=true;
+          const response=lookup(...params);
+          return new Promise((resolve,reject)=>{
+            run.releaseCreateLookup=()=>response.then(resolve,reject);
+          });
+        }
         return lookup(...params);
       };
       return adapter;
@@ -77,6 +85,122 @@ async function observedCashier(delayCreate = false) {
   await p.live();
   await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','cashier ready');
   return p;
+}
+
+async function teamR6R7() {
+  const next = '終端を再確認して次の会計へ';
+  if (!teamCase || teamCase === 'R6') {
+    for (const status of ['DECLINED','EXPIRED','CANCELLED']) {
+      const p=await observedCashier();
+      await prepare(p);
+      await create(p);
+      const original=await p.evaluate('qa.c.getSnapshot().record');
+      const request=await p.evaluate('qa.c.getSnapshot().request');
+      await p.select('#register-scenario','rate-limited');
+      await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy&&qa.c.canCancel()',
+        'canonical request rechecked after scenario change');
+      await p.fill('#register-reason',`R6 ${status}`);
+      await p.wait(`!${p.button('未成立会計を取り消す')}.disabled`,
+        'cancellation enabled after reason entry');
+      const started=Date.now();
+      await p.click('未成立会計を取り消す');
+      await p.wait('qa.c.getSnapshot().retryAt!==undefined&&!qa.c.getSnapshot().busy','cancellation 429');
+      const cancellation=await p.evaluate('qa.c.getSnapshot().record');
+      assert.equal(cancellation.operation,'cancelPaymentRequest');
+      assert.notEqual(cancellation.key,original.key);
+      if(status==='DECLINED')await p.click('別主体の来場者fixtureが拒否');
+      if(status==='EXPIRED')await p.evaluate('qa.server.advance(180001)');
+      if(status==='CANCELLED')await p.evaluate('qa.server.setStop(qa.c.scope.shopId,true)');
+      await p.wait(`qa.c.getSnapshot().request?.status==='${status}'&&!qa.c.getSnapshot().busy&&!qa.c.getSnapshot().retryAt`,
+        `${status} after cancellation wait`,40000);
+      const waitedMs=Date.now()-started;
+      assert.ok(waitedMs>=30000,`waited ${waitedMs}ms`);
+      assert.ok(await p.evaluate(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&
+        qa.c.getSnapshot().record.key===${JSON.stringify(cancellation.key)}&&
+        !qa.c.getSnapshot().retryAllowed&&
+        !${p.button('保持した同じ本文・キーで再送')}&&
+        !${next ? `${p.button(next)}.disabled` : 'true'}&&
+        qa.server.inspect().transactions.length===0&&qa.server.inspect().writes===1&&
+        qaPosts.creates===1&&qaPosts.cancels===1`));
+      await p.click(next);
+      await p.wait("!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy&&qa.c.getSnapshot().phase==='input'",
+        'next accounting after non-success');
+      const receipt=await p.evaluate(`JSON.parse(localStorage.getItem('fespay:m05:v1:'+${JSON.stringify(cancellation.actorId)}+
+        ':record:'+${JSON.stringify(cancellation.id)}))`);
+      assert.equal(receipt.cancelResult,'UNKNOWN');
+      assert.equal(receipt.terminalConfirmed,true);
+      assert.equal(receipt.createKey,original.key);
+      assert.equal(receipt.createRequestId,request.payment_request_id);
+      assert.equal(await p.evaluate('qaPosts.creates===1&&qaPosts.cancels===1'),true);
+      evidence.push({case:`team-R6-${status.toLowerCase()}-after-cancel-429`,waitedMs,
+        cancelResult:'UNKNOWN',createKeyRetained:receipt.createKey===original.key,
+        requestIdRetained:receipt.createRequestId===request.payment_request_id,
+        transactions:0,creates:1,cancels:1,automaticPosts:0,nextAccounting:true});
+      await p.close();
+    }
+  }
+  if (!teamCase || teamCase === 'R7') {
+    const origin=await observedCashier();
+    const observer=await observedCashier(false,true);
+    await observer.evaluate(`(() => {
+      const revalidate=qa.workspace.revalidate;
+      qa.workspace.revalidate=async()=>{};
+      window.qaRestoreNotifications=()=>{qa.workspace.revalidate=revalidate;};
+    })()`);
+    await origin.click('スマホレジ');
+    await origin.wait('!!document.querySelector(".mg-register")','origin register remains active');
+    await prepare(origin);
+    await create(origin);
+    const created=await origin.evaluate('qa.c.getSnapshot().record');
+    const request=await origin.evaluate('qa.c.getSnapshot().request');
+    await observer.activate();
+    await observer.evaluate('qaRestoreNotifications()');
+    await observer.evaluate('void qa.workspace.revalidate()');
+    await observer.wait('qaPosts.createLookupHeld&&qa.c.getSnapshot().busy','observer original-key GET held');
+    const observed=await observer.evaluate('qa.c.getSnapshot().record');
+    assert.equal(observed.key,created.key);
+    assert.equal(observed.requestId,request.payment_request_id);
+    await observer.evaluate(`(() => {
+      const revalidate=qa.workspace.revalidate;
+      qa.workspace.revalidate=async()=>{};
+      window.qaRestoreNotifications=()=>{qa.workspace.revalidate=revalidate;};
+    })()`);
+    await origin.click('元要求と正本を照会');
+    await origin.wait(`qa.c.getSnapshot().commandStatus==='SUCCEEDED'&&!qa.c.getSnapshot().busy`,
+      'origin verifies create key and request ID');
+    await origin.fill('#register-reason','R7 cross-tab finish');
+    await origin.click('未成立会計を取り消す');
+    await origin.wait(`qa.c.getSnapshot().request?.status==='CANCELLED'&&!qa.c.getSnapshot().busy`,
+      'origin cancellation canonical');
+    await origin.click(next);
+    await origin.wait("!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy&&qa.c.getSnapshot().phase==='input'",
+      'origin finishes accounting');
+    const receipt=await origin.evaluate(`JSON.parse(localStorage.getItem('fespay:m05:v1:'+${JSON.stringify(created.actorId)}+
+      ':record:'+${JSON.stringify(created.id)}))`);
+    assert.equal(receipt.createKey,created.key);
+    assert.equal(receipt.createRequestId,request.payment_request_id);
+    assert.equal(receipt.terminalConfirmed,true);
+    await observer.activate();
+    await observer.evaluate('qa.c.refresh(false)');
+    await observer.evaluate('qaPosts.releaseCreateLookup()');
+    await observer.wait("!qa.c.getSnapshot().record&&!qa.c.getSnapshot().busy&&!qa.workspace.getSnapshot().locked",
+      'observer recovers from terminal receipt');
+    assert.equal(await observer.evaluate('qaPosts.creates+qaPosts.cancels'),0);
+    assert.equal(await observer.evaluate('qaPosts.lookupKey'),created.key);
+    assert.equal(await observer.evaluate(`document.querySelector('#register-amount')?.disabled`),false);
+    assert.equal(await observer.evaluate(`document.querySelector('#management-profile')?.disabled`),false);
+    await observer.select('#management-profile','owner');
+    await observer.wait(`document.querySelector('#management-profile').value==='owner'`,
+      'cashier switch after terminal');
+    assert.equal(await origin.evaluate('qaPosts.creates===1&&qaPosts.cancels===1'),true);
+    assert.equal(await origin.evaluate('qa.server.inspect().transactions.length'),0);
+    evidence.push({case:'team-R7-two-tabs-held-create-GET-terminal-receipt',
+      heldOriginalKeyGET:true,createKeyAndRequestMatched:true,missedIntermediateUpdates:true,
+      observerReloaded:false,observerPosts:0,observerUnlocked:true,amountInputEnabled:true,
+      cashierSwitchAvailable:true,terminalConfirmed:true});
+    await observer.close(true);
+    await origin.close(true);
+  }
 }
 
 async function teamRateLimits() {
@@ -510,7 +634,7 @@ try{
     for(const scenario of ['pending','unknown']){
       const p=await page();await prepare(p);await create(p);await p.select('#register-scenario',scenario);await p.wait('qa.c.getSnapshot().validated&&!qa.c.getSnapshot().busy','cancel scenario');await p.fill('#register-reason','review original cancel');await p.click('未成立会計を取り消す');await p.wait('!qa.c.getSnapshot().busy','cancel unresolved');
       const observation=await p.evaluate(`(async()=>{const {createRegisterController}=await import('/src/features/management/register/controller.ts');const {createRegisterRecovery,browserRegisterLease}=await import('/src/features/management/register/recovery.ts');const scope=qa.c.scope;const recovery=createRegisterRecovery(scope.actorId,{keys:()=>Object.keys(localStorage),getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k)});const before=recovery.records()[0];const c=createRegisterController({scope,adapter:qa.server.merchant(scope,()=>({authenticated:true,online:true,currentRevision:true})),access:()=>({authenticated:true,online:true,currentRevision:true}),recovery,lease:browserRegisterLease(scope),poll:false});await c.load();const status=c.getSnapshot().commandStatus;await c.cancel('must not replace');return {before,after:recovery.records()[0],status,writes:qa.server.inspect().writes};})()`);
-      assert.equal(observation.status,scenario==='pending'?'PENDING':'UNKNOWN');assert.deepEqual(observation.after,observation.before);assert.equal(observation.writes,1);evidence.push({case:`review-restored-${scenario}-cancel-key-preserved`,originalKey:observation.before.key,noReplacementPost:true});await p.close();
+      assert.equal(observation.status,scenario==='pending'?'PENDING':'UNKNOWN');assert.deepEqual(observation.after,observation.before);assert.equal(observation.writes,1);evidence.push({case:`review-restored-${scenario}-cancel-key-preserved`,originalKeyRetained:true,noReplacementPost:true});await p.close();
     }
     {
       const a=await page(),b=await page();await a.send('Page.bringToFront');await prepare(a);await create(a);const key=await a.evaluate('qa.c.getSnapshot().record.key');await b.send('Page.bringToFront');await b.wait(`qa.c.getSnapshot().commandStatus==='UNKNOWN'&&!qa.c.getSnapshot().busy`,'initialized second tab recovery');assert.equal(await b.evaluate('qa.c.getSnapshot().record.key'),key);await a.close(true);await b.evaluate('qa.c.create()');assert.equal(await b.evaluate('qa.server.inspect().writes'),0);assert.equal(await b.evaluate('qa.c.getSnapshot().record.key'),key);assert.equal(await b.evaluate('qa.workspace.getSnapshot().locked'),true);await b.screen('shared-record-unknown-after-origin-close.png');evidence.push({case:'review-real-storage-event-origin-tab-closed',initializedTabAdopted:true,unknownHeld:true,noNewPost:true});await b.close();
@@ -563,8 +687,9 @@ try{
   if (process.env.FESPAY_REGISTER_SMOKE!=='1') {
     await teamReview();
     await teamRateLimits();
+    await teamR6R7();
     if (!teamCase || teamCase === 'integration') await settingsIntegration();
   }
-  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2,R4:1,R5:1,integration:3}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:34;
+  const expected = teamCase ? {R1:2,R2:1,'R2-A':1,R3:2,R4:1,R5:1,R6:3,R7:1,integration:3}[teamCase] : process.env.FESPAY_REGISTER_SMOKE==='1'?1:38;
   assert.equal(evidence.length,expected);const browser=await admin.send('Browser.getVersion');await writeFile(resolve(out,'results.json'),JSON.stringify({browser,evidence},null,2));console.log(JSON.stringify({browser,evidence},null,2));
 }finally{for(const p of connections){if(p.ws.readyState===1)p.ws.close();}chrome.kill();}
