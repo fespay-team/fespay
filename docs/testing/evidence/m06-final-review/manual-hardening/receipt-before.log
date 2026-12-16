@@ -1,0 +1,74 @@
+TAP version 13
+# Subtest: receipt-target-integrity: updateProduct rejects missing resource
+not ok 1 - receipt-target-integrity: updateProduct rejects missing resource
+  ---
+  duration_ms: 14.3775
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:20121'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:415:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: receipt-target-integrity: updateProduct rejects different resource
+not ok 2 - receipt-target-integrity: updateProduct rejects different resource
+  ---
+  duration_ms: 4.8473
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:20121'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:415:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: receipt-target-integrity: archiveProduct rejects missing resource
+not ok 3 - receipt-target-integrity: archiveProduct rejects missing resource
+  ---
+  duration_ms: 5.2752
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:20121'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:415:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: receipt-target-integrity: archiveProduct rejects different resource
+not ok 4 - receipt-target-integrity: archiveProduct rejects different resource
+  ---
+  duration_ms: 5.5492
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:20121'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:415:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 0
+# fail 4
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 234.1033

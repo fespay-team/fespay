@@ -19,7 +19,7 @@
 | AT-007 | SEC-02 | 未実施 | natuki53 | [Issue #13](https://github.com/fespay-team/fespay/issues/13) | [部分検証](auth-session-adapter.md)（全条件未完了）・[認証の実施結果](reports/2026-12-07-account-auth.md) |
 | AT-008 | JOIN-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-009 | JOIN-02 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) / [カートAPIの部分検証](reports/2026-12-08-cart-api.md) |
+| AT-010 | ROL-03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #32](https://github.com/fespay-team/fespay/issues/32) | [M04 fixture部分検証](reports/2026-12-03-management-charge-fixture.md)（全条件未実施） / [商品・在庫APIの部分検証](reports/2026-12-08-products-inventory.md) / [カートAPIの部分検証](reports/2026-12-08-cart-api.md)  / [M06商品閲覧の部分検証](reports/2026-12-15-management-products-fixture.md) |
 | AT-011 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-012 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-013 | STF-01 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
@@ -77,6 +77,6 @@
 | AT-065 | OPS-04/05 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-066 | PERF-01/08 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-067 | PERF-04/07 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
-| AT-068 | UI-01/03/04/NET-03 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [認証画面基盤の部分検証](auth-ui-foundation.md)（統合ブラウザーで入力/エラー/狭幅/文字拡大を確認。実機・QR等の全条件未完了） / [U01本人セッション表示の部分検証](reports/2026-12-08-my-session-ui.md) |
+| AT-068 | UI-01/03/04/NET-03 | 未実施 | natuki53 | [Issue #4](https://github.com/fespay-team/fespay/issues/4)（CR履歴） / [Issue #14](https://github.com/fespay-team/fespay/issues/14) / [Issue #28](https://github.com/fespay-team/fespay/issues/28) | [認証画面基盤の部分検証](auth-ui-foundation.md)（統合ブラウザーで入力/エラー/狭幅/文字拡大を確認。実機・QR等の全条件未完了） / [U01本人セッション表示の部分検証](reports/2026-12-08-my-session-ui.md) / [M06商品閲覧の部分検証](reports/2026-12-15-management-products-fixture.md) |
 | AT-069 | OPS-01/LED-06 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
 | AT-070 | REL-01/03 | 未実施 | natuki53 | [Issue #14](https://github.com/fespay-team/fespay/issues/14) | — |
