@@ -27,6 +27,10 @@ WindowsではDocker DesktopをLinuxコンテナーで起動し、PowerShellで�
 
 URLは `https://localhost:8443`。APIも同じoriginの `/v1/*`、状態確認は `/health/live` と `/health/ready`。FE/APIのソース変更はコンテナーへ反映する。依存やDockerfileを変更した場合は `local up` を再実行してbuildする。
 
+### メール登録の規約URL
+
+対象環境の `.env.docker.local` または `.env.docker.staging` に `VITE_REGISTRATION_TERMS_URL` を設定した場合は、対象環境で再度 `up` を実行する。開発用のWebには起動時、配信用のWebにはビルド時に渡す。値は公開されるため、秘密情報を含めない。登録画面の接続は後続の変更で行う。
+
 ### ローカルHTTPSの信頼
 
 `certificate` は `.tmp/fespay-local-root.crt` にそのPCの公開CA証明書を取り出す。初回は利用者自身が以下で確認・登録し、ブラウザーを再起動する。

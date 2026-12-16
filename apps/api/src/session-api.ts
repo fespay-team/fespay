@@ -12,6 +12,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Config } from './config.js';
 import type { createAuth } from './auth.js';
 import { ApiError, readJson } from './http-input.js';
+import { clientRevisions } from './client-policy.js';
 import { createEmailRegistration } from './email-registration.js';
 import { requestMail, consumeMail } from './email-actions.js';
 import {
@@ -324,12 +325,7 @@ export function createSessionApi(
   };
 
   function response(data: unknown, cookies: string[] = [], status = 200) {
-    const headers = new Headers({
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-      'X-FesPay-Contract-Revision': '1',
-      'X-FesPay-Min-Write-Revision': '1',
-    });
+    const headers = new Headers({ 'Content-Type': 'application/json' });
     for (const value of cookies) headers.append('Set-Cookie', value);
     return new Response(JSON.stringify(data), { status, headers });
   }
@@ -355,8 +351,7 @@ export function createSessionApi(
         ...(failure instanceof EventCommandError && { current_state_or_query: failure.resource }),
         ...(failure.code === 'CLIENT_UPDATE_REQUIRED' && {
           update_hint: {
-            minimum_write_revision: 1,
-            current_revision: 1,
+            ...clientRevisions,
             policy_path: '/v1/client-policy',
           },
         }),
@@ -366,9 +361,6 @@ export function createSessionApi(
         headers: {
           ...(failure instanceof RateLimit && { 'Retry-After': String(failure.seconds) }),
           'Content-Type': 'application/json',
-          'Cache-Control': 'no-store',
-          'X-FesPay-Contract-Revision': '1',
-          'X-FesPay-Min-Write-Revision': '1',
         },
       },
     );
@@ -376,9 +368,6 @@ export function createSessionApi(
   router.use('/v1/*', async (c, next) => {
     requestIds.set(c.req.raw, randomUUID());
     await next();
-    c.header('Cache-Control', 'no-store');
-    c.header('X-FesPay-Contract-Revision', '1');
-    c.header('X-FesPay-Min-Write-Revision', '1');
   });
   const withEventSession: EventSession = async (c, write, action, status) => {
     const headers = c.req.raw.headers;
@@ -605,7 +594,7 @@ export function createSessionApi(
       !validCsrf(codec, request.headers.get('X-CSRF-Token'), 'preauth:' + preauth, now)
     )
       throw new ApiError('CSRF_INVALID', 403);
-    if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+    if (current && revision < clientRevisions.minimum_write_revision) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
     if (await retiredPreauth(preauth!)) throw new ApiError('CSRF_INVALID', 403);
     return preauth!;
   }
@@ -635,7 +624,7 @@ export function createSessionApi(
     const revision = checkWriteHeaders(c.req.raw.headers);
     const result = await withActor(c.req.raw.headers, async (db, actor) => {
       checkActorCsrf(c.req.raw.headers, actor);
-      if (current && revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+      if (current && revision < clientRevisions.minimum_write_revision) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
       if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
       const data = await action(db, actor, body);
       if (data instanceof ApiError) return data; // Commit failed-proof counters before sending the rejection.
