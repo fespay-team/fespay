@@ -15,6 +15,7 @@
 | [M04の429待機中の復帰と手動再送](reports/2026-12-07-management-charge-retry-recovery.md) | 準備IDなしの429要求を保持したまま復帰するケースの追加確認。UNKNOWNの限界・固定本文・待機・現在資格を維持。正式ATは未実施 |
 | [M04の最新main統合と全件再検証](reports/2026-12-08-management-charge-final-integration.md) | #62～#65を保持した通常merge、管理485件・API単体10件・実Chrome全24ケース。認証/M04双方の証跡と正式ATの記録を維持 |
 | [M04受付・チャージの残課題7件](reports/2026-12-09-management-charge-issue70.md) | #70の修正前後の比較。来場者別の現金事実、QRの世代、元キーでの送信・照会、成立後とM02障害の復帰、Chrome再読込 |
+| [M06商品・在庫fixture最終レビュー](reports/2026-12-16-management-products-final-review.md) | PR #82。結果ID照合・予約解放保護、管理551件・認証96件・API単体11件・M06 Chrome12群・M04 Chrome30件。正式ATは未実施 |
 
 公開メール登録の試験は、隔離PostgreSQLと固定版Better Authを使います。2026-12-07のローカル実行では、同一メールの並行登録、コミット直後にHTTP接続を切った後の再送、Outboxへの書込み失敗による全件ロールバックを確認しました。既存Google認証手段・旧プロフィールとの衝突、旧形式のパスワードでのログイン、Origin・CSRF・規約版・パスワード境界も対象です。ACC-06のローカル計測では、macOS arm64・Node.js 24.7.0で1回ウォームアップ後に各10回直列実行し、中央値はハッシュ生成44.5ms、照合45.2msでした。[登録手順](../operations/development.md#公開メール登録13)・[試験コード](../../apps/api/test/session-api.test.ts)
 

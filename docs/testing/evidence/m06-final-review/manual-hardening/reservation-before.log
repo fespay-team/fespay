@@ -1,0 +1,160 @@
+TAP version 13
+# Subtest: reservation-release-integrity: updateProduct rejects aggregate
+not ok 1 - reservation-release-integrity: updateProduct rejects aggregate
+  ---
+  duration_ms: 24.4504
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: reservation-release-integrity: updateProduct rejects missing
+not ok 2 - reservation-release-integrity: updateProduct rejects missing
+  ---
+  duration_ms: 9.7122
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: reservation-release-integrity: updateProduct rejects partial
+not ok 3 - reservation-release-integrity: updateProduct rejects partial
+  ---
+  duration_ms: 6.2268
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: reservation-release-integrity: archiveProduct rejects aggregate
+not ok 4 - reservation-release-integrity: archiveProduct rejects aggregate
+  ---
+  duration_ms: 7.608
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: reservation-release-integrity: archiveProduct rejects missing
+not ok 5 - reservation-release-integrity: archiveProduct rejects missing
+  ---
+  duration_ms: 6.7486
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: reservation-release-integrity: archiveProduct rejects partial
+not ok 6 - reservation-release-integrity: archiveProduct rejects partial
+  ---
+  duration_ms: 3.8441
+  type: 'test'
+  location: '[repo]\\apps\\web\\src\\features\\management\\tests\\productCommands.test.ts:1:21663'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+
+    + 'SUCCEEDED'
+    - 'REJECTED'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'REJECTED'
+  actual: 'SUCCEEDED'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> ([repo]\apps\web\src\features\management\tests\productCommands.test.ts:506:14)
+    async Test.run (node:internal/test_runner/test:1409:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: reservation-release-integrity: valid totals preserve unrelated reservations
+ok 7 - reservation-release-integrity: valid totals preserve unrelated reservations
+  ---
+  duration_ms: 5.5072
+  type: 'test'
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 1
+# fail 6
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 545.2794

@@ -1,0 +1,28 @@
+{
+  "browser": "Chrome/159.0.8154.58",
+  "evidence": [
+    "主催者の商品詳細と独立した在庫応答",
+    "ページング・空検索・対象外と0・320px/200%・キーボード",
+    "期限切れカーソルから検索条件を保って先頭へ復帰",
+    "遅延検索・詳細の店舗切替・担当者切替・在庫専任案内",
+    "イベント運営・商品専任・会計専任・権限失効",
+    "読取エラー・通信断・店舗とシナリオをまたぐRetry-After",
+    "M04現金受領中のナビ・セレクタロック、元記録保持、確定後のM06復帰",
+    "202後の再読込と元キー照会、30桁価格の作成1回",
+    "2タブの商品編集、通知後の正本再取得と旧商品版・最新値の比較",
+    "入荷・廃棄・目標数訂正の正本照会と予約数未満の送信前拒否",
+    "タイムアウト後の429と明示した同キー・同本文再試行、アーカイブ後の編集制限",
+    "CLIENT_UPDATE_REQUIRED後の新規書込み停止と画面版切替後の同キー・同本文の明示再開"
+  ],
+  "apiRequests": 0,
+  "exceptions": 0,
+  "consoleErrors": 0,
+  "writeChecks": {
+    "confirmedWrites": 10,
+    "observedWrites": 10,
+    "autoResends": 0,
+    "sameRetryKeyAndDigest": true,
+    "creationRecovered": true,
+    "oldClientRecoveredSameKeyAndDigest": true
+  }
+}

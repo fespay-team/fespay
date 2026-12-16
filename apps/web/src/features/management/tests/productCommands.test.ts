@@ -363,3 +363,226 @@ test('stock boundaries include maximum and reservation floor; product and invent
   assert.equal(stock.available, 0);
   assert.equal(data.products[0].status, 'ON_SALE');
 });
+
+
+for (const operation of ['updateProduct', 'archiveProduct'] as const) {
+  for (const corruption of ['missing', 'different'] as const) {
+    test(`receipt-target-integrity: ${operation} rejects ${corruption} resource`, async () => {
+      const f = harness();
+      const command: Command = operation === 'updateProduct'
+        ? {
+            operation,
+            id: seed.product_id,
+            body: {
+              ...fields,
+              status: 'ON_SALE',
+              reason: 'receipt verification',
+              expected_version: seed.version,
+            },
+          }
+        : {
+            operation,
+            id: seed.product_id,
+            body: {
+              reason: 'receipt verification',
+              expected_version: seed.version,
+            },
+          };
+
+      await f.workspace.start(f.source, command);
+      const ticket = f.workspace.ticket(f.context)!;
+      assert.equal(f.workspace.inspect(f.source, ticket).status, 'SUCCEEDED');
+
+      const original = f.raw()!;
+      const data = f.db();
+      const receiptKey = JSON.stringify([
+        ticket.actor, ticket.event, ticket.operation, ticket.key,
+      ]);
+
+      if (corruption === 'missing') {
+        delete data.receipts[receiptKey].resource;
+      } else {
+        const other = seedCatalog().products.find(p =>
+          p.shop_id === seed.shop_id &&
+          p.event_id === seed.event_id &&
+          p.product_id !== seed.product_id
+        )!;
+        data.receipts[receiptKey].resource = other.product_id;
+      }
+
+      f.setRaw(JSON.stringify(data));
+
+      assert.throws(() => f.workspace.inspect(f.source, ticket));
+      await assert.rejects(f.workspace.finish(f.source, ticket));
+      assert.equal(f.workspace.ticket(f.context)?.key, ticket.key);
+      assert.equal(f.workspace.ticket(f.context)?.digest, ticket.digest);
+      assert.equal(f.db().writes, 1);
+
+      f.setRaw(original);
+      assert.equal(f.workspace.inspect(f.source, ticket).status, 'SUCCEEDED');
+      await f.workspace.finish(f.source, ticket);
+      assert.equal(f.workspace.ticket(f.context), undefined);
+      assert.equal(f.db().writes, 1);
+    });
+  }
+}
+
+
+for (const operation of ['updateProduct', 'archiveProduct'] as const) {
+  for (const corruption of ['aggregate', 'missing', 'partial'] as const) {
+    test(`reservation-release-integrity: ${operation} rejects ${corruption}`, async () => {
+      const f = harness();
+      const data = seedCatalog();
+
+      const reservation = data.reservations.find(row =>
+        row.status === 'ACTIVE' &&
+        row.lines.some(line => line.product_id === seed.product_id)
+      )!;
+
+      const targetLine = reservation.lines.find(line =>
+        line.product_id === seed.product_id
+      )!;
+
+      const siblingLine = reservation.lines.find(line =>
+        line.product_id !== seed.product_id
+      )!;
+
+      if (corruption === 'aggregate') {
+        targetLine.quantity = 2;
+
+        data.reservations.push({
+          ...reservation,
+          payment_request_id: 'qa-extra-reservation',
+          lines: [
+            { product_id: seed.product_id, quantity: 1 },
+            { product_id: siblingLine.product_id, quantity: 1 },
+          ],
+        });
+      } else if (corruption === 'missing') {
+        data.reservations = data.reservations.filter(row =>
+          row.payment_request_id !== reservation.payment_request_id
+        );
+      } else {
+        targetLine.quantity = 1;
+      }
+
+      f.setRaw(JSON.stringify({
+        catalog: data,
+        tickets: {},
+        receipts: {},
+        writes: 0,
+        waits: {},
+        readWaits: {},
+        clientUpdateRequired: {},
+      }));
+
+      const before = structuredClone(f.db().catalog);
+
+      const command: Command = operation === 'updateProduct'
+        ? {
+            operation,
+            id: seed.product_id,
+            body: {
+              ...fields,
+              status: 'STOPPED',
+              reason: 'reservation integrity',
+              expected_version: seed.version,
+            },
+          }
+        : {
+            operation,
+            id: seed.product_id,
+            body: {
+              reason: 'reservation integrity',
+              expected_version: seed.version,
+            },
+          };
+
+      await f.workspace.start(f.source, command);
+
+      const ticket = f.workspace.ticket(f.context)!;
+      const result = f.workspace.inspect(f.source, ticket);
+
+      assert.equal(result.status, 'REJECTED');
+      assert.equal(result.code, 'INVALID_STATE');
+      assert.deepEqual(f.db().catalog, before);
+      assert.equal(f.db().writes, 1);
+
+      await f.workspace.finish(f.source, ticket);
+      assert.deepEqual(f.db().catalog, before);
+      assert.equal(f.db().writes, 1);
+    });
+  }
+}
+
+test('reservation-release-integrity: valid totals preserve unrelated reservations', async () => {
+  const f = harness();
+  const data = seedCatalog();
+
+  const reservation = data.reservations.find(row =>
+    row.lines.some(line => line.product_id === seed.product_id)
+  )!;
+
+  const sibling = reservation.lines.find(line =>
+    line.product_id !== seed.product_id
+  )!.product_id;
+
+  reservation.lines = [
+    { product_id: seed.product_id, quantity: 1 },
+    { product_id: sibling, quantity: 1 },
+  ];
+
+  data.reservations.push({
+    ...reservation,
+    payment_request_id: 'qa-second-reservation',
+    lines: [
+      { product_id: seed.product_id, quantity: 2 },
+      { product_id: sibling, quantity: 1 },
+    ],
+  }, {
+    ...reservation,
+    payment_request_id: 'qa-unrelated-reservation',
+    lines: [{ product_id: sibling, quantity: 1 }],
+  });
+
+  f.setRaw(JSON.stringify({
+    catalog: data,
+    tickets: {},
+    receipts: {},
+    writes: 0,
+    waits: {},
+    readWaits: {},
+    clientUpdateRequired: {},
+  }));
+
+  await f.workspace.start(f.source, {
+    operation: 'archiveProduct',
+    id: seed.product_id,
+    body: {
+      reason: 'valid reservation totals',
+      expected_version: seed.version,
+    },
+  });
+
+  const ticket = f.workspace.ticket(f.context)!;
+  assert.equal(f.workspace.inspect(f.source, ticket).status, 'SUCCEEDED');
+
+  const after = f.db().catalog;
+
+  assert.equal(after.stocks[seed.product_id].reserved, 0);
+  assert.equal(after.stocks[sibling].reserved, 1);
+  assert.equal(after.stocks[sibling].version, '15');
+  assert.equal(after.stocks[sibling].available, after.stocks[sibling].on_hand - 1);
+
+  assert.equal(after.reservations.find(
+    (row: { payment_request_id: string }) =>
+      row.payment_request_id === 'qa-second-reservation'
+  ).status, 'CANCELLED');
+
+  assert.equal(after.reservations.find(
+    (row: { payment_request_id: string }) =>
+      row.payment_request_id === 'qa-unrelated-reservation'
+  ).status, 'ACTIVE');
+
+  assert.equal(f.db().writes, 1);
+});

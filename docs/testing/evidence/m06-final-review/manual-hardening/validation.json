@@ -1,0 +1,9 @@
+﻿{
+    "management":  0,
+    "auth":  0,
+    "api":  0,
+    "typecheck":  0,
+    "build":  0,
+    "fixture-isolation":  0,
+    "diff-check":  0
+}

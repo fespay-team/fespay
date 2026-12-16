@@ -78,6 +78,14 @@ function releaseProductReservations(data: CatalogData, product: Product, now: st
       refuse('INVALID_STATE', '予約記録と在庫の正本が一致しません。');
     release.set(line.product_id, (release.get(line.product_id) ?? 0) + line.quantity);
   }
+  for (const [id, quantity] of release) {
+    const stock = data.stocks[id];
+    if (!Number.isSafeInteger(quantity) || quantity > stock.reserved)
+      refuse('INVALID_STATE', '予約解放の合計が予約済み数量と一致しません。');
+  }
+  const targetStock = data.stocks[product.product_id];
+  if (targetStock && (release.get(product.product_id) ?? 0) !== targetStock.reserved)
+    refuse('INVALID_STATE', '対象商品の予約記録が不足しています。');
   for (const reservation of ending) reservation.status = 'CANCELLED';
   for (const [id, quantity] of release) {
     const stock = data.stocks[id];
@@ -86,11 +94,7 @@ function releaseProductReservations(data: CatalogData, product: Product, now: st
     const sibling = data.products.find(row => row.product_id === id && row.event_id === product.event_id && row.shop_id === product.shop_id);
     if (sibling) sibling.available_quantity = stock.available;
   }
-  if (!ending.length) {
-    const stock = data.stocks[product.product_id];
-    if (stock?.reserved) Object.assign(stock, { reserved: 0, available: stock.on_hand, version: advance(stock.version), checked_at: now });
-    product.available_quantity = stock?.available ?? null;
-  }
+
 }
 // Mutations occur on a transaction-local copy. A rejection discards that copy.
 export function applyCommand(data: CatalogData, shop: Shop, command: Command, now: string): string {

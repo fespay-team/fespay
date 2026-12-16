@@ -254,6 +254,11 @@ export function createProductWorkspace(runtime: Runtime) {
     if (receipt.code) return { status: 'REJECTED' as const, code: receipt.code, message: receipt.message,
       product: productAccess(c.authority, t.event, t.shop).catalog ? product : undefined,
       stock: t.product && productAccess(c.authority, t.event, t.shop).stock ? db.catalog.stocks[t.product] : undefined };
+    if (!receipt.resource ||
+        ((t.operation === 'updateProduct' || t.operation === 'archiveProduct') &&
+          receipt.resource !== t.product)) {
+      throw new Error('保存済みの結果と元の対象商品が一致しません。復旧記録を保持しています。');
+    }
     if (!product) throw new Error('商品正本の対象を確認できません。');
     if (t.operation === 'createInventoryMove') {
       const move = db.catalog.moves[receipt.resource!];

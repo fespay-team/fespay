@@ -1,0 +1,196 @@
+TAP version 13
+# Subtest: create, edit exact price and independent versions, stop releases reservations, archive cannot revive
+ok 1 - create, edit exact price and independent versions, stop releases reservations, archive cannot revive
+  ---
+  duration_ms: 3.9673
+  type: 'test'
+  ...
+# Subtest: stock protection, correction target, exact move quantity, version conflict and release conditions
+ok 2 - stock protection, correction target, exact move quantity, version conflict and release conditions
+  ---
+  duration_ms: 0.7905
+  type: 'test'
+  ...
+# Subtest: reject invalid price 0
+ok 3 - reject invalid price 0
+  ---
+  duration_ms: 0.1832
+  type: 'test'
+  ...
+# Subtest: reject invalid price 01
+ok 4 - reject invalid price 01
+  ---
+  duration_ms: 0.0866
+  type: 'test'
+  ...
+# Subtest: reject invalid price 1.2
+ok 5 - reject invalid price 1.2
+  ---
+  duration_ms: 0.1035
+  type: 'test'
+  ...
+# Subtest: reject invalid price 1e2
+ok 6 - reject invalid price 1e2
+  ---
+  duration_ms: 0.0973
+  type: 'test'
+  ...
+# Subtest: reject invalid price 1111111111111111111111111111111
+ok 7 - reject invalid price 1111111111111111111111111111111
+  ---
+  duration_ms: 0.0944
+  type: 'test'
+  ...
+# Subtest: reject unknown runtime sale states and inventory move kinds
+ok 8 - reject unknown runtime sale states and inventory move kinds
+  ---
+  duration_ms: 0.4016
+  type: 'test'
+  ...
+# Subtest: reject missing reason, zero ADD and out-of-range correction
+ok 9 - reject missing reason, zero ADD and out-of-range correction
+  ---
+  duration_ms: 0.3817
+  type: 'test'
+  ...
+# Subtest: two tabs, one unresolved command; reload and reconnect only query; current grants required for results
+ok 10 - two tabs, one unresolved command; reload and reconnect only query; current grants required for results
+  ---
+  duration_ms: 23.8018
+  type: 'test'
+  ...
+# Subtest: 202 and lost response recover the original key with one write
+ok 11 - 202 and lost response recover the original key with one write
+  ---
+  duration_ms: 8.8719
+  type: 'test'
+  ...
+# Subtest: late 429 preserves original digest and key across tabs; UNKNOWN alone never authorizes resend
+ok 12 - late 429 preserves original digest and key across tabs; UNKNOWN alone never authorizes resend
+  ---
+  duration_ms: 10.1973
+  type: 'test'
+  ...
+# Subtest: current M04 lock, shop and operation grant gate sends independently of reading
+ok 13 - current M04 lock, shop and operation grant gate sends independently of reading
+  ---
+  duration_ms: 7.0176
+  type: 'test'
+  ...
+# Subtest: revision rejection and conflict remain queryable without writing again
+ok 14 - revision rejection and conflict remain queryable without writing again
+  ---
+  duration_ms: 14.699
+  type: 'test'
+  ...
+# Subtest: CLIENT_UPDATE_REQUIRED is nonterminal, gates every shop, and only explicit current-policy replay reuses its key
+ok 15 - CLIENT_UPDATE_REQUIRED is nonterminal, gates every shop, and only explicit current-policy replay reuses its key
+  ---
+  duration_ms: 8.3324
+  type: 'test'
+  ...
+# Subtest: a read 429 arriving while an explicit retry waits for the send lock preserves key, body and zero writes
+ok 16 - a read 429 arriving while an explicit retry waits for the send lock preserves key, body and zero writes
+  ---
+  duration_ms: 5.517
+  type: 'test'
+  ...
+# Subtest: read Retry-After is shared across tabs/reloads, scopes, connection changes, and later shorter waits
+ok 17 - read Retry-After is shared across tabs/reloads, scopes, connection changes, and later shorter waits
+  ---
+  duration_ms: 1.4678
+  type: 'test'
+  ...
+# Subtest: malformed tickets, mismatched receipt digests and stale keys fail closed without deleting recovery state
+ok 18 - malformed tickets, mismatched receipt digests and stale keys fail closed without deleting recovery state
+  ---
+  duration_ms: 6.4822
+  type: 'test'
+  ...
+# Subtest: current authority is checked again after lock wait; stale finish cannot remove a newer request
+ok 19 - current authority is checked again after lock wait; stale finish cannot remove a newer request
+  ---
+  duration_ms: 6.0393
+  type: 'test'
+  ...
+# Subtest: a read 429 is durably applied to other fixture instances and recovered only after its full wait
+ok 20 - a read 429 is durably applied to other fixture instances and recovered only after its full wait
+  ---
+  duration_ms: 22.218
+  type: 'test'
+  ...
+# Subtest: create rechecks a new read-side 429 inside the final send lock
+ok 21 - create rechecks a new read-side 429 inside the final send lock
+  ---
+  duration_ms: 6.4202
+  type: 'test'
+  ...
+# Subtest: edit rechecks a new read-side 429 inside the final send lock
+ok 22 - edit rechecks a new read-side 429 inside the final send lock
+  ---
+  duration_ms: 1.9882
+  type: 'test'
+  ...
+# Subtest: archive rechecks a new read-side 429 inside the final send lock
+ok 23 - archive rechecks a new read-side 429 inside the final send lock
+  ---
+  duration_ms: 1.7965
+  type: 'test'
+  ...
+# Subtest: inventory rechecks a new read-side 429 inside the final send lock
+ok 24 - inventory rechecks a new read-side 429 inside the final send lock
+  ---
+  duration_ms: 2.0118
+  type: 'test'
+  ...
+# Subtest: late reply cannot replace another resolved action; captured inputs survive subsequent edits
+ok 25 - late reply cannot replace another resolved action; captured inputs survive subsequent edits
+  ---
+  duration_ms: 4.4167
+  type: 'test'
+  ...
+# Subtest: two manual retries claim a single dispatch; revocation and offline leave the original refusal intact
+ok 26 - two manual retries claim a single dispatch; revocation and offline leave the original refusal intact
+  ---
+  duration_ms: 7.6083
+  type: 'test'
+  ...
+# Subtest: stock boundaries include maximum and reservation floor; product and inventory versions are independent
+ok 27 - stock boundaries include maximum and reservation floor; product and inventory versions are independent
+  ---
+  duration_ms: 0.8651
+  type: 'test'
+  ...
+# Subtest: receipt-target-integrity: updateProduct rejects missing resource
+ok 28 - receipt-target-integrity: updateProduct rejects missing resource
+  ---
+  duration_ms: 6.7213
+  type: 'test'
+  ...
+# Subtest: receipt-target-integrity: updateProduct rejects different resource
+ok 29 - receipt-target-integrity: updateProduct rejects different resource
+  ---
+  duration_ms: 8.8916
+  type: 'test'
+  ...
+# Subtest: receipt-target-integrity: archiveProduct rejects missing resource
+ok 30 - receipt-target-integrity: archiveProduct rejects missing resource
+  ---
+  duration_ms: 5.2419
+  type: 'test'
+  ...
+# Subtest: receipt-target-integrity: archiveProduct rejects different resource
+ok 31 - receipt-target-integrity: archiveProduct rejects different resource
+  ---
+  duration_ms: 6.8101
+  type: 'test'
+  ...
+1..31
+# tests 31
+# suites 0
+# pass 31
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 471.3252
