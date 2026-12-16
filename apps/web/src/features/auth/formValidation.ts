@@ -2,7 +2,15 @@ export type AuthFormMode = 'login' | 'register';
 export type AuthFormValues = { displayName: string; email: string; password: string };
 export type AuthFormErrors = Partial<Record<keyof AuthFormValues, string>>;
 
+const minPasswordLength = 15;
+const maxPasswordLength = 128;
+const passwordLengthRule = `${minPasswordLength}〜${maxPasswordLength}文字で入力してください。`;
 export const registrationPasswordAdvice = 'よく使われるパスワードや同じ文字の繰り返しは使えません。';
+
+export function passwordHint(mode: AuthFormMode) {
+  const hint = passwordLengthRule + '前後の空白も文字数に含まれます。';
+  return mode === 'register' ? hint + registrationPasswordAdvice : hint;
+}
 
 // Match the API's z.email() for new input. Existing account data is read separately.
 const emailPattern = /^(?:[a-z0-9_'+-]+\.)*[a-z0-9_'+-]*[a-z0-9_+-]@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i;
@@ -32,6 +40,10 @@ export function validateAuthForm(
 
   const passwordLength = Array.from(values.password).length;
   if (passwordLength === 0) errors.password = 'パスワードを入力してください。';
-  else if (passwordLength < 15 || passwordLength > 128) errors.password = 'パスワードは15〜128文字で入力してください。';
+  else if (passwordLength < minPasswordLength || passwordLength > maxPasswordLength) {
+    errors.password = 'パスワードは' + passwordLengthRule;
+  } else if (mode === 'register' && /^(.)\1+$/su.test(values.password)) {
+    errors.password = '同じ文字の繰り返しは使えません。異なる文字を組み合わせてください。';
+  }
   return errors;
 }

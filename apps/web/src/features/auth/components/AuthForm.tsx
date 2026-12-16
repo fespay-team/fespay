@@ -1,14 +1,16 @@
 import { useId } from 'react';
+import { passwordHint } from '../formValidation';
 import { useAuthForm, type AuthFormProps } from '../useAuthForm';
 import { AuthField } from './AuthField';
 import { AuthNotice } from './AuthNotice';
 import { GoogleButton } from './GoogleButton';
 import { PasswordField } from './PasswordField';
+import { RegistrationTerms } from './RegistrationTerms';
 
 export function AuthForm(props: AuthFormProps) {
   const id = useId();
-  const { actionsDisabled, draft } = props;
-  const { errors, notice, change, submit, setNotice } = useAuthForm(props);
+  const { actionsDisabled, draft, registration } = props;
+  const { errors, notice, change, submit, setNotice, clearConsentError } = useAuthForm(props);
   const isLogin = draft.mode === 'login';
 
   return (
@@ -30,7 +32,7 @@ export function AuthForm(props: AuthFormProps) {
         <PasswordField
           id={`${id}-password`} name="password" label="パスワード" required
           autoComplete={isLogin ? 'current-password' : 'new-password'}
-          hint="15〜128文字で入力してください。前後の空白も文字数に含まれます。"
+          hint={passwordHint(draft.mode)}
           error={errors.password}
           onChange={event => change('password', event.target.value)}
         />
@@ -44,11 +46,12 @@ export function AuthForm(props: AuthFormProps) {
             パスワードを忘れた方
           </button>
         )}
+        {registration && <RegistrationTerms registration={registration} error={errors.accepted} onChange={clearConsentError} />}
         {Object.values(errors).some(Boolean) && (
           <AuthNotice kind="error" title="入力内容を確認してください。">各項目の案内に沿って修正してください。</AuthNotice>
         )}
         {notice && <AuthNotice title={notice} />}
-        <button className="auth-button" type="submit" disabled={actionsDisabled}>
+        <button className="auth-button" type="submit" disabled={actionsDisabled || (registration && registration.policy !== 'available')}>
           {isLogin ? 'ログイン' : '新規登録'}
         </button>
         <div className="auth-divider"><span>または</span></div>

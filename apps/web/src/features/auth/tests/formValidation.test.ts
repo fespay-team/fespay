@@ -22,6 +22,14 @@ test('leading/trailing spaces and decomposed Unicode passwords are neither trimm
   }
 });
 
+test('registration rejects a single repeated character without changing login rules', () => {
+  for (const character of [' ', 'x', '🎆']) {
+    const input = values({ password: character.repeat(15) });
+    assert.match(validateAuthForm('register', input).password!, /同じ文字/);
+    assert.equal(validateAuthForm('login', input).password, undefined);
+  }
+});
+
 test('email entry rejects invalid dots and top-level domains before a POST', () => {
   for (const email of ['.a@example.test', 'a.@example.test', 'a..b@example.test', 'a@example.x', 'a@example.12']) {
     assert.ok(emailError(email));
