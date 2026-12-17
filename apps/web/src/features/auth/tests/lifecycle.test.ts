@@ -96,6 +96,23 @@ test('passive events discard an anonymous context without touching a possibly ch
   }
 });
 
+test('history navigation hides an anonymous form even after visibility already went stale', async t => {
+  const f = openPage(t, 'ANONYMOUS');
+  await afterRequests();
+  f.page.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale', checkingAnonymous: true });
+  f.windowEvents.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  f.windowEvents.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  assert.equal(f.requests(), 1);
+
+  await f.controller.refresh();
+  f.windowEvents.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  assert.deepEqual(f.controller.getSnapshot(), { status: 'stale' });
+  assert.equal(f.requests(), 2);
+});
+
 test('context expiry aborts an in-flight session read without another GET', async t => {
   let signal: AbortSignal | undefined;
   let finish!: () => void;

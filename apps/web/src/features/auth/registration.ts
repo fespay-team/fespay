@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { clientRevision, readJsonResponse } from './authHttp';
 import { authIssue, AuthRequestError, rateLimitIssue } from './authIssues';
 import type { AuthIssue, EmailAction } from './contracts';
 import { hasOnlyKeys } from './responseChecks';
 import { isUtc } from './utcTime';
 
+export interface TermsEdition {
+  version: string;
+  sha256: string;
+}
+
 export interface Registration {
   termsUrl: string;
+  verifiedTerms: RefObject<TermsEdition | undefined>;
   rejectedVersion?: string;
   policy: 'checking' | 'available' | 'outdated' | { issue: AuthIssue; retry: () => Promise<void> };
   submit: (input: Extract<EmailAction, { kind: 'register' }>) => Promise<void>;

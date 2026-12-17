@@ -1,8 +1,9 @@
+import { useRef } from 'react';
 import { createAuthAdapter } from './api';
 import type { AuthAdapter } from './contracts';
 import { formViewFor } from './formRecovery';
 import { useAuth } from './useAuth';
-import { termsLink, useRegistrationPolicy } from './registration';
+import { termsLink, useRegistrationPolicy, type TermsEdition } from './registration';
 import { AccountForms } from './AccountForms';
 import { AuthLayout } from './components/AuthLayout';
 import { AuthStatus } from './components/AuthStatus';
@@ -21,7 +22,9 @@ interface Props {
 }
 
 export function AuthApp({ adapter = liveAdapter, termsUrl, verification, resend }: Props) {
-  const { state, refresh, login, submitEmail, rejectedTermsVersion } = useAuth(adapter);
+  const { state, draftKey, refresh, login, submitEmail, rejectedTermsVersion } = useAuth(adapter, verification?.clear);
+  // Changing forms must reset consent, but never allow an older or replaced edition.
+  const verifiedTerms = useRef<TermsEdition | undefined>(undefined);
   const url = termsLink(termsUrl);
   const policy = useRegistrationPolicy(
     Boolean(url && adapter.submitEmail && !verification && !resend),
@@ -42,14 +45,15 @@ export function AuthApp({ adapter = liveAdapter, termsUrl, verification, resend 
     if (view === 'discard') return null;
     const recheck = state.status === 'stale' ? refresh : undefined;
     if (resend && adapter.submitEmail) {
-      return <ResendEmail view={view} recheck={recheck} resend={email => void submitEmail({ kind: 'resend', email })} />;
+      return <ResendEmail key={draftKey} view={view} recheck={recheck} resend={email => void submitEmail({ kind: 'resend', email })} />;
     }
     return (
       <AccountForms
+        key={draftKey}
         view={view}
         onLogin={adapter.loginEmail ? login : undefined}
         registration={url && adapter.submitEmail ? {
-          termsUrl: url, policy, submit: submitEmail, rejectedVersion: rejectedTermsVersion,
+          termsUrl: url, verifiedTerms, policy, submit: submitEmail, rejectedVersion: rejectedTermsVersion,
         } : undefined}
         recheck={recheck}
         loginRequired={state.status === 'ready' && !state.session && state.loginRequired}

@@ -59,7 +59,7 @@ test('password rules match the operation before the first submission', () => {
     const html = renderToStaticMarkup(createElement(AuthForm, {
       draft: { mode, displayName: '', email: '' }, setDraft() {}, actionsDisabled: false,
       onLogin: async () => {},
-      registration: mode === 'register' ? { termsUrl: '/terms', policy: 'available', submit: async () => {} } : undefined,
+      registration: mode === 'register' ? { termsUrl: '/terms/registration/1', verifiedTerms: { current: undefined }, policy: 'available', submit: async () => {} } : undefined,
     }));
     assert.match(html, /15〜128文字.*前後の空白/);
     if (mode === 'register') {
@@ -74,7 +74,7 @@ test('password rules match the operation before the first submission', () => {
 
 test('outdated policy explains how to return to registration before a POST', () => {
   const html = renderToStaticMarkup(createElement(RegistrationTerms, {
-    registration: { termsUrl: '/terms/registration/1', policy: 'outdated', submit: async () => {} }, onChange() {},
+    registration: { termsUrl: '/terms/registration/1', verifiedTerms: { current: undefined }, policy: 'outdated', submit: async () => {} }, onChange() {},
     terms: { state: { status: 'loading' }, retry: () => undefined, confirm: () => undefined },
   }));
   assert.match(html, /入力内容が消えます。ログイン画面で「新規登録」/);

@@ -2,16 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { readJsonResponse } from './authHttp';
 import { hasOnlyKeys } from './responseChecks';
 import { isTermsVersion, termsBase, termsLink } from './termsPath';
-import type { Registration } from './registration';
+import type { Registration, TermsEdition } from './registration';
 
-export interface TermsPage {
-  version: string;
+export interface TermsPage extends TermsEdition {
   url: string;
-  sha256: string;
   paragraphs: { heading: boolean; text: string }[];
 }
-
-type TermsEdition = Pick<TermsPage, 'version' | 'sha256'>;
 
 // A missing page can return the application's HTML with status 200.
 export async function fetchTerms(
@@ -61,14 +57,15 @@ function readPage({ html, ...info }: Awaited<ReturnType<typeof fetchTerms>>): Te
   return { ...info, paragraphs };
 }
 
-// Reconnecting also triggers a new client policy check. A pending submission
-// must not continue using the permission captured before that check.
+// A visible tab can regain focus without a visibility change. Cancel the pending
+// submission whenever the client policy must be checked again.
 export function observeTermsConfirmation(
   cancel: () => void, signal: AbortSignal, page: EventTarget = document, events: EventTarget = window,
 ) {
   page.addEventListener('visibilitychange', cancel, { signal });
   events.addEventListener('pagehide', cancel, { signal });
   events.addEventListener('online', cancel, { signal });
+  events.addEventListener('focus', cancel, { signal });
 }
 
 type TermsState = { status: 'loading' | 'unavailable' }
@@ -77,13 +74,12 @@ type TermsState = { status: 'loading' | 'unavailable' }
 export function useRegistrationTerms(registration?: Registration) {
   const [state, setState] = useState<TermsState>({ status: 'loading' });
   const request = useRef<AbortController | null>(null);
-  // Retain the last verified edition across failures, even when the page is no longer shown.
-  const displayed = useRef<TermsEdition | undefined>(undefined);
+  const displayed = registration?.verifiedTerms;
   const url = registration?.termsUrl;
   const rejected = registration?.rejectedVersion;
 
   async function load(previous?: TermsPage) {
-    if (!url || request.current) return;
+    if (!url || !displayed || request.current) return;
     const current = new AbortController();
     request.current = current;
     function cancelSubmission() {
@@ -117,7 +113,7 @@ export function useRegistrationTerms(registration?: Registration) {
       request.current?.abort();
       request.current = null;
     };
-  }, [url, rejected]);
+  }, [url, rejected, displayed]);
 
   return {
     state, retry: () => void load(),

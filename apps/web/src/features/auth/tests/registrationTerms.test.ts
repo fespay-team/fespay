@@ -72,10 +72,10 @@ test('retries cannot roll back a displayed edition or silently replace its text'
   assert.deepEqual(pages, [termsBase + '2', termsBase + '3']);
 });
 
-test('tab changes and reconnection cancel confirmation once and release the listeners', () => {
+test('focus, tab changes and reconnection each cancel confirmation once', () => {
   const page = new EventTarget();
   const events = new EventTarget();
-  for (const [source, event] of [[events, 'online'], [events, 'pagehide'], [page, 'visibilitychange']] as const) {
+  for (const [source, event] of [[events, 'focus'], [events, 'online'], [events, 'pagehide'], [page, 'visibilitychange']] as const) {
     const pending = new AbortController();
     let cancellations = 0;
     observeTermsConfirmation(() => {
@@ -83,13 +83,14 @@ test('tab changes and reconnection cancel confirmation once and release the list
       pending.abort();
     }, pending.signal, page, events);
     source.dispatchEvent(new Event(event));
+    assert.ok(pending.signal.aborted, event);
     events.dispatchEvent(new Event('online'));
     assert.equal(cancellations, 1);
-    assert.ok(pending.signal.aborted);
   }
   const complete = new AbortController();
   observeTermsConfirmation(() => assert.fail('late cancellation'), complete.signal, page, events);
   complete.abort();
+  events.dispatchEvent(new Event('focus'));
   events.dispatchEvent(new Event('online'));
 });
 

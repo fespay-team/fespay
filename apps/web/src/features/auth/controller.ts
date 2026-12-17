@@ -130,8 +130,11 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     },
     login,
     submitEmail,
-    invalidate(expected = state) {
-      if (expected !== state || state.status === 'error' || state.status === 'stale') return;
+    invalidate(expected = state, mode: 'preserve-form' | 'discard-form' = 'preserve-form') {
+      if (expected !== state || state.status === 'error') return;
+      // A history or session change can follow a tab switch that kept the form mounted.
+      const discard = mode === 'discard-form';
+      if (state.status === 'stale' && !(discard && state.checkingAnonymous)) return;
       // Keep receipts after dispatch. A login may change cookies and needs a fresh, manual read.
       if (state.status === 'email-complete') return;
       if (state.status === 'signing-in' || state.status === 'submitting-email') {
@@ -143,7 +146,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       if (state.status === 'ready' && state.challengeExpiresAt !== undefined && state.challengeExpiresAt <= now()) {
         publishIssue(authIssue('challenge_expired'));
       } else {
-        publish(unverified('stale', state));
+        publish(discard ? { status: 'stale' } : unverified('stale', state));
       }
     },
   };

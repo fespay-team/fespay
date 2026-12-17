@@ -18,7 +18,8 @@ export function registrationPages(): Plugin {
       for (const file of readdirSync(folder)) {
         const id = file.replace(/\.html$/, '');
         if (file !== id + '.html' || !isTermsVersion(id) || BigInt(id) > BigInt(version)) continue;
-        const html = readFileSync(join(folder, file), 'utf8');
+        // The published bytes and digest must agree across CRLF and LF checkouts.
+        const html = readFileSync(join(folder, file), 'utf8').replace(/\r\n/g, '\n');
         if (!html.includes(`<article data-registration-terms="${id}">`)) throw Error('Invalid terms: ' + file);
         pages.set(termsBase + id, html);
       }
