@@ -12,12 +12,31 @@ const anonymous: AuthContext = {
   checked_at: new Date(0).toISOString(), expires_at: new Date(60_000).toISOString(),
 };
 const registration: EmailAction = {
-  kind: 'register', displayName: '来場者', email: 'guest@example.test', password: 'one-time password', accepted: true,
+  kind: 'register', termsVersion: '1', displayName: '来場者', email: 'guest@example.test', password: 'one-time password', accepted: true,
 };
 
 function setup(submitEmail: AuthAdapter['submitEmail'], now = () => 0) {
   return createAuthController({ ...contextOnly(async () => anonymous), submitEmail }, now);
 }
+
+test('a 409 invalidates the rejected version and never retries or retains credentials automatically', async () => {
+  const versions: string[] = [];
+  const controller = setup(async action => {
+    assert.equal(action.kind, 'register');
+    versions.push(action.termsVersion);
+    if (action.termsVersion === '1') throw new AuthRequestError(authIssue('terms_changed'));
+  });
+  await controller.refresh();
+  await controller.submitEmail(registration);
+  assert.equal(controller.rejectedTermsVersion, '1');
+  assert.deepEqual(controller.getSnapshot(), { status: 'stale', checkingAnonymous: true });
+  await controller.refresh();
+  await controller.submitEmail(registration);
+  assert.deepEqual(versions, ['1']);
+  await controller.submitEmail({ ...registration, termsVersion: '2' });
+  assert.deepEqual(versions, ['1', '2']);
+  assert.equal(controller.getSnapshot().status, 'email-complete');
+});
 
 test('registration owns the request until receipt and never stores the submitted fields or logs in', async () => {
   let finish!: () => void;

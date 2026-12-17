@@ -1,6 +1,7 @@
 import { authIssue, AuthRequestError, needsLoginAction, unknownEmailOutcome } from './authIssues';
 import type { AuthAdapter, AuthIssue, AuthState, EmailAction, EmailCredentials, LoginResult } from './contracts';
 import { readAuthState } from './readAuthState';
+import { isTermsVersion } from './termsPath';
 
 /** Keep the anonymous form mounted, but never carry forward credentials. */
 function unverified(status: 'loading' | 'stale', previous: AuthState): AuthState {
@@ -14,6 +15,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let state: AuthState = { status: 'loading' };
   let pendingRead: AbortController | undefined;
   let writeInvalidated = false;
+  let rejectedTermsVersion: string | undefined;
   // Keep only the login IDs across retries. Never expose them in the UI snapshot.
   let expectedLogin: LoginResult | undefined;
   let rateLimit: AuthIssue | undefined;
@@ -82,6 +84,8 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
 
   async function submitEmail(action: EmailAction) {
     if (!adapter.submitEmail) return;
+    if (action.kind === 'register' && rejectedTermsVersion
+      && (!isTermsVersion(action.termsVersion) || BigInt(action.termsVersion) <= BigInt(rejectedTermsVersion))) return;
     if (action.kind !== 'verify' && needsFormRecheck() && !(await read('submit'))) return;
     const token = beginWrite({ status: 'submitting-email', action: action.kind });
     if (!token) return;
@@ -89,6 +93,12 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       await adapter.submitEmail(action, token, new AbortController().signal);
       publish({ status: 'email-complete', action: action.kind, completedAt: now() });
     } catch (error) {
+      if (action.kind === 'register' && error instanceof AuthRequestError && error.issue.kind === 'terms_changed') {
+        // Discard the submitted fields. A new attempt must check anonymous state again.
+        rejectedTermsVersion = action.termsVersion;
+        publish(writeInvalidated ? { status: 'stale' } : { status: 'stale', checkingAnonymous: true });
+        return;
+      }
       publishIssue(error instanceof AuthRequestError ? error.issue : unknownEmailOutcome(action.kind));
     }
   }
@@ -113,14 +123,18 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
 
   return {
     getSnapshot: () => state,
+    get rejectedTermsVersion() { return rejectedTermsVersion; },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async refresh() {
       if (state.status !== 'signing-in' && state.status !== 'submitting-email') await read();
     },
     login,
     submitEmail,
-    invalidate(expected = state) {
-      if (expected !== state || state.status === 'error' || state.status === 'stale') return;
+    invalidate(expected = state, mode: 'preserve-form' | 'discard-form' = 'preserve-form') {
+      if (expected !== state || state.status === 'error') return;
+      // A history or session change can follow a tab switch that kept the form mounted.
+      const discard = mode === 'discard-form';
+      if (state.status === 'stale' && !(discard && state.checkingAnonymous)) return;
       // Keep receipts after dispatch. A login may change cookies and needs a fresh, manual read.
       if (state.status === 'email-complete') return;
       if (state.status === 'signing-in' || state.status === 'submitting-email') {
@@ -132,7 +146,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
       if (state.status === 'ready' && state.challengeExpiresAt !== undefined && state.challengeExpiresAt <= now()) {
         publishIssue(authIssue('challenge_expired'));
       } else {
-        publish(unverified('stale', state));
+        publish(discard ? { status: 'stale' } : unverified('stale', state));
       }
     },
   };

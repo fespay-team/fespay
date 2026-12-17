@@ -9,7 +9,7 @@ export function isVerificationToken(value: string | null): value is string {
 }
 
 // Read once before React mounts. A remount or a skip-link click must not replace the token.
-export function readVerificationLink(location: Pick<Location, 'pathname' | 'hash' | 'search'>, history: History) {
+export function readVerificationLink(location: Pick<Location, 'pathname' | 'hash' | 'search'>, history: Pick<History, 'replaceState'>) {
   if (location.pathname !== '/auth/verify-email') return;
   const values = new URLSearchParams(location.hash.slice(1));
   const candidate = values.get('token');

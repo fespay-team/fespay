@@ -1,23 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { clientRevision, readJsonResponse } from './authHttp';
 import { authIssue, AuthRequestError, rateLimitIssue } from './authIssues';
 import type { AuthIssue, EmailAction } from './contracts';
 import { hasOnlyKeys } from './responseChecks';
 import { isUtc } from './utcTime';
 
+export interface TermsEdition {
+  version: string;
+  sha256: string;
+}
+
 export interface Registration {
   termsUrl: string;
+  verifiedTerms: RefObject<TermsEdition | undefined>;
+  rejectedVersion?: string;
   policy: 'checking' | 'available' | 'outdated' | { issue: AuthIssue; retry: () => Promise<void> };
   submit: (input: Extract<EmailAction, { kind: 'register' }>) => Promise<void>;
 }
 
-export function termsLink(value?: string) {
-  if (!value || /[\s\\]/.test(value)) return;
-  if (/^\/[^/]/.test(value)) return value;
-  if (!value.startsWith('https://') || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (!url.username && !url.password) return url.href;
-}
+export { termsLink } from './termsPath';
 
 export function registrationPolicy(value: unknown): 'available' | 'outdated' | 'unavailable' {
   if (!hasOnlyKeys(value, ['minimum_write_revision', 'current_revision', 'recovery_revision', 'recovery_operations', 'checked_at'])) {

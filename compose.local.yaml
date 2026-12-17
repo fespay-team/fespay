@@ -13,6 +13,8 @@ services:
       - ./apps/web/src:/workspace/apps/web/src:ro
       - ./apps/web/index.html:/workspace/apps/web/index.html:ro
       - ./apps/web/vite.config.ts:/workspace/apps/web/vite.config.ts:ro
+      - ./apps/web/terms:/workspace/apps/web/terms:ro
+      - ./apps/web/registrationPages.ts:/workspace/apps/web/registrationPages.ts:ro
     environment:
       FESPAY_API_PROXY: http://api:3000
       FESPAY_VITE_HOST: 0.0.0.0

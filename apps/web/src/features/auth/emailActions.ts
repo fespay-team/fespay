@@ -4,18 +4,17 @@ import type { AuthIssueKind, EmailAction } from './contracts';
 import { hasOnlyKeys, invalidResponse } from './responseChecks';
 import { isUtc } from './utcTime';
 import { isVerificationToken } from './verificationLink';
-
-export const registrationTermsVersion = '1';
+import { isTermsVersion } from './termsPath';
 
 function requestFor(action: EmailAction) {
   switch (action.kind) {
     case 'register':
-      if (!action.accepted) throw new AuthRequestError(authIssue('email_input_invalid'));
+      if (!action.accepted || !isTermsVersion(action.termsVersion)) throw new AuthRequestError(authIssue('email_input_invalid'));
       return {
         path: 'email/register', status: 202,
         body: {
           email: action.email, password: action.password, display_name: action.displayName,
-          terms_version: registrationTermsVersion, accepted: true,
+          terms_version: action.termsVersion, accepted: true,
         },
       };
     case 'resend':

@@ -5,12 +5,14 @@ import { observeRegistrationPolicy, registrationPolicy, termsLink, type Registra
 
 const checkedAt = new Date(0).toISOString();
 
-test('registration requires a configured local path or HTTPS terms URL without credentials', () => {
+test('only the versioned, same-origin registration page enables sign-up', () => {
   for (const url of [undefined, '', '//other.test', '/\\other.test', 'http://test', 'javascript:void(0)', 'https://u:p@site.test/']) {
     assert.equal(termsLink(url), undefined);
   }
-  assert.equal(termsLink('/terms'), '/terms');
-  assert.equal(termsLink('https://site.test/terms'), 'https://site.test/terms');
+  for (const url of ['/terms', 'https://site.test/terms', '/terms/registration/1?x', '/terms/registration/00']) {
+    assert.equal(termsLink(url), undefined);
+  }
+  assert.equal(termsLink('/terms/registration/1'), '/terms/registration/1');
 });
 
 test('a new registration fails closed for missing, inconsistent or outdated client policy', () => {

@@ -30,7 +30,7 @@ export function AccountForms({ view = 'editing', recheck, loginRequired = false,
         <p>{connected ? instructions : '入力確認用のプレビューです。入力内容は送信されません。'}</p>
       </div>
       <AuthForm
-        key={draft.mode} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled}
+        key={draft.mode + (registration?.rejectedVersion ?? '')} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled}
         onLogin={onLogin} registration={isLogin ? undefined : registration}
       />
       <p className="auth-switch">

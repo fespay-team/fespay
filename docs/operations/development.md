@@ -19,7 +19,9 @@ setup:devは32byte乱数から`.env`を作り、既存ファイルは上書き�
 
 通常入口の[認証画面](../../apps/web/src/features/auth/README.md)では、メール確認済みの既存利用者がログインできる。通常の成功時は本人情報、追加認証が必要な場合は待機案内を表示する。期限は内部で判定し、利用者には必要に応じて「続ける」「ログインし直す」を案内する。`/auth-demo.html`はAPI/DBなしの開発用fixture画面で、通常buildには含めない。
 
-登録を有効にするには、Webの開発サーバー起動時またはビルド時に `VITE_REGISTRATION_TERMS_URL` に第1版の規約掲載先を指定する。同一サイトの `/` から始まるパス、または認証情報を含まないHTTPS URLを使う。未設定・形式不正の場合は入力プレビューになる。登録には規約同意と `GET /v1/client-policy` による画面の互換性確認が必要。メール確認・再送は規約URLを設定せずに利用できる。
+ローカルの登録試験では、Webの開発サーバー起動時またはビルド時に `VITE_REGISTRATION_TERMS_URL=/terms/registration/1` を指定する。第1版は[規約案 #80](https://github.com/fespay-team/fespay/pull/80)に基づく動作確認用の草案。公開環境では有効にしない。未設定や、外部URLなど `/terms/registration/正の整数` 以外の形式では入力プレビューになる。指定した版のファイルがない場合は起動・ビルド時にエラーとなる。
+
+登録には本文の取得、表示した版への同意、`GET /v1/client-policy` による画面の互換性確認が必要。ログイン・メール確認・再送は規約URLを設定せずに利用できる。規約を追加するときは過去の版を残し、[規約の格納先](../../apps/web/terms/registration/)に新しい版のHTMLを追加する。Webの設定とAPIが受け付ける版を揃え、開発サーバーを再起動するか再ビルドする。
 
 `http://localhost:5173/health/live`はプロセス、`/health/ready`は通常appのDB接続と業務/認証表を確認する。DB不通・未適用なら503。Better Authの生handlerは内部用。本人sessionの照会・一覧・失効と認証手段一覧には、確認済み認証ユーザーと業務アカウントの対応付けが必要。Secure cookieの実ブラウザー確認はHTTPS環境で行う。
 
