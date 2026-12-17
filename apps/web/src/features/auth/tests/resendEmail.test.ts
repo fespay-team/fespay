@@ -20,6 +20,7 @@ test('registration and resend show a neutral receipt and wait a full minute befo
 
 test('resend asks only for an email and cannot submit while rechecking', () => {
   const html = renderToStaticMarkup(createElement(ResendEmail, { view: 'checking', resend: () => {} }));
+  assert.match(html, /<form[^>]*method="post"/i);
   assert.match(html, /type="email"/);
   assert.match(html, /type="submit" disabled/);
   assert.doesNotMatch(html, /password|displayName/);

@@ -40,6 +40,7 @@ test('only a connected login links to a recovery form, which asks for email only
   assert.doesNotMatch(login(true), /<button[^>]*>パスワードを忘れた方<\/button>/);
   const html = renderToStaticMarkup(createElement(ResendEmail, { reset: true, resend: () => {} }));
   assert.match(html, /name="email"/);
+  assert.match(html, /<form[^>]*method="post"/i);
   assert.match(html, /再設定メールを送信/);
   assert.doesNotMatch(html, /name="password"|displayName|確認メールを再送/);
 });
@@ -67,6 +68,9 @@ test('only one reset fragment is accepted, URL is cleared and no secret is rende
   const html = render(anonymous);
   assert.match(html, /name="password"/);
   assert.match(html, /name="confirmPassword"/);
+  assert.match(html, /<form[^>]*method="post"/i);
+  assert.match(html, /aria-label="新しいパスワードを表示する"/);
+  assert.match(html, /aria-label="新しいパスワード（確認）を表示する"/);
   assert.equal(html.match(/autoComplete="new-password"/gi)?.length, 2);
   assert.doesNotMatch(html, /private-reset|test-csrf/);
   link.clear();
