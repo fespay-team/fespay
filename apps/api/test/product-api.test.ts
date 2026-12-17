@@ -52,9 +52,13 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       [event, organizer.id],
     );
     await owner.query(
-      `INSERT INTO public.memberships(id,event_id,account_id,accepted_policy_version,joined_at)
-       VALUES(gen_random_uuid(),$1,$2,1,now()),(gen_random_uuid(),$1,$3,1,now())`,
-      [event, attendee.id, organizer.id],
+      `INSERT INTO public.memberships(id,event_id,account_id,accepted_policy_version,joined_at,participant_joined_at)
+       VALUES(gen_random_uuid(),$1,$2,1,now(),now()),(gen_random_uuid(),$1,$3,1,now(),NULL),
+             (gen_random_uuid(),$1,$4,1,now(),NULL)`,
+      [event, attendee.id, organizer.id, productManager.id],
+    );
+    await owner.query(
+      'INSERT INTO public.wallets(id,event_id,account_id) VALUES(gen_random_uuid(),$1,$2)', [event, attendee.id],
     );
     const giveGrant = async (actor: Actor, permission: string) => {
       const id = randomUUID();
@@ -134,6 +138,8 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       await call(listAt(shop) + '&view=BUSINESS', attendee, 404);
       await call(listAt(hiddenShop) + '&view=BUSINESS', cashier, 404);
       await call(listAt(shop) + '&view=BUSINESS', cashier, 200);
+      await call(listAt(shop), productManager, 404);
+      await call(listAt(shop) + '&view=BUSINESS', productManager, 200);
       await call(`/v1/events/${otherEvent}/products/${product}`, productManager, 404);
       const first = await call(listAt(shop) + '&limit=1', attendee, 200);
       assert.equal(first.items[0].product_id, otherProduct);
@@ -144,7 +150,7 @@ test('catalog and inventory use active sessions, scoped grants and atomic update
       const third = await call(listAt(shop) + '&limit=1&cursor=' + second.next_cursor, attendee, 200);
       assert.deepEqual([second.items[0].product_id, third.items[0].product_id].sort(), [product, unmanagedProduct].sort());
       assert.equal(third.next_cursor, null);
-      await call(listAt(shop) + next, organizer, 422);
+      assert.equal((await call(listAt(shop) + next, organizer, 404)).code, 'RESOURCE_NOT_FOUND');
       await call(listAt(shop) + next + '&name=x', attendee, 422);
       await call(listAt(shop) + next + 'bad', attendee, 422);
       assert.equal((await call(listAt(shop) + '&name=%25', attendee, 200)).items[0].product_id, product);

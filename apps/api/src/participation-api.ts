@@ -7,16 +7,20 @@ import { passwordHasher } from './password.js';
 import {
   CommittedApiError,
   EventCommandError,
+  dbTime,
   eventCommandHash,
+  findEventCommand,
   keyHeader,
   queryParams,
   textLength,
+  transactionResultPath,
   uuid,
   version,
   type EventSession,
 } from './event-commands.js';
 import { ApiError, readJson } from './http-input.js';
 import { tokenCodec } from './auth-tokens.js';
+import { assertParticipantWalletState, isActiveParticipant, notFound } from './shop-access.js';
 
 const participationPath = '/v1/events/:event_id/participations';
 const memberPath = participationPath + '/me';
@@ -25,13 +29,13 @@ const joinSchema = z.strictObject({
   terms_version: version,
   accepted: z.literal(true),
   participation_password: textLength(8, 64).optional(),
+  expected_version: version.optional(),
 });
 const leaveSchema = z.strictObject({
   expected_version: version,
   confirmed: z.literal(true),
-  reason: z.string().min(1).max(1000).regex(/\S/),
+  reason: textLength(1, 1000).refine(value => /\S/u.test(value)),
 });
-const notFound = () => new ApiError('RESOURCE_NOT_FOUND', 404);
 const invalidState = () => new ApiError('INVALID_STATE', 409);
 const unavailable = () => new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
 const cursorLifetime = 30 * 60 * 1000;
@@ -99,11 +103,10 @@ async function readParticipation(db: PoolClient, actorId: string, eventId: strin
     [eventId, actorId],
   );
   if (!row) throw notFound();
+  assertParticipantWalletState(row.participant_joined_at, row.wallet_id);
   if (!row.participant_joined_at) {
-    if (row.wallet_id) throw unavailable();
     throw notFound();
   }
-  if (!row.wallet_id) throw unavailable();
   const checkedAt = (await db.query<{ checked_at: Date }>('SELECT clock_timestamp() AS checked_at')).rows[0].checked_at.toISOString();
   return participationDto(row, checkedAt);
 }
@@ -118,6 +121,20 @@ async function persistSuccess(
      VALUES($1,'EVENT',$2,$3,$4,$5,$6,'SUCCEEDED','participation',$7)`,
     [input.id, input.eventId, input.actorId, input.operation, input.key, input.hash, input.participationId],
   );
+}
+
+async function beginCommand(
+  db: PoolClient,
+  input: { actorId: string; eventId: string; operation: 'joinEvent' | 'leaveEvent'; key: string; hash: Buffer },
+) {
+  const id = randomUUID();
+  await db.query(
+    `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status)
+     VALUES($1,'EVENT',$2,$3,$4,$5,$6,'PENDING')`,
+    [id, input.eventId, input.actorId, input.operation, input.key, input.hash],
+  );
+  await db.query('SAVEPOINT participation_effect');
+  return id;
 }
 
 async function existingCommand(
@@ -156,14 +173,15 @@ async function recordRejected(
   code: string,
   eventId: string,
   resourceId: string,
+  resultKind: 'event' | 'participation' = 'participation',
 ) {
   await db.query('ROLLBACK TO SAVEPOINT participation_effect');
   await db.query(
     `UPDATE public.idempotency_keys
-        SET status='REJECTED',rejection_code=$2,result_kind='participation',result_resource_id=$3,
+        SET status='REJECTED',rejection_code=$2,result_kind=$4,result_resource_id=$3,
             version=version+1,updated_at=clock_timestamp()
       WHERE id=$1`,
-    [commandId, code, resourceId],
+    [commandId, code, resourceId, resultKind],
   );
   return new EventCommandError(code, {
     resource_id: resourceId,
@@ -241,20 +259,33 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
       );
       if (!event) throw notFound();
       const { rows: [member] } = await db.query<{
-        id: string; status: string; accepted_policy_version: string;
+        id: string; status: string; version: string; accepted_policy_version: string;
         participant_joined_at: string | null; wallet_id: string | null;
       }>(
-        `SELECT m.id,m.status,m.accepted_policy_version::text AS accepted_policy_version,
-                m.participant_joined_at,w.id AS wallet_id
+        `SELECT m.id,m.status,m.version::text,m.accepted_policy_version::text AS accepted_policy_version,
+                to_char(m.participant_joined_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS participant_joined_at,
+                w.id AS wallet_id
            FROM public.memberships m
            LEFT JOIN public.wallets w ON w.event_id=m.event_id AND w.account_id=m.account_id
           WHERE m.event_id=$1 AND m.account_id=$2 FOR UPDATE OF m`,
         [eventId, actorId],
       );
+      if (member) assertParticipantWalletState(member.participant_joined_at, member.wallet_id);
       const scope = { actorId, eventId, operation, key };
       const replay = await existingCommand(db, actorId, eventId, operation, key, hash);
       if (replay) return replay;
       if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+
+      if (member?.status === 'SUSPENDED') throw invalidState();
+      if (member?.status === 'LEFT' && !member.participant_joined_at) throw invalidState();
+      if (member?.status === 'LEFT' && body.expected_version === undefined)
+        throw new ApiError('VALIDATION_ERROR', 422);
+      if (!member && body.expected_version !== undefined)
+        throw new ApiError('VALIDATION_ERROR', 422);
+      if (member && body.expected_version !== undefined && member.version !== body.expected_version) {
+        const commandId = await beginCommand(db, { ...scope, hash });
+        return recordRejected(db, commandId, 'VERSION_CONFLICT', eventId, member.id);
+      }
 
       if (member?.status === 'ACTIVE' && member.participant_joined_at) {
         if (!member.wallet_id) throw unavailable();
@@ -265,7 +296,7 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
         return readParticipation(db, actorId, eventId);
       }
       if (member?.status === 'ACTIVE' && member.wallet_id) throw unavailable();
-      if (member && member.status !== 'ACTIVE') throw invalidState();
+      if (member && member.status !== 'ACTIVE' && member.status !== 'LEFT') throw invalidState();
       if (!event.guide_public) throw notFound();
       if (!['PUBLISHED', 'RUNNING'].includes(event.lifecycle) ||
           event.ends_at.getTime() <= Date.now()) throw invalidState();
@@ -287,46 +318,66 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
         await db.query('DELETE FROM auth.attempt_limits WHERE key=$1', [rateKey]);
       }
 
-      const commandId = randomUUID();
-      await db.query(
-        `INSERT INTO public.idempotency_keys(id,scope,event_id,actor_account_id,operation,key,request_hash,status)
-         VALUES($1,'EVENT',$2,$3,$4,$5,$6,'PENDING')`,
-        [commandId, eventId, actorId, operation, key, hash],
-      );
-      await db.query('SAVEPOINT participation_effect');
+      const commandId = await beginCommand(db, { ...scope, hash });
       try {
+        const activeAtConfirmation = (await db.query<{ active: boolean }>(
+          'SELECT ends_at > clock_timestamp() AS active FROM public.events WHERE id=$1', [eventId],
+        )).rows[0]?.active;
+        if (!activeAtConfirmation) throw invalidState();
+        if (member?.status === 'LEFT') {
+          const activeGrant = await db.query(
+            'SELECT 1 FROM public.grants WHERE event_id=$1 AND account_id=$2 AND active FOR SHARE',
+            [eventId, actorId],
+          );
+          if (activeGrant.rowCount) throw invalidState();
+        }
         const membershipId = member?.id ?? randomUUID();
         const walletId = randomUUID();
         let membershipVersion = '1';
+        let participantJoinedAt: string;
+        const rejoined = member?.status === 'LEFT';
+        const walletCreated = !member?.wallet_id;
         if (member) {
-          const updated = await db.query<{ version: string }>(
+          const updated = await db.query<{ version: string; participant_joined_at: string }>(
             `UPDATE public.memberships
-                SET accepted_policy_version=$3,participant_joined_at=clock_timestamp(),
+                SET status='ACTIVE',accepted_policy_version=$3,participant_joined_at=clock_timestamp(),
                     version=version+1,updated_at=clock_timestamp()
-              WHERE event_id=$1 AND account_id=$2 AND id=$4 AND status='ACTIVE'
-                AND participant_joined_at IS NULL
-              RETURNING version::text`,
-            [eventId, actorId, event.policy_version, membershipId],
+              WHERE event_id=$1 AND account_id=$2 AND id=$4 AND status=$5
+                AND version=$6
+              RETURNING version::text,
+                        to_char(participant_joined_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS participant_joined_at`,
+            [eventId, actorId, event.policy_version, membershipId, member.status,
+              body.expected_version ?? member.version],
           );
-          if (!updated.rowCount) throw unavailable();
+          if (!updated.rowCount) return recordRejected(db, commandId, 'VERSION_CONFLICT', eventId, membershipId);
           membershipVersion = updated.rows[0].version;
+          participantJoinedAt = updated.rows[0].participant_joined_at;
         } else {
-          await db.query(
+          const created = await db.query<{ participant_joined_at: string }>(
             `INSERT INTO public.memberships(id,event_id,account_id,status,accepted_policy_version,joined_at,participant_joined_at)
-             VALUES($1,$2,$3,'ACTIVE',$4,clock_timestamp(),clock_timestamp())`,
+             VALUES($1,$2,$3,'ACTIVE',$4,clock_timestamp(),clock_timestamp())
+             RETURNING to_char(participant_joined_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS participant_joined_at`,
             [membershipId, eventId, actorId, event.policy_version],
           );
+          if (!created.rowCount) throw unavailable();
+          participantJoinedAt = created.rows[0].participant_joined_at;
         }
-        await db.query(
-          `INSERT INTO public.wallets(id,event_id,account_id,available_amount,held_amount,refund_only_amount)
-           VALUES($1,$2,$3,0,0,0)`, [walletId, eventId, actorId],
-        );
+        if (walletCreated) {
+          await db.query(
+            `INSERT INTO public.wallets(id,event_id,account_id,available_amount,held_amount,refund_only_amount)
+             VALUES($1,$2,$3,0,0,0)`, [walletId, eventId, actorId],
+          );
+        }
         await db.query(
           `INSERT INTO public.audit(id,event_id,actor_account_id,action,target_type,target_id,safe_changes,request_id)
            VALUES(gen_random_uuid(),$1,$2,'joinEvent','PARTICIPATION',$3,
                   jsonb_build_object('accepted_terms_version',$4::text,'prior_membership_policy_version',$6::text,
-                                     'membership_reused',$7::boolean,'participant_joined_at',true,'wallet_created',true),$5)`,
-          [eventId, actorId, membershipId, event.policy_version, requestId, member?.accepted_policy_version ?? null, !!member],
+                                     'membership_reused',$7::boolean,'participant_joined_at',$12::text,'wallet_created',$8::boolean,
+                                     'rejoined',$9::boolean,'from_status',$10::text,'to_status','ACTIVE',
+                                     'prior_participant_joined_at',$11::text),$5)`,
+          [eventId, actorId, membershipId, event.policy_version, requestId, member?.accepted_policy_version ?? null,
+            !!member, walletCreated, rejoined, member?.status ?? null, member?.participant_joined_at ?? null,
+            participantJoinedAt],
         );
         await db.query(
           `INSERT INTO public.outbox(id,event_id,aggregate_type,aggregate_id,aggregate_version,event_type,payload)
@@ -339,8 +390,8 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
                  version=version+1,updated_at=clock_timestamp() WHERE id=$1`, [commandId, membershipId]);
         return readParticipation(db, actorId, eventId);
       } catch (error) {
-        if (!(error instanceof ApiError) || !['INVALID_STATE', 'TERMS_VERSION_MISMATCH'].includes(error.code)) throw error;
-        return recordRejected(db, commandId, error.code, eventId, eventId);
+        if (!(error instanceof ApiError) || !['INVALID_STATE', 'TERMS_VERSION_MISMATCH', 'VERSION_CONFLICT'].includes(error.code)) throw error;
+        return recordRejected(db, commandId, error.code, eventId, eventId, 'event');
       }
     }, 201);
   });
@@ -364,11 +415,10 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
         [eventId, actorId],
       );
       if (!member) throw notFound();
+      assertParticipantWalletState(member.participant_joined_at, member.wallet_id);
       if (!member.participant_joined_at) {
-        if (member.wallet_id) throw unavailable();
         throw notFound();
       }
-      if (!member.wallet_id) throw unavailable();
       const scope = { actorId, eventId, operation, key };
       const replay = await existingCommand(db, actorId, eventId, operation, key, hash);
       if (replay) return replay;
@@ -414,14 +464,31 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
            EXISTS(SELECT 1 FROM public.cash_cases cc JOIN public.cash_operations co
                     ON co.event_id=cc.event_id AND co.id=cc.cash_operation_id
                    WHERE cc.event_id=$1 AND co.account_id=$3 AND cc.status IN ('OPEN','INVESTIGATING')) AS open_case,
+           EXISTS(SELECT 1 FROM public.cash_corrections correction
+                    JOIN public.cash_operations co
+                      ON co.event_id=correction.event_id AND co.id=correction.cash_operation_id
+                   WHERE correction.event_id=$1 AND co.account_id=$3
+                     AND correction.cash_return_status IN ('PENDING_RETURN','INVESTIGATING')) AS open_cash_correction,
+           EXISTS(SELECT 1 FROM public.cash_cases cc
+                    JOIN public.cash_corrections correction
+                      ON correction.event_id=cc.event_id AND correction.id=cc.correction_id
+                    JOIN public.cash_operations co
+                      ON co.event_id=correction.event_id AND co.id=correction.cash_operation_id
+                   WHERE cc.event_id=$1 AND co.account_id=$3 AND cc.status IN ('OPEN','INVESTIGATING')) AS open_correction_case,
            EXISTS(SELECT 1 FROM public.refunds r WHERE r.event_id=$1 AND r.requested_by=$3
-                   AND r.status IN ('REQUESTED','INVESTIGATING')) AS open_refund`,
+                   AND r.status IN ('REQUESTED','INVESTIGATING')) OR
+             EXISTS(SELECT 1 FROM public.refunds r
+                    JOIN public.ledger_entries l ON l.event_id=r.event_id AND l.transaction_id=r.original_transaction_id
+                    JOIN public.wallets source_wallet ON source_wallet.event_id=l.event_id AND source_wallet.id=l.wallet_id
+                   WHERE r.event_id=$1 AND source_wallet.account_id=$3
+                     AND r.status IN ('REQUESTED','INVESTIGATING')) AS open_refund`,
         [eventId, wallet.wallet_id, actorId]);
       const row = blockers.rows[0];
       const unsettled = event.owner_account_id === actorId || !!activeGrant.rowCount ||
         BigInt(wallet.available_amount) !== 0n || BigInt(wallet.held_amount) !== 0n ||
         BigInt(wallet.refund_only_amount) !== 0n || row.held || row.preserved || row.open_order ||
-        row.open_request || row.open_cash_operation || row.open_case || row.open_refund;
+        row.open_request || row.open_cash_operation || row.open_case || row.open_cash_correction ||
+        row.open_correction_case || row.open_refund;
       if (unsettled) return recordRejected(db, commandId, 'PARTICIPATION_NOT_SETTLED', eventId, member.id);
 
       const updated = await db.query(
@@ -443,6 +510,57 @@ export function registerParticipationRoutes(router: Hono, withSession: EventSess
         `UPDATE public.idempotency_keys SET status='SUCCEEDED',result_kind='participation',result_resource_id=$2,
                version=version+1,updated_at=clock_timestamp() WHERE id=$1`, [commandId, member.id]);
       return readParticipation(db, actorId, eventId);
+    });
+  });
+
+  const resultOperation = z.enum(['joinEvent', 'leaveEvent']);
+  router.get(transactionResultPath, (c, next) => {
+    const requested = resultOperation.safeParse(c.req.query('operation'));
+    if (!requested.success) return next();
+    queryParams(c, ['operation']);
+    const eventId = parse(uuid, c.req.param('event_id'));
+    const key = keyHeader(c);
+    return withSession(c, false, async (db, actorId) => {
+      const saved = await findEventCommand(db, {
+        actorId, eventId, operation: requested.data, key,
+      });
+      const checked_at = await dbTime(db);
+      if (!saved) return { status: 'UNKNOWN', checked_at };
+      if (saved.status === 'PENDING') return { status: 'PENDING', checked_at };
+      if (!saved.result_resource_id) throw unavailable();
+
+      let participation: ReturnType<typeof participationDto> | undefined;
+      if (saved.result_kind === 'participation') {
+        participation = await readParticipation(db, actorId, eventId);
+        if (participation.participation_id !== saved.result_resource_id) throw notFound();
+      } else if (requested.data === 'joinEvent' && saved.result_kind === 'event' &&
+          saved.result_resource_id === eventId) {
+        const visible = await db.query(
+          `SELECT 1 FROM public.events WHERE id=$1 AND guide_public`, [eventId],
+        );
+        if (!visible.rowCount) throw notFound();
+      } else {
+        throw unavailable();
+      }
+
+      if (saved.status === 'REJECTED') return {
+        status: 'REJECTED', checked_at,
+        rejection: {
+          code: saved.rejection_code ?? 'INVALID_STATE',
+          message: '要求は拒否されました。現在の状態を確認してください。',
+        },
+      };
+      if (saved.status !== 'SUCCEEDED' || !participation) throw unavailable();
+      return {
+        status: 'SUCCEEDED', checked_at,
+        resource: {
+          resource_type: 'participation',
+          resource_id: participation.participation_id,
+          query_path: `/v1/events/${eventId}/participations/me`,
+          version: participation.version,
+          status: participation.status,
+        },
+      };
     });
   });
 }

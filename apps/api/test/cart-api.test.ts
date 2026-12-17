@@ -17,7 +17,7 @@ test('P03 cart commands save references without changing stock or payments', { t
     const { app, login, config } = createBusinessSessionFixture(owner, pool, database.appUrl);
     const observed = observeAuthContract(app, path => path
       .replace(/(\/events\/)[^/]+/, '$1{event_id}').replace(/(\/carts\/)[^/]+$/, '$1{cart_id}'));
-    const [organizer, buyer, other] = await Promise.all(['organizer', 'buyer', 'other'].map(login));
+    const [organizer, buyer, other, staffOnly] = await Promise.all(['organizer', 'buyer', 'other', 'staff-only'].map(login));
     type Actor = typeof buyer;
 
     const event = randomUUID();
@@ -55,8 +55,13 @@ test('P03 cart commands save references without changing stock or payments', { t
       [event, policy],
     );
     await owner.query(
-      `INSERT INTO public.memberships(id,event_id,account_id,accepted_policy_version,joined_at)
-       VALUES(gen_random_uuid(),$1,$2,1,now()),(gen_random_uuid(),$1,$3,1,now())`, [event, buyer.id, other.id],
+      `INSERT INTO public.memberships(id,event_id,account_id,accepted_policy_version,joined_at,participant_joined_at)
+       VALUES(gen_random_uuid(),$1,$2,1,now(),now()),(gen_random_uuid(),$1,$3,1,now(),now()),
+             (gen_random_uuid(),$1,$4,1,now(),NULL)`, [event, buyer.id, other.id, staffOnly.id],
+    );
+    await owner.query(
+      `INSERT INTO public.wallets(id,event_id,account_id)
+       VALUES(gen_random_uuid(),$1,$2),(gen_random_uuid(),$1,$3)`, [event, buyer.id, other.id],
     );
     await owner.query(
       `INSERT INTO public.shops(id,event_id,name,status,visible,features,public_identifier) VALUES
@@ -115,6 +120,7 @@ test('P03 cart commands save references without changing stock or payments', { t
       await call(carts, organizer, 404, create);
       await call(carts, buyer, 422, { ...create, key: undefined });
       await call(carts, buyer, 403, { ...create, csrf: 'invalid' });
+      await call(carts, staffOnly, 404, createWith(mainShop, []));
       assert.equal((await call(carts, buyer, 409, { ...create, revision: '0' })).code, 'CLIENT_UPDATE_REQUIRED');
       await call(carts, buyer, 422, { ...create, body: { ...create.body, account_id: other.id } });
       await call(carts, buyer, 404, createWith(privateShop, []));
@@ -159,6 +165,16 @@ test('P03 cart commands save references without changing stock or payments', { t
       await call(`/v1/events/${otherEvent}/carts/${cartId}`, buyer, 404);
       await call(cartPath + '?shop_id=' + mainShop, buyer, 422);
       assert.equal((await call(cartPath, buyer, 200)).account_id, buyer.id);
+
+      const staffCart = randomUUID();
+      await owner.query(
+        `INSERT INTO public.carts(id,event_id,shop_id,account_id,route,status,reference_total)
+         VALUES($1,$2,$3,$4,'MOBILE','OPEN',0)`, [staffCart, event, mainShop, staffOnly.id],
+      );
+      await call(carts + '/' + staffCart, staffOnly, 404, {
+        method: 'PATCH', key: 'staff-only-cart-update', body: { expected_version: '1', lines: [] },
+      });
+      assert.equal((await owner.query('SELECT version::text FROM public.carts WHERE id=$1', [staffCart])).rows[0].version, '1');
 
       const empty = await call(carts, buyer, 201, createWith(mainShop, [], 'empty'));
       assert.deepEqual(empty.lines, []);
