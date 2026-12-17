@@ -22,7 +22,7 @@ export function VerifyEmail({ link, state, refresh, verify }: Props) {
   }
 
   if (!done && !problem && state.status !== 'ready') {
-    return <AuthStatus state={state} retry={refresh} hasForm={false} />;
+    return <AuthStatus state={state} retry={refresh} hasForm={false} showAccountLink={showAccountLink} />;
   }
 
   function content() {

@@ -36,6 +36,8 @@ test('only a connected login links to a recovery form, which asks for email only
   const login = (enabled: boolean) => renderToStaticMarkup(createElement(AccountForms, { canResetPassword: enabled }));
   assert.ok(login(true).includes(forgotPasswordPath));
   assert.ok(!login(false).includes(forgotPasswordPath));
+  assert.match(login(false), /<button[^>]*>パスワードを忘れた方<\/button>/);
+  assert.doesNotMatch(login(true), /<button[^>]*>パスワードを忘れた方<\/button>/);
   const html = renderToStaticMarkup(createElement(ResendEmail, { reset: true, resend: () => {} }));
   assert.match(html, /name="email"/);
   assert.match(html, /再設定メールを送信/);

@@ -9,10 +9,11 @@ interface Props {
   state: AuthState;
   retry: () => Promise<void>;
   hasForm: boolean;
+  showAccountLink?: boolean;
   onLogout?: () => Promise<void>;
 }
 
-export function AuthStatus({ state, retry, hasForm, onLogout }: Props) {
+export function AuthStatus({ state, retry, hasForm, showAccountLink, onLogout }: Props) {
   let content: ReactNode;
   let action: string | undefined;
   switch (state.status) {
@@ -65,8 +66,10 @@ export function AuthStatus({ state, retry, hasForm, onLogout }: Props) {
           ログアウト
         </button>
       )}
-      {state.status === 'error' && state.issue.kind === 'logout_unconfirmed' && (
-        <a className="auth-button auth-button--secondary" href="/">アカウント画面を開く</a>
+      {state.status === 'error' && (showAccountLink || state.issue.kind === 'logout_changed' || state.issue.kind === 'logout_unconfirmed') && (
+        <a className="auth-button auth-button--secondary" href="/">
+          {showAccountLink ? 'アカウント画面へ' : 'アカウント画面を開く'}
+        </a>
       )}
       {state.status === 'error' && state.issue.kind === 'login_forbidden' && (
         <a className="auth-button auth-button--secondary" href={resendPath}>確認メールが届かない方</a>

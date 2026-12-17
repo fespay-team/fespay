@@ -95,6 +95,17 @@ for (const route of ['/auth/verify-email', resetPasswordPath] as const) {
       : createElement(VerifyEmail, { ...props, verify: unexpected }));
   };
 
+  test(route + ' keeps a way back after a failed profile read with a well-formed link', () => {
+    const { link } = read(route + '#token=private-link', route);
+    assert.ok(link?.hadToken);
+    const html = render({ status: 'error', issue: authIssue('unavailable'), hadActiveContext: true }, link);
+    assert.match(html, /認証状態を再確認/);
+    assert.match(html, /href="\/">アカウント画面へ/);
+    assert.doesNotMatch(html, /private-link|<input|メールアドレスを確認する|再送する|再設定メールを申請する/);
+    const offline = render({ status: 'error', issue: authIssue('network') }, link);
+    assert.doesNotMatch(offline, /アカウント画面へ/);
+  });
+
   test(route + ' keeps account navigation after a failed session read until a recheck confirms anonymity', async () => {
     const { link } = read(route, route);
     assert.ok(link && !link.hadToken);

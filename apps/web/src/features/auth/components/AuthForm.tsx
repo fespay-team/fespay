@@ -37,6 +37,16 @@ export function AuthForm(props: AuthFormProps) {
           error={errors.password}
           onChange={event => change('password', event.target.value)}
         />
+        {isLogin && !props.canResetPassword && (
+          <button
+            type="button"
+            className="auth-link auth-forgot"
+            disabled={actionsDisabled}
+            onClick={() => setNotice('パスワード再設定は準備中です。')}
+          >
+            パスワードを忘れた方
+          </button>
+        )}
         {isLogin && props.canResetPassword && !actionsDisabled && (
           <a className="auth-link auth-forgot" href={forgotPasswordPath}>パスワードを忘れた方</a>
         )}

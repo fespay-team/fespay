@@ -19,7 +19,7 @@ interface Props {
 export function ResetPassword({ link, state, refresh, reset }: Props) {
   const { done, otherSession, problem, showAccountLink } = useEmailLink('reset', link, state);
   if (!done && !problem && state.status !== 'ready') {
-    return <AuthStatus state={state} retry={refresh} hasForm={false} />;
+    return <AuthStatus state={state} retry={refresh} hasForm={false} showAccountLink={showAccountLink} />;
   }
 
   function content() {

@@ -22,7 +22,7 @@ export type AuthContext = ContextBase & (
 export type AuthIssueKind = 'network' | 'timeout' | 'context_unauthorized' | 'unauthorized' | 'forbidden'
   | 'rate_limited' | 'unavailable' | 'invalid_response' | 'challenge_expired'
   | 'invalid_credentials' | 'login_forbidden' | 'login_context_invalid' | 'login_input_invalid'
-  | 'login_unknown' | 'login_changed' | 'logout_unknown' | 'logout_unconfirmed'
+  | 'login_unknown' | 'login_changed' | 'logout_unknown' | 'logout_unconfirmed' | 'logout_changed'
   | 'reset_input_invalid' | 'reset_unknown' | 'reset_request_unknown'
   | 'terms_changed' | 'update_required' | 'email_input_invalid' | 'email_context_invalid'
   | 'registration_input_invalid' | 'email_format_invalid' | 'email_too_large'

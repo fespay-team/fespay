@@ -24,8 +24,10 @@ export async function readAuthState(
   if (expiresAt <= now()) return { status: 'stale' };
   // An anonymous context ends the pending login and allows a new sign-in.
   if (expectedLogin && context.authentication_stage !== 'ANONYMOUS' && context.authentication_stage !== expectedLogin.stage) {
-    const unconfirmed = expectedLogin.stage === 'ANONYMOUS' && !expectedLogin.logoutConfirmed;
-    throw new AuthRequestError(authIssue(unconfirmed ? 'logout_unconfirmed' : 'login_changed'));
+    if (expectedLogin.stage === 'ANONYMOUS') {
+      throw new AuthRequestError(authIssue(expectedLogin.logoutConfirmed ? 'logout_changed' : 'logout_unconfirmed'));
+    }
+    throw new AuthRequestError(authIssue('login_changed'));
   }
 
   if (!context.authenticated) {

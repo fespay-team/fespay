@@ -105,8 +105,12 @@ test('a revoked cookie cannot automatically load another session or a login chal
     await f.controller.logout();
     const state = f.controller.getSnapshot();
     assert.equal(state.status, 'error');
-    assert.equal(state.issue.kind, 'login_changed');
+    assert.equal(state.issue.kind, 'logout_changed');
+    assert.match(render(state), /ログアウト後にログイン状態が変わりました/);
+    assert.match(render(state), /href="\/">アカウント画面を開く/);
+    assert.doesNotMatch(render(state), /本人情報<|@|active-token|challenge-token/);
     await f.controller.refresh();
+    assert.match(render(f.controller.getSnapshot()), /アカウント画面を開く/);
     assert.equal(f.controller.getSnapshot().status, 'error');
     assert.deepEqual(f.calls, ['context', 'session', 'logout', 'context', 'context']);
     f.setContext(anonymous);

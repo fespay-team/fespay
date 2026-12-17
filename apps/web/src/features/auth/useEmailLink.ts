@@ -31,7 +31,8 @@ export function useEmailLink(purpose: Purpose, link: VerificationLink, state: Au
     || (state.status === 'ready' && state.context.authentication_stage !== 'ANONYMOUS');
   const issue = state.status === 'error' ? state.issue : undefined;
   const problem = terminalIssue(purpose, link.hadToken ? issue : authIssue('link_invalid'));
-  const discard = done || otherSession || Boolean(problem);
+  const failedRecheck = state.status === 'error' && state.hadActiveContext === true;
+  const discard = done || otherSession || failedRecheck || Boolean(problem);
 
   useEffect(() => {
     if (discard) link.clear();
@@ -39,6 +40,5 @@ export function useEmailLink(purpose: Purpose, link: VerificationLink, state: Au
 
   // A stale or pending check does not tell us whether resending is available.
   const pending = (state.status === 'loading' || state.status === 'stale') && !state.checkingAnonymous;
-  const failedRecheck = state.status === 'error' && state.hadActiveContext === true;
   return { done, otherSession, problem, showAccountLink: otherSession || pending || failedRecheck };
 }

@@ -70,6 +70,54 @@ test('only local session writes notify peers, without identifiers or self-invali
   assert.equal(page.stopped(), true);
 });
 
+test('uncertain session writes also invalidate peers, but rejected requests do not', t => {
+  const page = tab(t);
+  const stop = observeSessionChanges(() => assert.fail('sender should not be invalidated'));
+  for (const path of ['/email/login', '/email/password-reset', '/sessions/revoke']) {
+    const name = origin + '/v1/auth' + path;
+    const before = page.sent.length;
+    for (const responseStatus of [400, 401, 403, 409, 429]) page.emit({ name, responseStatus });
+    page.emit({ name: origin + '/v1/auth/email/password-reset-requests', responseStatus: 503 });
+    assert.equal(page.sent.length, before);
+    for (const responseStatus of [0, 204, 500, 502, 503, 504]) {
+      const count = page.sent.length;
+      page.emit({ name, responseStatus });
+      assert.deepEqual(page.sent.slice(count), ['invalidate'], path + ' ' + responseStatus);
+    }
+  }
+  stop?.();
+});
+
+test('uncertain writes notify peers even when the browser supplies no timing entry', async t => {
+  const page = tab(t);
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
+  const times = { checked_at: new Date(0).toISOString(), expires_at: new Date(60_000).toISOString() };
+  const unavailable = async () => { throw new TypeError('lost response'); };
+  for (const action of ['logout', 'reset', 'login', 'request-reset'] as const) {
+    const controller = createAuthController({
+      async getContext() {
+        const base = { ...times, csrf_token: 'test' };
+        return action === 'logout'
+          ? { ...base, authenticated: true, authentication_stage: 'AUTHENTICATED' }
+          : { ...base, authenticated: false, authentication_stage: 'ANONYMOUS' };
+      },
+      async getMySession() { return testSession(0); },
+      logout: unavailable, loginEmail: unavailable, submitEmail: unavailable,
+    });
+    const stop = observeAuth(controller, new EventTarget(), doc);
+    await settled();
+    const before = page.sent.length;
+    const email = 'guest@example.test';
+    if (action === 'logout') await controller.logout();
+    if (action === 'login') await controller.login({ email, password: crypto.randomUUID() });
+    if (action === 'reset') await controller.submitEmail({ kind: 'reset', token: crypto.randomUUID(), newPassword: crypto.randomUUID() });
+    if (action === 'request-reset') await controller.submitEmail({ kind: 'request-reset', email });
+    assert.equal(controller.getSnapshot().status, 'error');
+    assert.deepEqual(page.sent.slice(before), action === 'request-reset' ? [] : ['invalidate'], action);
+    stop();
+  }
+});
+
 test('another tab can hide a visible identity but cannot trigger a session read or a reply', async t => {
   const page = tab(t);
   let reads = 0;

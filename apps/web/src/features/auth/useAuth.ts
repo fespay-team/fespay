@@ -36,7 +36,7 @@ export function observeAuth(
     discardDraft?.();
     controller.invalidate(undefined, 'discard-form');
   };
-  const stopSessionChanges = observeSessionChanges(discardForm);
+  const stopSessionChanges = observeSessionChanges(discardForm, controller);
   const onPageShow = (event: Event) => {
     if ('persisted' in event && event.persisted === true) discardForm();
   };
