@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { validCsrf } from './auth-tokens.js';
+import { clientRevisions } from './client-policy.js';
 import { ApiError, readJson } from './http-input.js';
 import type { Actor } from './session-api.js';
 
@@ -34,7 +35,7 @@ export function createQrTokenApi(options: {
     const result = await options.withActor(request.headers, async (client, actor) => {
       if (!validCsrf(options.codec, request.headers.get('X-CSRF-Token'), 'session:' + actor.privateId, actor.now))
         throw new ApiError('CSRF_INVALID', 403);
-      if (revision < 1) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
+      if (revision < clientRevisions.minimum_write_revision) throw new ApiError('CLIENT_UPDATE_REQUIRED', 409);
       if (actor.account.status !== 'ACTIVE') throw forbidden();
 
       const event = (await client.query(

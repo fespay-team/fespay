@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { createApp } from '../src/app.js';
 import { createAuth } from '../src/auth.js';
 import { SESSION_COOKIE } from '../src/auth-tokens.js';
+import { clientRevisions } from '../src/client-policy.js';
 import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
 import { createSessionApi } from '../src/session-api.js';
@@ -164,6 +165,61 @@ test('reception QR issuance through the session API and PostgreSQL', { timeout: 
         assert.equal(serialized.includes(Buffer.from(token).toString('hex')), false);
       }
       assert.deepEqual(after.business, before.business);
+    });
+
+    const raiseMinimum = (subtest: import('node:test').TestContext) => {
+      const revisions: Readonly<Record<keyof typeof clientRevisions, number>> = clientRevisions;
+      subtest.mock.property(revisions, 'current_revision', 3);
+      subtest.mock.property(revisions, 'minimum_write_revision', 2);
+    };
+    const assertRevisionHeaders = (response: Response) => {
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.equal(response.headers.get('X-FesPay-Contract-Revision'), String(clientRevisions.current_revision));
+      assert.equal(response.headers.get('X-FesPay-Min-Write-Revision'), String(clientRevisions.minimum_write_revision));
+    };
+    const assertUpdateRequired = async (response: Response) => {
+      assertRevisionHeaders(response);
+      const error = await rejected(response, 409, 'CLIENT_UPDATE_REQUIRED');
+      assert.equal(error.retryable, false);
+      assert.deepEqual(error.update_hint, { ...clientRevisions, policy_path: '/v1/client-policy' });
+    };
+
+    await t.test('M01-01: raising the write minimum rejects revision 1 without issuing a QR', async (subtest) => {
+      raiseMinimum(subtest);
+      const before = await snapshot();
+      await assertUpdateRequired(await issue(body, { 'X-FesPay-Client-Revision': '1' }));
+      assert.deepEqual(await snapshot(), before);
+    });
+
+    await t.test('M01-02: the minimum write revision can issue one QR below the current revision', async (subtest) => {
+      raiseMinimum(subtest);
+      const before = await snapshot();
+      const response = await issue(body, { 'X-FesPay-Client-Revision': '2' });
+      assert.equal(response.status, 201);
+      assertRevisionHeaders(response);
+      const digest = createHash('sha256').update((await response.json()).token).digest();
+      const after = await snapshot();
+      assert.equal(after.tokens.length, before.tokens.length + 1);
+      const issued = after.tokens.find((row) => row.token_hash.equals(digest));
+      assert.ok(issued);
+      assert.equal(issued.purpose, 'RECEPTION');
+      assert.equal(issued.event_id, eventId);
+      assert.equal(issued.subject_account_id, subject);
+      assert.deepEqual(after.tokens.filter((row) => row.id !== issued.id), before.tokens);
+      assert.equal(after.audit.length, before.audit.length + 1);
+      assert.equal(after.audit.filter((row) => row.action === 'RECEPTION_QR_ISSUED' &&
+        row.target_id === issued.id && row.event_id === eventId && row.actor_account_id === subject).length, 1);
+      assert.deepEqual(after.business, before.business);
+    });
+
+    await t.test('M01-03: a missing client revision is treated as zero without writes', async () => {
+      const before = await snapshot();
+      const withoutRevision = new Headers(headers);
+      withoutRevision.delete('X-FesPay-Client-Revision');
+      await assertUpdateRequired(await api.request(config.origin + '/v1/qr-tokens', {
+        method: 'POST', headers: withoutRevision, body: JSON.stringify(body),
+      }));
+      assert.deepEqual(await snapshot(), before);
     });
 
     await t.test('rejects bad credentials, non-participants, disallowed events and invalid requests without writes', async () => {
