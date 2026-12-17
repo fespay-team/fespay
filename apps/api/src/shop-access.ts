@@ -87,13 +87,25 @@ export async function canUseShop(
 export async function canBrowseCatalog(db: PoolClient, actorId: string, eventId: string, shop: Shop) {
   if (!shop.visible || !shop.products_enabled || shop.lifecycle === 'DRAFT' || shop.status === 'ARCHIVED')
     return false;
-  return isActiveMember(db, actorId, eventId);
+  return isActiveParticipant(db, actorId, eventId);
 }
 
-export async function isActiveMember(db: PoolClient, actorId: string, eventId: string) {
-  const { rowCount } = await db.query(
-    `SELECT 1 FROM public.memberships WHERE event_id=$1 AND account_id=$2 AND status='ACTIVE' FOR SHARE`,
+export function assertParticipantWalletState(participantJoinedAt: unknown, walletId: string | null) {
+  if (Boolean(participantJoinedAt) !== Boolean(walletId))
+    throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);
+}
+
+export async function isActiveParticipant(db: PoolClient, actorId: string, eventId: string) {
+  const { rows: [member] } = await db.query<{
+    status: string; participant_joined_at: Date | null; wallet_id: string | null;
+  }>(
+    `SELECT m.status,m.participant_joined_at,w.id AS wallet_id
+       FROM public.memberships m
+       LEFT JOIN public.wallets w ON w.event_id=m.event_id AND w.account_id=m.account_id
+      WHERE m.event_id=$1 AND m.account_id=$2 FOR SHARE OF m`,
     [eventId, actorId],
   );
-  return !!rowCount;
+  if (!member) return false;
+  assertParticipantWalletState(member.participant_joined_at, member.wallet_id);
+  return member.status === 'ACTIVE' && member.participant_joined_at !== null && member.wallet_id !== null;
 }

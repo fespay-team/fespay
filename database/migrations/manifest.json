@@ -53,5 +53,10 @@
     "id": "0011-product-catalog-indexes",
     "file": "database/migrations/0011-product-catalog-indexes.sql",
     "sha256": "28611734c8e6077726af4b9386e514d82435a36d05d83ff5da58efad848c774f"
+  },
+  {
+    "id": "0012-membership-participation-state",
+    "file": "database/migrations/0012-membership-participation-state.sql",
+    "sha256": "36253d18335cb23422b97aa59b8c6207b4d4af433d5ea41e0edcf5c51bb000d6"
   }
 ]

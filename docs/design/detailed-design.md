@@ -187,6 +187,10 @@ PREPAREDでは現金を渡さず、HELD遷移時にwalletをロックし、元�
 
 ### 9.2 個別排他
 
+#### E03参加状態
+
+memberships.joined_atはmembership作成日時、participant_joined_atは現在の一般参加確定日時とする。一般参加一覧・詳細・退出はparticipant_joined_atが設定されたmembershipだけを対象とする。participant_joined_atがNULLかつwalletなしはスタッフ所属のみ、日時ありかつwalletありは一般参加済みとして扱う。両者の不整合は503相当で拒否し自動修復しない。一般参加時は現行条件への同意・参加資格・参加方式を確認し、既存のスタッフmembershipならそのIDとgrantを維持し、条件版・参加確定日時・wallet・監査・Outbox・冪等性結果を同一Txで更新する。参加者のLEFT状態からの明示的な再参加は、同じmembership/walletを再利用し、現在の参加条件・参加資格・参加方式・開催期間を再確認する。再参加では新しいIdempotency-Keyと現在のmembership expected_versionを要求し、条件付き更新でLEFTからACTIVEへ遷移させる。missing expected_versionは422 VALIDATION_ERROR、古い版は409 VERSION_CONFLICTとする。再参加時にparticipant_joined_atを再参加確定時刻へ更新し、過去の参加確定日時、退出日時、同意版は監査記録に保持する。解除済みgrantは再有効化せず、LEFT membershipに有効grantが残る異常状態では再参加を拒否する。SUSPENDEDは再参加を拒否する。再送は保存済み冪等キーを照合し、退出前の成功済みjoinEventキーで参加状態を復元しない。S02はmembership/grantのみを作り、walletとparticipant_joined_atは変更しない。
+
 | 競合 | ロック/制約・競合時 |
 |---|---|
 | wallet同時更新 | wallet行をevent/account順でFOR UPDATE。残高不足なら409、部分確定しない |

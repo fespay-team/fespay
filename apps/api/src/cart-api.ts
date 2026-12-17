@@ -10,7 +10,7 @@ import {
 import { ApiError, readJson } from './http-input.js';
 import { itemRequestExpired } from './product-reservations.js';
 import { enqueueCartChanges } from './resource-outbox.js';
-import { getShop, isActiveMember, notFound } from './shop-access.js';
+import { getShop, isActiveParticipant, notFound } from './shop-access.js';
 
 const quantities = z.array(z.strictObject({ product_id: uuid, quantity: z.number().int().min(1).max(999) }))
   .max(50).refine(lines => new Set(lines.map(line => line.product_id)).size === lines.length);
@@ -133,7 +133,7 @@ async function readCommandTarget(db: PoolClient, actorId: string, eventId: strin
   if (saved.result_kind === 'cart') return getOwnedCart(db, actorId, eventId, id, 'SHARE');
   if (saved.result_kind !== 'shop') throw notFound();
   requireVisibleCartShop(await getShop(db, eventId, id, 'share'));
-  if (!await isActiveMember(db, actorId, eventId)) throw notFound();
+  if (!await isActiveParticipant(db, actorId, eventId)) throw notFound();
   return undefined;
 }
 
@@ -167,7 +167,7 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
       const saved = await recoverCartCommand(db, scope, hash);
       if (saved) return readCart(db, actorId, eventId, saved);
       const shop = await getShop(db, eventId, shopId, 'share');
-      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
+      if (!await isActiveParticipant(db, actorId, eventId)) throw notFound();
       const cartId = await applyEventCommand(db, {
         ...scope, shopId, hash, revision, requestId, resourceType: 'cart',
         rejection: { resourceType: 'shop', resourceId: shopId, queryPath: shopPath(eventId, shopId) },
@@ -213,7 +213,7 @@ export function registerCartRoutes(router: Hono, withSession: EventSession) {
       const saved = await recoverCartCommand(db, scope, hash);
       if (saved) return readCart(db, actorId, eventId, saved);
       const shop = await getShop(db, eventId, shopId, 'share');
-      if (!await isActiveMember(db, actorId, eventId)) throw notFound();
+      if (!await isActiveParticipant(db, actorId, eventId)) throw notFound();
       const applied = await applyEventCommand(db, {
         ...scope, shopId, hash, revision, requestId, resourceType: 'cart',
         rejection: { resourceType: 'cart', resourceId: cartId, queryPath: cartPath(eventId, cartId) },

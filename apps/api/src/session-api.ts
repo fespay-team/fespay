@@ -43,8 +43,9 @@ import { listIdentities } from './identity-list.js';
 import { ChargeSubjectChanged, createChargeApi, type ChargeSubject, type FindChargeSubject, type WithChargeActor } from './charge-api.js';
 import { createWalletApi } from './wallet-api.js';
 import { registerCartRoutes } from './cart-api.js';
+import { registerParticipationRoutes } from './participation-api.js';
 import { registerProductRoutes } from './product-api.js';
-import { EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
+import { CommittedApiError, EventCommandError, transactionResultPath, type EventSession } from './event-commands.js';
 import {
   cookie,
   csrf,
@@ -379,11 +380,12 @@ export function createSessionApi(
           if (actor.account.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 403);
           const data = await action(db, actor.accountId, revision, requestIds.get(c.req.raw)!);
           // Commit a saved rejection before exposing its error to the client.
-          if (data instanceof EventCommandError) return data;
+          if (data instanceof EventCommandError || data instanceof CommittedApiError) return data;
           return response(data, [sessionCookie(headers, actor)], status);
         });
         if (!result) throw unauthorized();
         if (result instanceof EventCommandError) throw result;
+        if (result instanceof CommittedApiError) throw result.error;
         return result;
       } catch (error) {
         // PostgreSQL has aborted these transactions. Retry from a fresh session
@@ -397,6 +399,7 @@ export function createSessionApi(
   };
   registerProductRoutes(router, withEventSession, config.secret);
   registerCartRoutes(router, withEventSession);
+  registerParticipationRoutes(router, withEventSession, config.secret);
   const retiredPreauth = (value: string) =>
     inTransaction(
       pool,

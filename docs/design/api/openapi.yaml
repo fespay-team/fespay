@@ -3924,7 +3924,7 @@ paths:
       tags:
       - Events
       summary: 本人の参加イベント一覧
-      description: 非掲載・非公開・退出済みも本人の履歴資格で取得。業務grantは返さない。
+      description: 一般参加確定日時がある本人履歴のみ取得する。スタッフ所属のみは含めず、業務grantは返さない。
       x-api-ids:
       - E03
       x-requirement-ids:
@@ -3975,7 +3975,7 @@ paths:
       tags:
       - Events
       summary: 条件同意と必要なパスワードで参加
-      description: 条件版一致・公開状態を検証し(account,event)一意で参加/残高0のwalletを同時作成。10回/10min誤入力後15min停止。既参加の同版再送は同じ参加を返し残高を初期化しない。業務権限は増やさない。
+      description: 条件版一致・公開状態を検証し(account,event)一意で一般参加を確定する。walletとparticipant_joined_atを同一Txで保存する。ACTIVEなスタッフmembershipがある場合は現行条件・参加資格・参加方式を再確認し、membershipとgrantを維持して参加確定日時とwalletを作成する。participant_joined_atとwalletの不整合は自動補正しない。LEFTの一般参加者は新しいIdempotency-Keyと現在のmembership versionをexpected_versionで指定して再参加できる。再参加時も現行条件・参加資格・参加方式・開催期間を確認し、同じmembershipとwalletを再利用してLEFTからACTIVEへ条件付き遷移する。missing expected_versionは422 VALIDATION_ERROR、古い版は409 VERSION_CONFLICT。participant_joined_atは再参加確定時刻へ更新し、過去の参加・退出・同意履歴は監査記録に保持する。解除済みgrantは再有効化せず、LEFT membershipに有効grantが残る場合とSUSPENDEDでは再参加を拒否する。退出前の成功済みjoinEventキーの再送は参加状態を変更しない。10回/10min誤入力後15min停止。既参加の同版再送は同じ参加を返し残高を初期化しない。業務権限は増やさない。
       x-api-ids:
       - E03
       x-requirement-ids:
@@ -4028,7 +4028,7 @@ paths:
       - sessionCookie: []
         csrfToken: []
       x-state-transitions:
-      - 対象版と最新権限を再確認し、更新・監査を同一Txで確定
+      - LEFTの再参加はexpected_versionを照合し、参加状態・同意・参加確定日時・監査・Outbox・冪等性結果を同一Txで確定。walletは既存行を再利用
       x-idempotency-scope: EVENT
       requestBody:
         required: true
@@ -4101,7 +4101,7 @@ paths:
       tags:
       - Events
       summary: 精算済み本人参加を退出
-      description: 残高3区分・未完了注文・未決案件が残ると409 PARTICIPATION_NOT_SETTLED。LEFT履歴を保持し共通アカウントは削除しない。
+      description: 一般参加確定済みの本人だけを対象とする。残高3区分・未完了注文・未決案件が残ると409 PARTICIPATION_NOT_SETTLED。LEFT履歴を保持し共通アカウントは削除しない。スタッフ所属だけのmembershipは参加履歴として扱わない。
       x-api-ids:
       - E03
       x-requirement-ids:
@@ -5847,7 +5847,7 @@ paths:
       tags:
       - Staff
       summary: 招待先本人が受諾
-      description: 秘密はパスに置かない。issuer現権限/主催者許可/宛先/72hをTxで再検証。範囲不足を勝手に縮小せず拒否。参加/所属を作成しgrantは1回のみ、並行同本人の再送は同じgrantを返す。
+      description: 秘密はパスに置かない。issuer現権限/主催者許可/宛先/72hをTxで再検証。accepted=trueは現行event_settings.policy_versionへの同意として記録する。スタッフ所属membershipとgrantを作るがwalletとparticipant_joined_atは作らず、一般参加とは区別する。範囲不足を勝手に縮小せず拒否。並行同本人の再送は同じgrantを返す。
       x-api-ids:
       - S02
       x-requirement-ids:
@@ -5856,7 +5856,7 @@ paths:
       x-acceptance-test-ids:
       - AT-013
       - AT-014
-      x-authorization: 確認済み宛先本人。membership不要
+      x-authorization: 確認済み宛先本人。事前membership不要
       responses:
         '200':
           description: 正本の現在状態。更新時はCOMMIT後に返す
@@ -14630,6 +14630,9 @@ components:
           minLength: 8
           maxLength: 64
           writeOnly: true
+        expected_version:
+          $ref: '#/components/schemas/Version'
+          description: LEFTの一般参加membershipから再参加する場合に必須。初回参加・ACTIVEスタッフ所属からの一般参加では省略する。欠落は422 VALIDATION_ERROR、現在版と異なる値は409 VERSION_CONFLICT。
     LeaveEvent:
       type: object
       additionalProperties: false

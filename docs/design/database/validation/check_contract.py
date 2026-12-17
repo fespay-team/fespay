@@ -35,11 +35,22 @@ def main():
     diagram=set(re.findall(r'^  (\w+)$',(ROOT/'er-diagram.md').read_text(),re.M))
     assert tables==documented==diagram, 'table/ER/document inventory differs'
     physical=(ROOT/'physical-schema.md').read_text()
+    migration_manifest=json.loads((REPO/'database/migrations/manifest.json').read_text())
+    participation_state=next((m for m in migration_manifest if m['id']=='0012-membership-participation-state'),None)
+    if participation_state:
+        migration_source=(REPO/participation_state['file']).read_bytes()
+        assert hashlib.sha256(migration_source).hexdigest()==participation_state['sha256'], '0012 checksum differs'
+        assert re.search(rb'^ALTER TABLE public\.memberships ADD COLUMN participant_joined_at timestamptz;$',migration_source,re.M), '0012 does not add the approved membership field'
     for table in tables:
         body=re.search(r'CREATE TABLE '+table+r' \((.*?)\n\);',sql,re.S).group(1)
-        documented_body=re.search(r'^### '+table+r'\n\n```sql\n(.*?)```',physical,re.M|re.S).group(1)
+        fence=chr(96)*3
+        documented_body=re.search(r'^### '+table+r'\n\n'+fence+r'sql\n(.*?)'+fence,physical,re.M|re.S).group(1)
         normalize=lambda value: [line.strip() for line in value.splitlines() if line.strip()]
-        assert normalize(body)==normalize(documented_body), f'column definition differs: {table}'
+        expected=normalize(body)
+        if table=='memberships' and participation_state:
+            assert 'joined_at timestamptz NOT NULL,' in expected, 'membership baseline lacks joined_at'
+            expected.insert(expected.index('joined_at timestamptz NOT NULL,')+1,'participant_joined_at timestamptz,')
+        assert expected==normalize(documented_body), f'column definition differs: {table}'
     inventory=json.loads((ROOT/'validation/table-inventory.json').read_text())
     assert tables==set(inventory), 'inventory changed without update'
     enum_fields=[('Transaction','type','transactions','type'),
