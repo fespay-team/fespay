@@ -1,4 +1,5 @@
-import type { AuthIssue, AuthIssueKind } from './contracts';
+import type { AuthIssue, AuthIssueKind, EmailAction } from './contracts';
+import { registrationPasswordAdvice } from './formValidation';
 
 const issueText: Record<AuthIssueKind, [string, string]> = {
   network: [
@@ -61,11 +62,40 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
     'ログイン状態が変わりました',
     '別のアカウントやセッションに切り替わった可能性があります。本人情報を非表示にしています。ほかのタブのログイン状態を確認してください。',
   ],
+  terms_changed: [
+    '利用規約が更新されました',
+    '画面を更新すると入力内容が消えます。ログイン画面で「新規登録」を選び、最新の規約を確認して再度同意してください。',
+  ],
+  update_required: [
+    '画面の更新が必要です',
+    '画面を更新すると入力内容が消えます。ログイン画面で「新規登録」を選んでやり直してください。',
+  ],
+  email_format_invalid: ['送信形式に問題があります', '繰り返し表示される場合は運営へお問い合わせください。'],
+  email_too_large: ['送信できるサイズを超えています', '入力内容を短くしてください。変更できない場合は運営へお問い合わせください。'],
+  registration_input_invalid: [
+    '入力内容を確認してください',
+    `表示名とメールアドレスを確認してください。${registrationPasswordAdvice}`,
+  ],
+  email_input_invalid: [
+    '入力内容を確認してください',
+    'メールアドレスの形式や各項目の入力条件を確認してください。',
+  ],
+  email_context_invalid: ['認証状態が変わりました', '認証状態を確認してから、もう一度お試しください。'],
+  link_invalid: ['確認リンクが無効です', '確認メールを開き、リンクをもう一度確認してください。'],
+  link_expired: ['確認リンクの期限が切れました', '確認メールを再送し、新しいリンクを開いてください。'],
+  link_used: ['この確認リンクは使用済みです', '確認がお済みの場合はログインしてください。'],
+  verification_unknown: ['確認結果を取得できませんでした', 'ログインをお試しください。未確認の場合は確認メールを再送できます。'],
+  email_request_unknown: ['受付結果を確認できませんでした', 'まず確認メールが届いているかご確認ください。'],
 };
 
 export function authIssue(kind: AuthIssueKind, retryAt?: number): AuthIssue {
   const [title, message] = issueText[kind];
   return { kind, title, message, ...(retryAt === undefined ? {} : { retryAt }) };
+}
+
+export function unknownEmailOutcome(action: EmailAction['kind'] | 'login') {
+  if (action === 'login') return authIssue('login_unknown');
+  return authIssue(action === 'verify' ? 'verification_unknown' : 'email_request_unknown');
 }
 
 export class AuthRequestError extends Error {

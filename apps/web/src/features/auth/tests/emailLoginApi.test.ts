@@ -61,6 +61,10 @@ test('only known status/code pairs produce actionable feedback; never echo serve
   for (const [status, code, kind] of [
     [401, 'AUTH_INVALID', 'invalid_credentials'], [403, 'FORBIDDEN', 'login_forbidden'],
     [403, 'CSRF_INVALID', 'login_context_invalid'], [401, 'AUTH_REQUIRED', 'login_context_invalid'],
+    [400, 'MALFORMED_REQUEST', 'email_format_invalid'],
+    [413, 'PAYLOAD_TOO_LARGE', 'email_too_large'],
+    [415, 'UNSUPPORTED_MEDIA_TYPE', 'email_format_invalid'],
+    [503, 'UNSUPPORTED_MEDIA_TYPE', 'login_unknown'],
     [422, 'VALIDATION_ERROR', 'login_input_invalid'], [503, 'AUTH_INVALID', 'login_unknown'],
     [403, 'raw-secret', 'login_unknown'],
   ] as const) {

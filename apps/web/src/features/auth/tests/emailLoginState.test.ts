@@ -81,6 +81,32 @@ test('expired, unconfirmed and read-only contexts cannot write', async () => {
   assert.deepEqual(preview.calls, ['context']);
 });
 
+test('the first login after returning to an anonymous tab rechecks once and submits only once', async () => {
+  const f = fixture(async () => {
+    f.setContext(account);
+    return signedIn;
+  });
+  await f.controller.refresh();
+  f.controller.invalidate();
+
+  const first = f.controller.login(credentials);
+  assert.deepEqual(f.calls, ['context', 'context']);
+  await Promise.all([first, f.controller.login(credentials)]);
+  assert.deepEqual(f.calls, ['context', 'context', 'login', 'context', 'session']);
+  assert.equal(f.controller.getSnapshot().status, 'ready');
+});
+
+test('after a tab switch a new session or challenge prevents login with the old form', async () => {
+  for (const next of [account, challenge]) {
+    const f = fixture(async () => signedIn);
+    await f.controller.refresh();
+    f.controller.invalidate();
+    f.setContext(next);
+    await f.controller.login(credentials);
+    assert.deepEqual(f.calls, ['context', 'context', ...(next === account ? ['session'] : [])]);
+  }
+});
+
 test('double submit, focus and manual recheck do not race a pending cookie change', async () => {
   let finish!: (result: typeof signedIn) => void;
   const f = fixture(() => new Promise(resolve => { finish = resolve; }));

@@ -6,7 +6,7 @@ import { AccountForms } from '../AccountForms';
 import { authIssue, AuthRequestError } from '../authIssues';
 import type { AuthContext } from '../contracts';
 import { createAuthController } from '../controller';
-import { formViewFor, isSubmitKey } from '../formRecovery';
+import { editHandlers, formViewFor, isSubmitKey } from '../formRecovery';
 import { contextOnly, testSession } from './sessionFixtures';
 
 const context = {
@@ -27,7 +27,7 @@ test('a 503 suspends the form; even a pending retry must not show the draft unti
   await controller.refresh();
   assert.equal(view(), 'editing');
   controller.invalidate();
-  assert.equal(view(), 'checking');
+  assert.equal(view(), 'editing');
   fail = true;
   const recheck = controller.refresh();
   assert.equal(view(), 'checking');
@@ -55,6 +55,14 @@ test('a credential failure or a different authentication stage discards the enti
   assert.equal(formViewFor({ status: 'ready', context: challenge, expiresAt: 100 }), 'discard');
 });
 
+test('returning from the terms tab keeps form actions available until a check starts', () => {
+  const view = formViewFor({ status: 'stale', checkingAnonymous: true });
+  assert.equal(view, 'editing');
+  const html = renderToStaticMarkup(createElement(AccountForms, { view, onLogin: async () => {} }));
+  assert.doesNotMatch(html, /<button[^>]*disabled/);
+  assert.equal(formViewFor({ status: 'stale' }), 'draft-only');
+});
+
 test('background verification leaves editing fields enabled and blocks submission and mode changes', () => {
   const html = renderToStaticMarkup(createElement(AccountForms, { view: 'checking' }));
   assert.doesNotMatch(html, /<(?:fieldset|input)\b[^>]*\bdisabled/);
@@ -68,4 +76,34 @@ test('only a submit Enter is blocked during recheck, not Enter accepting an IME 
   assert.equal(isSubmitKey({ ...enter, isComposing: true }), false);
   assert.equal(isSubmitKey({ ...enter, keyCode: 229 }), false);
   assert.equal(isSubmitKey({ ...enter, key: 'Tab', keyCode: 9 }), false);
+});
+
+test('submit Enter leaves the recheck to the form, but is blocked during an active check', t => {
+  // Node has no DOM. Use a scoped input stand-in for the same target check as the form.
+  class Input extends EventTarget {}
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'HTMLInputElement');
+  Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: Input });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'HTMLInputElement', original);
+    else Reflect.deleteProperty(globalThis, 'HTMLInputElement');
+  });
+
+  const recheck = t.mock.fn(async () => {});
+  const target = new Input();
+  const enter = { key: 'Enter', isComposing: false, keyCode: 13 };
+  function press(view: 'editing' | 'checking', nativeEvent = enter) {
+    const preventDefault = t.mock.fn();
+    const handlers = editHandlers({ view, recheck });
+    handlers.onKeyDownCapture({ target, nativeEvent, preventDefault });
+    return preventDefault.mock.callCount();
+  }
+
+  assert.equal(press('editing'), 0);
+  assert.equal(press('checking'), 1);
+  assert.equal(recheck.mock.callCount(), 0);
+
+  assert.equal(press('editing', { ...enter, isComposing: true }), 0);
+  assert.equal(recheck.mock.callCount(), 1);
+  assert.equal(press('editing', { ...enter, keyCode: 229 }), 0);
+  assert.equal(recheck.mock.callCount(), 2);
 });
