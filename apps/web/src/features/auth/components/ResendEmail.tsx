@@ -56,7 +56,7 @@ export function ResendEmail({ resend, reset, view, recheck }: Props) {
   }
 
   return (
-    <form className="auth-state" noValidate onSubmit={submit} {...editHandlers({ view, recheck })}>
+    <form className="auth-state" method="post" noValidate onSubmit={submit} {...editHandlers({ view, recheck })}>
       <h1>{reset ? 'パスワードの再設定' : '確認メールの再送'}</h1>
       <p>登録したアドレスを入力してください。送信は1分に1回、1時間に5回までです。</p>
       <AuthField id={id} label="メールアドレス" type="email" name="email" autoComplete="email"
@@ -65,7 +65,11 @@ export function ResendEmail({ resend, reset, view, recheck }: Props) {
       <button className="auth-button" type="submit" disabled={disabled}>
         {reset ? '再設定メールを送信' : '確認メールを再送する'}
       </button>
-      <a className="auth-button auth-button--secondary" href="/">ログイン画面へ</a>
+      {disabled ? (
+        <button type="button" className="auth-button auth-button--secondary" disabled>ログイン画面へ</button>
+      ) : (
+        <a className="auth-button auth-button--secondary" href="/">ログイン画面へ</a>
+      )}
     </form>
   );
 }

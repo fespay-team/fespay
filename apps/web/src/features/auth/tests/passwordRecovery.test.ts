@@ -40,6 +40,7 @@ test('only a connected login links to a recovery form, which asks for email only
   assert.doesNotMatch(login(true), /<button[^>]*>パスワードを忘れた方<\/button>/);
   const html = renderToStaticMarkup(createElement(ResendEmail, { reset: true, resend: () => {} }));
   assert.match(html, /name="email"/);
+  assert.match(html, /<form[^>]*method="post"/i);
   assert.match(html, /再設定メールを送信/);
   assert.doesNotMatch(html, /name="password"|displayName|確認メールを再送/);
 });
@@ -67,6 +68,9 @@ test('only one reset fragment is accepted, URL is cleared and no secret is rende
   const html = render(anonymous);
   assert.match(html, /name="password"/);
   assert.match(html, /name="confirmPassword"/);
+  assert.match(html, /<form[^>]*method="post"/i);
+  assert.match(html, /aria-label="新しいパスワードを表示する"/);
+  assert.match(html, /aria-label="新しいパスワード（確認）を表示する"/);
   assert.equal(html.match(/autoComplete="new-password"/gi)?.length, 2);
   assert.doesNotMatch(html, /private-reset|test-csrf/);
   link.clear();
@@ -79,6 +83,20 @@ test('only one reset fragment is accepted, URL is cleared and no secret is rende
     assert.ok(invalidHtml.includes(forgotPasswordPath));
     assert.match(invalidHtml, /ログイン画面へ/);
     assert.doesNotMatch(invalidHtml, /<form/);
+  }
+});
+
+test('each password toggle controls its own field and starts in the hidden state', () => {
+  const { render } = open();
+  const html = render(anonymous);
+  for (const [field, label] of [['password', '新しいパスワード'], ['confirmPassword', '新しいパスワード（確認）']]) {
+    const input = html.match(/<input\b[^>]*>/g)?.find(tag => tag.includes('name="' + field + '"'));
+    const id = input?.match(/\bid="([^"]+)"/)?.[1];
+    assert.ok(id);
+    const toggle = html.match(/<button\b[^>]*>/g)?.find(tag => tag.includes('aria-label="' + label + 'を表示する"'));
+    assert.ok(toggle);
+    assert.ok(toggle.includes('aria-controls="' + id + '"'));
+    assert.match(toggle, /aria-pressed="false"/);
   }
 });
 

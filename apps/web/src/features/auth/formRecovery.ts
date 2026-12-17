@@ -33,7 +33,8 @@ export function editHandlers({ view, recheck }: FormRecoveryProps) {
     },
     onInputCapture: onEdit,
     onKeyDownCapture(event: { target: EventTarget; nativeEvent: FormKey; preventDefault(): void }) {
-      if (!(event.target instanceof HTMLInputElement)) return;
+      // Let input events trigger checks for edits. Rechecking on Tab can skip the submit button.
+      if (!(event.target instanceof HTMLInputElement) || event.nativeEvent.key !== 'Enter') return;
       // A submit starts its own recheck. Don't disable its button before Enter reaches the form.
       if (isSubmitKey(event.nativeEvent)) {
         if (view === 'checking') event.preventDefault();

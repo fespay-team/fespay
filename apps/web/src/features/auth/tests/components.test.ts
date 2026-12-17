@@ -61,6 +61,8 @@ test('password rules match the operation before the first submission', () => {
       onLogin: async () => {},
       registration: mode === 'register' ? { termsUrl: '/terms/registration/1', verifiedTerms: { current: undefined }, policy: 'available', submit: async () => {} } : undefined,
     }));
+    assert.match(html, /<form[^>]*method="post"/i);
+    assert.match(html, /aria-label="パスワードを表示する"/);
     assert.match(html, /15〜128文字.*前後の空白/);
     if (mode === 'register') {
       assert.match(html, /よく使われるパスワード.*同じ文字の繰り返し/);

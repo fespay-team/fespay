@@ -33,7 +33,7 @@
   text-underline-offset: 2px;
 }
 .auth-forgot { justify-self: end; margin-top: -.625rem; }
-.auth-resend { display: grid; place-items: center; min-height: 44px; }
+.auth-forgot, .auth-resend { display: grid; place-items: center; min-height: 44px; }
 
 .auth-divider {
   display: flex;

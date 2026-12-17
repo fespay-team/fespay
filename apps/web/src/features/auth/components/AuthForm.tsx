@@ -15,7 +15,7 @@ export function AuthForm(props: AuthFormProps) {
   const isLogin = draft.mode === 'login';
 
   return (
-    <form onSubmit={submit} noValidate aria-label={isLogin ? 'ログイン' : '新規登録'}>
+    <form method="post" onSubmit={submit} noValidate aria-label={isLogin ? 'ログイン' : '新規登録'}>
       <fieldset className="auth-fields" aria-label="アカウント情報" disabled={terms.state.status === 'confirming'}>
         {!isLogin && (
           <AuthField

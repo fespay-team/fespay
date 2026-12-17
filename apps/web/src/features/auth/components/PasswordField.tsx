@@ -22,7 +22,7 @@ export function PasswordField(props: AuthFieldProps) {
         <button
           type="button"
           className="auth-password-toggle"
-          aria-label={visible ? 'パスワードを隠す' : 'パスワードを表示する'}
+          aria-label={props.label + 'を表示する'}
           aria-controls={props.id}
           aria-pressed={visible}
           onClick={() => setVisible(current => !current)}
