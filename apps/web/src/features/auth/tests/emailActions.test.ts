@@ -5,7 +5,7 @@ import type { AuthIssueKind, EmailAction } from '../contracts';
 
 const email = 'guest@example.test';
 const password = ' password with spaces 🎆 ';
-const registration = { kind: 'register', displayName: '来場者', email, password, accepted: true } as const;
+const registration = { kind: 'register', termsVersion: '1', displayName: '来場者', email, password, accepted: true } as const;
 const verify = { kind: 'verify', token: 'private-link' } as const;
 const resend = { kind: 'resend', email } as const;
 const ack = { accepted: true, checked_at: '2026-12-14T10:10:00.123Z' };
@@ -50,6 +50,9 @@ for (const [action, path, body, status] of [
 test('missing consent, CSRF or an empty/oversized link never causes a request', async () => {
   let calls = 0;
   const fetcher = async () => { calls++; return Response.json(ack); };
+  for (const termsVersion of ['', '0', '01', '1.5', '/terms', '１']) {
+    await assert.rejects(send({ ...registration, termsVersion }, fetcher), expectIssue('email_input_invalid'));
+  }
   await assert.rejects(send({ ...registration, accepted: false }, fetcher), expectIssue('email_input_invalid'));
   await assert.rejects(send(registration, fetcher, ''), expectIssue('email_context_invalid'));
   for (const token of ['', 'a'.repeat(1025)]) {

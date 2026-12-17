@@ -10,12 +10,12 @@ import { RegistrationTerms } from './RegistrationTerms';
 export function AuthForm(props: AuthFormProps) {
   const id = useId();
   const { actionsDisabled, draft, registration } = props;
-  const { errors, notice, change, submit, setNotice, clearConsentError } = useAuthForm(props);
+  const { errors, notice, change, submit, setNotice, clearConsentError, terms } = useAuthForm(props);
   const isLogin = draft.mode === 'login';
 
   return (
     <form onSubmit={submit} noValidate aria-label={isLogin ? 'ログイン' : '新規登録'}>
-      <fieldset className="auth-fields" aria-label="アカウント情報">
+      <fieldset className="auth-fields" aria-label="アカウント情報" disabled={terms.state.status === 'confirming'}>
         {!isLogin && (
           <AuthField
             id={`${id}-name`} name="displayName" label="表示名" required autoComplete="nickname"
@@ -46,12 +46,12 @@ export function AuthForm(props: AuthFormProps) {
             パスワードを忘れた方
           </button>
         )}
-        {registration && <RegistrationTerms registration={registration} error={errors.accepted} onChange={clearConsentError} />}
+        {registration && <RegistrationTerms registration={registration} terms={terms} error={errors.accepted} onChange={clearConsentError} />}
         {Object.values(errors).some(Boolean) && (
           <AuthNotice kind="error" title="入力内容を確認してください。">各項目の案内に沿って修正してください。</AuthNotice>
         )}
         {notice && <AuthNotice title={notice} />}
-        <button className="auth-button" type="submit" disabled={actionsDisabled || (registration && registration.policy !== 'available')}>
+        <button className="auth-button" type="submit" disabled={actionsDisabled || (registration && (registration.policy !== 'available' || terms.state.status !== 'ready'))}>
           {isLogin ? 'ログイン' : '新規登録'}
         </button>
         <div className="auth-divider"><span>または</span></div>

@@ -21,7 +21,7 @@ interface Props {
 }
 
 export function AuthApp({ adapter = liveAdapter, termsUrl, verification, resend }: Props) {
-  const { state, refresh, login, submitEmail } = useAuth(adapter);
+  const { state, refresh, login, submitEmail, rejectedTermsVersion } = useAuth(adapter);
   const url = termsLink(termsUrl);
   const policy = useRegistrationPolicy(
     Boolean(url && adapter.submitEmail && !verification && !resend),
@@ -48,7 +48,9 @@ export function AuthApp({ adapter = liveAdapter, termsUrl, verification, resend 
       <AccountForms
         view={view}
         onLogin={adapter.loginEmail ? login : undefined}
-        registration={url && adapter.submitEmail ? { termsUrl: url, policy, submit: submitEmail } : undefined}
+        registration={url && adapter.submitEmail ? {
+          termsUrl: url, policy, submit: submitEmail, rejectedVersion: rejectedTermsVersion,
+        } : undefined}
         recheck={recheck}
         loginRequired={state.status === 'ready' && !state.session && state.loginRequired}
       />

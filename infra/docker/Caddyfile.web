@@ -5,6 +5,12 @@
   handle /healthz {
     respond "ok" 200
   }
+  handle /terms/registration/* {
+    root * /srv
+    header Cache-Control "no-store"
+    try_files {path}.html {path} =404
+    file_server
+  }
   handle /assets/* {
     root * /srv
     header Cache-Control "public, max-age=31536000, immutable"

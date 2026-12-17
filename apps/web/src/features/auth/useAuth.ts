@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createAuthController } from './controller';
+import { observeSessionChanges } from './sessionChanges';
 import type { AuthAdapter } from './contracts';
 
 /** The context GET counts as session activity: passive events only discard local state. */
@@ -27,6 +28,7 @@ export function observeAuth(
   // The cookie can change even while the first context read is still pending.
   // Never let a response started before a lifecycle change restore personal data.
   const invalidate = () => controller.invalidate();
+  const stopSessionChanges = observeSessionChanges(invalidate);
   const onPageShow = (event: Event) => {
     if ('persisted' in event && event.persisted === true) invalidate();
   };
@@ -39,6 +41,7 @@ export function observeAuth(
   if (page.visibilityState === 'visible') void controller.refresh();
   else controller.invalidate();
   return () => {
+    stopSessionChanges?.();
     unsubscribe();
     clearTimeout(timer);
     windowEvents.removeEventListener('focus', invalidate);
@@ -54,5 +57,8 @@ export function useAuth(adapter: AuthAdapter) {
   const [controller] = useState(() => createAuthController(adapter));
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   useEffect(() => observeAuth(controller), [controller]);
-  return { state, refresh: controller.refresh, login: controller.login, submitEmail: controller.submitEmail };
+  return {
+    state, refresh: controller.refresh, login: controller.login, submitEmail: controller.submitEmail,
+    rejectedTermsVersion: controller.rejectedTermsVersion,
+  };
 }

@@ -34,6 +34,18 @@
 .auth-field-error { color: #a52828; }
 
 .auth-terms { font-size: .875rem; }
+.auth-terms-body {
+  margin-top: .75rem;
+  padding: .875rem;
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--auth-border);
+  border-radius: 9px;
+  line-height: 1.8;
+}
+.auth-terms-body h2 { margin: 1rem 0 .25rem; font-size: .95rem; }
+.auth-terms-body h2:first-child { margin-top: 0; }
+.auth-terms-body p + p { margin-top: .75rem; }
 .auth-terms a, .auth-terms label { display: flex; align-items: center; min-height: 44px; }
 .auth-terms a { color: var(--auth-blue); text-underline-offset: .2em; }
 .auth-terms label { cursor: pointer; gap: .55rem; }

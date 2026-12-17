@@ -73,7 +73,7 @@ export type EmailLogin = (
 ) => Promise<LoginResult>;
 
 export type EmailAction =
-  | { kind: 'register'; displayName: string; email: string; password: string; accepted: boolean }
+  | { kind: 'register'; termsVersion: string; displayName: string; email: string; password: string; accepted: boolean }
   | { kind: 'resend'; email: string }
   | { kind: 'verify'; token: string };
 

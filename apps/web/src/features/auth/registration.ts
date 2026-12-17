@@ -7,17 +7,12 @@ import { isUtc } from './utcTime';
 
 export interface Registration {
   termsUrl: string;
+  rejectedVersion?: string;
   policy: 'checking' | 'available' | 'outdated' | { issue: AuthIssue; retry: () => Promise<void> };
   submit: (input: Extract<EmailAction, { kind: 'register' }>) => Promise<void>;
 }
 
-export function termsLink(value?: string) {
-  if (!value || /[\s\\]/.test(value)) return;
-  if (/^\/[^/]/.test(value)) return value;
-  if (!value.startsWith('https://') || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (!url.username && !url.password) return url.href;
-}
+export { termsLink } from './termsPath';
 
 export function registrationPolicy(value: unknown): 'available' | 'outdated' | 'unavailable' {
   if (!hasOnlyKeys(value, ['minimum_write_revision', 'current_revision', 'recovery_revision', 'recovery_operations', 'checked_at'])) {

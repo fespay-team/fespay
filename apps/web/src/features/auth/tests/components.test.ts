@@ -74,7 +74,8 @@ test('password rules match the operation before the first submission', () => {
 
 test('outdated policy explains how to return to registration before a POST', () => {
   const html = renderToStaticMarkup(createElement(RegistrationTerms, {
-    registration: { termsUrl: '/terms', policy: 'outdated', submit: async () => {} }, onChange() {},
+    registration: { termsUrl: '/terms/registration/1', policy: 'outdated', submit: async () => {} }, onChange() {},
+    terms: { state: { status: 'loading' }, retry: () => undefined, confirm: () => undefined },
   }));
   assert.match(html, /入力内容が消えます。ログイン画面で「新規登録」/);
   assert.match(html, /type="button"[^>]*>画面を更新する/);

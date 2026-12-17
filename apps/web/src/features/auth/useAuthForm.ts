@@ -2,6 +2,7 @@ import { useState, type Dispatch, type FormEvent, type SetStateAction } from 're
 import type { EmailCredentials } from './contracts';
 import { focusInvalidField } from './formRecovery';
 import type { Registration } from './registration';
+import { useRegistrationTerms } from './useRegistrationTerms';
 import { validateAuthForm, type AuthFormErrors, type AuthFormMode, type AuthFormValues } from './formValidation';
 
 export type AuthDraft = Pick<AuthFormValues, 'displayName' | 'email'> & { mode: AuthFormMode };
@@ -17,6 +18,7 @@ export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin, registr
   const [errors, setErrors] = useState<AuthFormErrors & { accepted?: string }>({});
   const [notice, setNotice] = useState('');
   const { mode } = draft;
+  const terms = useRegistrationTerms(registration);
 
   function change(field: keyof AuthFormValues, value: string) {
     if (field !== 'password') setDraft(current => ({ ...current, [field]: value }));
@@ -61,9 +63,12 @@ export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin, registr
     }
 
     if (mode === 'register' && registration) {
-      if (registration.policy !== 'available') return;
+      if (registration.policy !== 'available' || terms.state.status !== 'ready') return;
       passwordInput.value = '';
-      void registration.submit({ kind: 'register', displayName, email, password, accepted: true });
+      void terms.confirm()?.then(termsVersion => {
+        if (!termsVersion || !passwordInput.isConnected || document.visibilityState !== 'visible') return;
+        void registration.submit({ kind: 'register', displayName, email, password, termsVersion, accepted: true });
+      });
       return;
     }
 
@@ -73,5 +78,5 @@ export function useAuthForm({ draft, setDraft, actionsDisabled, onLogin, registr
   function clearConsentError() {
     setErrors(current => ({ ...current, accepted: undefined }));
   }
-  return { errors, notice, change, submit, setNotice, clearConsentError };
+  return { errors, notice, change, submit, setNotice, clearConsentError, terms };
 }
