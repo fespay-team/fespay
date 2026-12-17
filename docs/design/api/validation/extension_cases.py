@@ -1,8 +1,9 @@
-"""DB不要の認証段階・復帰・CSVメタの形式ケース。"""
+"""DB不要の認証段階・復帰・CSVメタ・イベントの形式ケース。"""
 from copy import deepcopy
 
 
 def run_cases(check, doc):
+    check_event_contracts(check, doc)
     rid = '44444444-4444-4444-8444-444444444444'
     ts = '2026-10-09T00:00:00Z'
     tomorrow = '2026-10-10T00:00:00Z'
@@ -104,3 +105,58 @@ def run_cases(check, doc):
     failed = dict(generating, status='FAILED', failure_code='DEPENDENCY_UNAVAILABLE')
     check('Export', failed)
     check('Export', dict(failed, generated_at=ts), False)
+
+
+def check_event_contracts(check, doc):
+    # ADR-0008. The server checks the stored membership state and current version.
+    join = {'terms_version': '2', 'accepted': True}
+    check('JoinEvent', join)
+    check('JoinEvent', dict(join, expected_version='3'))
+    check('JoinEvent', dict(join, expected_version='3', accepted=False), False)
+    for version in [0, '0', 3, '-1', None]:
+        check('JoinEvent', dict(join, expected_version=version), False)
+
+    period = {'starts_at': '2027-05-01T00:00:00Z', 'ends_at': '2027-05-01T01:00:00.1000001Z'}
+    contact = {'https_url': 'https://example.test/help'}
+    event = {'name': '催事', 'description': '', 'organizer_name': '運営', 'venue': '本部',
+             'contact': contact, 'hosting_window': period}
+    guide = dict(event, expected_version='1', listed=False, guide_public=False, reason='日程確認')
+    for name, payload in [('CreateEvent', dict(event, **join)), ('UpdateEvent', guide)]:
+        check(name, payload, False)
+        check(name, dict(payload, hosting_window=dict(period, ends_at='2027-05-01T01:00:00.100001Z')))
+
+    features = doc['components']['schemas']['FeaturePolicy']['required']
+    settings = {
+        'expected_version': '1', 'participation_mode': 'PUBLIC', 'participation_terms': '条件',
+        'charge_window': period, 'payment_window': period, 'transfer_window': period,
+        'transfer_enabled': False, 'cash_refund_enabled': True, 'cash_refund_window': period,
+        'cash_refund_location': '本部', 'cash_refund_contact': contact,
+        'settlement_cash_refund_window': period, 'settlement_cash_refund_location': '本部',
+        'settlement_cash_refund_contact': contact, 'expiration_at': '2027-05-02T01:00:00.0000001Z',
+        'expiration_terms': '失効条件', 'features': dict.fromkeys(features, 'OPTIONAL'),
+        'mobile_orders_enabled': False, 'reason': '連絡先を変更',
+        'participation_password_change': {'action': 'KEEP'},
+    }
+    check('UpdateEventSettings', settings)
+    response = {k: v for k, v in settings.items()
+                if k not in ['expected_version', 'participation_password_change', 'reason']}
+    check('EventSettings', dict(response, settings_id='00000000-0000-4000-8000-000000000001',
+                                event_id='00000000-0000-4000-8000-000000000002', version='2',
+                                terms_version='1', first_charge_at=None, checked_at=period['starts_at']))
+    check('UpdateEventSettings', dict(settings, expiration_at=None))
+    check('UpdateEventSettings', dict(settings, expiration_at='2027-05-02T10:00:00+09:00'), False)
+
+    conflicts = [
+        {'shop_id': f'00000000-0000-4000-8000-{shop:012d}', 'feature': feature,
+         'required_action': 'DISABLE_SHOP_FEATURE', 'fields': ['/features/' + feature]}
+        for shop in range(1, 52) for feature in ['products', 'orders']
+    ]
+    error = {'code': 'FEATURE_DEPENDENCY', 'message': '店舗設定を確認してください。',
+             'request_id': 'example', 'retryable': False}
+    check('Error', dict(error, feature_conflicts=conflicts))
+    check('Error', dict(error, feature_conflicts=[
+        dict(conflicts[0], feature='mobile_orders', fields=['/features/mobile_orders'])
+    ]))
+    check('Error', dict(error, feature_conflicts=[conflicts[0], conflicts[0]]), False)
+    check('Error', dict(error, feature_conflicts=[]), False)
+    check('Error', dict(error, feature_conflicts=[dict(conflicts[0], feature='unknown')]), False)

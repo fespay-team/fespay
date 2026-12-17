@@ -14,3 +14,11 @@
 | [0006](0006-public-event-read-api.md) | 公開イベント読み取りAPIのIDと認可 | Issue #31実装方針として採択、PRレビュー・マージ待ち |
 
 承認対象head・日付・mainへの反映は[採択・進捗記録](../project/design-status.md)。初期適用と、GitHub上の承認/マージが確認できる採択を区別する。
+
+## 追加の設計案
+
+[PR #52](https://github.com/fespay-team/fespay/pull/52) の ADR-0007 は同PRで管理する。
+
+| ID | 内容 | 状態 |
+| --- | --- | --- |
+| [0008](0008-registration-participation-and-charge.md) | 登録・再参加・イベント設定・販売終了時の扱い | 実装方針。契約差分はレビュー待ち |
