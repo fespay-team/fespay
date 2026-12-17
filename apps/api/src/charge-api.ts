@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
+import { clientRevisions } from './client-policy.js';
 import { ApiError, readJson } from './http-input.js';
 import { readDatabaseInstant } from './db-clock.js';
 import { isExpired, parseTimeWindow, withinTimeWindow } from './time-window.js';
@@ -130,12 +131,7 @@ export function createChargeApi(options: {
 }) {
   const router = new Hono();
   const send = (data: unknown, status = 200, cookie?: string) => {
-    const headers = new Headers({
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-      'X-FesPay-Contract-Revision': '1',
-      'X-FesPay-Min-Write-Revision': '1',
-    });
+    const headers = new Headers({ 'Content-Type': 'application/json' });
     if (cookie) headers.append('Set-Cookie', cookie);
     return new Response(JSON.stringify(data), { status, headers });
   };
@@ -147,15 +143,9 @@ export function createChargeApi(options: {
       request_id: options.requestId(c.req.raw),
       retryable: failure.retryable,
       ...(failure.code === 'CLIENT_UPDATE_REQUIRED' ? {
-        update_hint: { minimum_write_revision: 1, current_revision: 1, policy_path: '/v1/client-policy' },
+        update_hint: { ...clientRevisions, policy_path: '/v1/client-policy' },
       } : {}),
     }, failure.status);
-  });
-  router.use('/v1/*', async (c, next) => {
-    await next();
-    c.header('Cache-Control', 'no-store');
-    c.header('X-FesPay-Contract-Revision', '1');
-    c.header('X-FesPay-Min-Write-Revision', '1');
   });
 
   function pathId(text: string) {
@@ -167,7 +157,8 @@ export function createChargeApi(options: {
     const value = request.headers.get('X-FesPay-Client-Revision');
     if (value !== null && (!/^(0|[1-9][0-9]*)$/.test(value) || Number(value) > 2147483647))
       throw badInput();
-    if (policy === 'CURRENT' && Number(value ?? 0) < 1) throw conflict('CLIENT_UPDATE_REQUIRED');
+    if (policy === 'CURRENT' && Number(value ?? 0) < clientRevisions.minimum_write_revision)
+      throw conflict('CLIENT_UPDATE_REQUIRED');
   }
 
   function requireActiveActor(actor: Actor) {

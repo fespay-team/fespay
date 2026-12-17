@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createBusinessSessionFixture } from './business-session-fixture.js';
 import { createApp } from '../src/app.js';
 import { createChargeApi } from '../src/charge-api.js';
+import { clientRevisions } from '../src/client-policy.js';
 import { createWalletApi } from '../src/wallet-api.js';
 import { readConfig } from '../src/config.js';
 import { applyDevelopmentMigrations } from '../src/migrations.js';
@@ -275,6 +276,51 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(retry.response.status, 201);
       assert.equal(retry.data.charge_id, first.data.charge_id);
       assert.equal(retry.data.status, first.data.status);
+    });
+
+    await t.test('a raised minimum revision blocks new charges but allows successful same-key replays', async (subtest) => {
+      // Keep current and minimum distinct so a client at the write boundary can still prepare a charge.
+      const revisions: Readonly<Record<keyof typeof clientRevisions, number>> = clientRevisions;
+      subtest.mock.property(revisions, 'current_revision', 3);
+      subtest.mock.property(revisions, 'minimum_write_revision', 2);
+
+      const body = { identity_token: await seedToken(), amount: '377' };
+      const key = `raised-minimum-${randomUUID()}`;
+      const prepare = (revision: string) => call('POST', `/v1/events/${eventId}/charges`, body, {
+        'Idempotency-Key': key,
+        'X-FesPay-Client-Revision': revision,
+      });
+      const chargeCount = async () => (await owner.query(
+        "SELECT count(*)::int AS count FROM public.cash_operations WHERE event_id=$1 AND type='CHARGE'", [eventId],
+      )).rows[0].count;
+      const before = await chargeCount();
+
+      for (const revision of ['1', '0']) {
+        const rejected = await prepare(revision);
+        assert.equal(rejected.response.status, 409);
+        assert.equal(rejected.data.code, 'CLIENT_UPDATE_REQUIRED');
+        assert.equal(rejected.response.headers.get('X-FesPay-Contract-Revision'), '3');
+        assert.equal(rejected.response.headers.get('X-FesPay-Min-Write-Revision'), '2');
+        assert.deepEqual(rejected.data.update_hint, {
+          current_revision: 3,
+          minimum_write_revision: 2,
+          policy_path: '/v1/client-policy',
+        });
+      }
+      assert.equal(await chargeCount(), before);
+      assert.equal((await owner.query(
+        "SELECT 1 FROM public.idempotency_keys WHERE event_id=$1 AND operation='prepareCharge' AND key=$2",
+        [eventId, key],
+      )).rowCount, 0);
+
+      const first = await prepare('2');
+      assert.equal(first.response.status, 201);
+      assert.equal(first.data.status, 'PREPARED');
+      const replay = await prepare('1');
+      assert.equal(replay.response.status, 201);
+      assert.equal(replay.data.charge_id, first.data.charge_id);
+      assert.equal(replay.data.status, first.data.status);
+      assert.equal(await chargeCount(), before + 1);
     });
 
     await t.test('new charge with an old client revision still requires an update', async () => {
