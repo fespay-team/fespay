@@ -3,6 +3,7 @@ import { readJsonResponse, requestAuth } from './authHttp';
 import { authResponseIssue, AuthRequestError, type AuthRead } from './authIssues';
 import { sendEmailLogin } from './emailLoginApi';
 import { submitEmail } from './emailActions';
+import { revokeCurrentSession } from './logoutApi';
 import { parseMySession } from './mySession';
 import { parseAuthContext } from './parseAuthContext';
 
@@ -23,6 +24,7 @@ export function createAuthAdapter(fetcher: typeof fetch = fetch): Required<AuthA
     getContext: signal => get('context', signal, parseAuthContext),
     getMySession: (signal, expected) => get('session', signal, value => parseMySession(value, expected)),
     loginEmail: (credentials, csrfToken, signal) => sendEmailLogin(fetcher, credentials, csrfToken, signal),
+    logout: (csrfToken, signal) => revokeCurrentSession(fetcher, csrfToken, signal),
     submitEmail: (action, csrfToken, signal) => submitEmail(fetcher, action, csrfToken, signal),
   };
 }

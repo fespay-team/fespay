@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AuthStatus } from '../components/AuthStatus';
 import { authIssue, AuthRequestError } from '../authIssues';
 import { createAuthAdapter } from '../api';
 import type { AuthContext, AuthState, EmailLogin } from '../contracts';
@@ -198,6 +201,8 @@ test('manual rechecks keep rejecting a different session or account after login'
       await controller.refresh();
       const state = controller.getSnapshot();
       assert.equal(errorKind(state), 'login_changed');
+      const html = renderToStaticMarkup(createElement(AuthStatus, { state, retry: controller.refresh, hasForm: false }));
+      assert.doesNotMatch(html, /アカウント画面を開く|href="\/"|別の利用者|other@example/);
       assert.ok(!JSON.stringify(state).includes(changed.account.email));
       assert.ok(!JSON.stringify(state).includes(wireSession.session_id));
     }

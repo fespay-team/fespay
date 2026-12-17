@@ -85,6 +85,18 @@ const issueText: Record<AuthIssueKind, [string, string]> = {
   link_expired: ['確認リンクの期限が切れました', '確認メールを再送し、新しいリンクを開いてください。'],
   link_used: ['この確認リンクは使用済みです', '確認がお済みの場合はログインしてください。'],
   verification_unknown: ['確認結果を取得できませんでした', 'ログインをお試しください。未確認の場合は確認メールを再送できます。'],
+  logout_unknown: ['ログアウト結果を確認できませんでした', 'ログイン状態を再確認してください。'],
+  logout_changed: [
+    'ログアウト後にログイン状態が変わりました',
+    '別のログイン手続きが有効です。ご自身の操作であれば、アカウント画面を開いて確認してください。',
+  ],
+  logout_unconfirmed: [
+    'ログアウトの完了を確認できません',
+    '別のアカウントに切り替わった可能性があります。ご自身の操作であれば、アカウント画面を開いてログイン状態を確認してください。',
+  ],
+  reset_input_invalid: ['新しいパスワードを設定できませんでした', registrationPasswordAdvice],
+  reset_unknown: ['再設定結果を確認できませんでした', '新しいパスワードでログインをお試しください。ログインできない場合は、再設定メールをもう一度申請してください。'],
+  reset_request_unknown: ['受付結果を確認できませんでした', 'まず再設定メールが届いているかご確認ください。'],
   email_request_unknown: ['受付結果を確認できませんでした', 'まず確認メールが届いているかご確認ください。'],
 };
 
@@ -95,6 +107,8 @@ export function authIssue(kind: AuthIssueKind, retryAt?: number): AuthIssue {
 
 export function unknownEmailOutcome(action: EmailAction['kind'] | 'login') {
   if (action === 'login') return authIssue('login_unknown');
+  if (action === 'reset') return authIssue('reset_unknown');
+  if (action === 'request-reset') return authIssue('reset_request_unknown');
   return authIssue(action === 'verify' ? 'verification_unknown' : 'email_request_unknown');
 }
 

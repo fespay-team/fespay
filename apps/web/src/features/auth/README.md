@@ -8,8 +8,8 @@
 - [AuthField](components/AuthField.tsx) / [AuthNotice](components/AuthNotice.tsx)：ラベル・説明・入力エラーの関連付け、通知。
 - [AccountForms](AccountForms.tsx) でメールログインと新規登録を切り替え、切替時に入力をリセットする。
 - [AuthForm](components/AuthForm.tsx) / [useAuthForm](useAuthForm.ts) で入力を検証し、登録時は[規約同意](components/RegistrationTerms.tsx)と[画面の対応版](registration.ts)も確認する。
-- [emailActions.ts](emailActions.ts) で登録・メール確認・再送のリクエストを作り、受付結果を検証する。[VerifyEmail](components/VerifyEmail.tsx) と [ResendEmail](components/ResendEmail.tsx) が確認・再送を担当する。
-- [PasswordField](components/PasswordField.tsx) / [GoogleButton](components/GoogleButton.tsx)：表示切替とGoogleボタンの見た目。Google・再設定の実処理は未接続。
+- [emailActions.ts](emailActions.ts) で登録・メール確認・再送・パスワード再設定のリクエストを作り、受付結果を検証する。[VerifyEmail](components/VerifyEmail.tsx) と [ResendEmail](components/ResendEmail.tsx) が確認・再送を担当する。
+- [PasswordField](components/PasswordField.tsx) / [GoogleButton](components/GoogleButton.tsx)：表示切替とGoogleボタンの見た目。Googleの実処理は未接続。
 - [AuthStatus](components/AuthStatus.tsx) / [RetryNotice](components/RetryNotice.tsx)：認証状態と再試行待ちの表示。
 - [api.ts](api.ts) / [emailLoginApi.ts](emailLoginApi.ts)：文脈と本人セッションのGET、CSRF付きメールログインのPOST。同一Origin・Cookie・no-store・タイムアウトは[共通の通信処理](authHttp.ts)にまとめている。
 - [parseAuthContext.ts](parseAuthContext.ts) / [mySession.ts](mySession.ts)：OpenAPI応答の検証。本人セッションからは画面で使う項目だけを取り出す。
@@ -31,18 +31,24 @@
 
 確認メールのリンクは `/auth/verify-email#token=…` とする。[起動時](verificationLink.ts)にトークンを読み取り、履歴のURLを `/` に置き換える。本人が確認ボタンを押してから送信し、成功後はログインを案内する。再送画面は `/auth/resend-verification` から開ける。
 
+パスワード再設定はログイン画面の「パスワードを忘れた方」から `/auth/forgot-password` を開く。規約の設定は不要。登録状況によらず受付画面を共通にし、再申請まで60秒の待ち時間を表示する。メールの `/auth/reset-password#token=…` は確認メールと同じ手順でURLからトークンを消す。[再設定画面](components/ResetPassword.tsx)は未ログインのときだけ入力を受け付け、本人が新しいパスワードと確認用入力を一致させて送信するまでリンクを消費しない。リンクは30分間有効で、1回だけ使える。成功時は全セッションが失効し、手動でのログインを案内する。
+
+確認・再設定のリンク情報は、ページを離れたとき、履歴キャッシュから復元されたとき、別タブの認証変更を受けたときにメモリから破棄する。未ログインを再確認した後も、元のメールから開き直す。通常のタブ切り替えだけでは破棄しない。トークンが欠落・重複している場合はリンクが無効と伝え、ログイン中・追加認証待ちの利用者にログアウトや再申請を案内しない。認証済みと分かった後に本人照会が失敗しても、未ログインを確認するまでは再申請に進めず、再確認とアカウント画面への導線を残す。初回の認証状態の照会自体が失敗したときは再送・再申請を案内する。
+
+本人情報の画面の[ログアウト](logoutApi.ts)は `POST /v1/auth/sessions/revoke` に `scope: CURRENT` を送る。送信開始時に本人情報を隠し、成功後は未ログインを確認してからフォームを表示する。別のログインに変わった場合は本人情報を取得しない。応答を失った場合は自動で再送せず、状態の再確認を促す。再確認で未ログインを確認できるまで本人情報は取得しない。ログイン中または追加認証待ちなら、利用者が「アカウント画面を開く」を選んで現在のログイン状態を確認できる。
+
 メールログインは確認済みの匿名文脈から1回だけ送信し、応答後に文脈を取り直す。別のタブでログイン状態が変わる場合に備え、以下の照合を行う。
 
 - 200の後は、認証済みの文脈で本人情報を照会する。セッションIDとアカウントIDがログイン応答と両方一致した場合だけ表示する。
 - 202の後は、追加認証待ちの文脈でチャレンジIDの一致を確認する。本人情報は取得しない。
 
-[タブ間の通知](sessionChanges.ts)は、通常版が動作する同一オリジンの別タブでメールログインやセッション失効の通信を検知したとき、本人情報を隠して「続ける」での再確認を促す。PerformanceObserver と BroadcastChannel を利用し、固定の通知文字列だけを送る。自動で認証を照会しない。通知を利用できない環境や別端末の操作は即時検知できない。
+[タブ間の通知](sessionChanges.ts)は、通常版が動作する同一オリジンの別タブでメールログイン、パスワード再設定、セッション失効の通信を検知したとき、本人情報を隠して「続ける」での再確認を促す。PerformanceObserver と BroadcastChannel を利用し、固定の通知文字列だけを送る。サーバーエラーや通信断でも処理が成立した可能性があるため、別タブの入力とリンクを破棄する。通信記録に残らないエラーにも対応するため、画面がログイン・再設定・ログアウトの結果を特定できなかった場合にも通知する。自動で認証を照会しない。通知を利用できない環境や別端末の操作は即時検知できない。
 
 照合が終わるまで、ログイン応答のIDだけをメモリに保持する。本人照会が失敗した場合も、手動の再確認で同じIDと照合する。不一致なら本人情報を隠し、アカウントやセッションが切り替わった可能性を案内する。照合が完了するか未ログインが確定するとIDを破棄する。再確認はGETのみで、パスワードを再送しない。
 
-履歴からの画面復元や別タブの認証変更を検知した場合は、入力中の表示名・メールアドレス・パスワード・規約同意と、開いていたメール確認リンクを破棄する。通信エラーで一時的に非表示の下書きも対象とする。
-
 規約タブから戻った直後も、未ログインで開いていたフォームは操作できる。送信ボタンやEnterで送信した場合は、認証状態を再確認し、未ログインと確認できたときだけ最新のCSRFトークンで1回送信する。確認に失敗したり、確認中に再びタブを離れたりした場合は送信しない。
+
+別タブの認証変更通知、ページ離脱、履歴キャッシュからの復元では、表示名・メールを含むフォームの下書きを破棄する。エラーや送信中で入力欄を隠している場合も同様。未ログインを再確認したとき、登録・ログインの共通画面は空のログイン欄から始まり、再送・再設定申請のメール欄も空になる。通常のタブ切り替えだけでは下書きを破棄しない。
 
 入力中の再確認では送信と画面切替を止め、編集中の欄のフォーカスは維持する。一時障害から未ログインに復帰した場合に戻すのは、登録／ログインの選択・表示名・メールだけ。パスワードは復元しない。入力内容や認証情報をStorage、URL、ログに保存しない。画面の表示状態は業務API側の認可の代わりにはならない。
 
@@ -55,7 +61,7 @@ npx vite apps/web --host 127.0.0.1 --port 5173
 ```
 
 - `/`：実API用入口。APIが起動していなければ確認失敗を表示する。開発APIの準備は[開発手順](../../../../../docs/operations/development.md)を参照。
-- `/auth-demo.html`：API/DBなしで見られる開発用デモ。「DEMO / 表示状態を切り替える」で「ログイン済み」を選ぶと架空の本人情報を表示する。「本人情報の取得前にセッション失効（401）」では再確認後に未ログインへ戻る。登録/login/Google/MFAの実処理は行わない。
+- `/auth-demo.html`：API/DBなしで見られる開発用デモ。「DEMO / 表示状態を切り替える」で「ログイン済み」を選ぶと架空の本人情報を表示する。「本人情報の取得前にセッション失効（401）」では再確認後に未ログインへ戻る。登録・ログイン・再設定・ログアウト・Google・MFAの実処理は行わない。
 
 Viteの通常buildはデモ入口・fixtureを成果物に含めない。規約の設定時だけ、[Viteの配信処理](../../../registrationPages.ts)が指定版までの規約HTMLと現在版の情報を追加する。デモを実認証の代替に使わない。
 
@@ -67,6 +73,6 @@ npm run build
 
 ## 次の実装
 
-正式な登録規約の掲載と実配送を含む検証が残る。[メール登録・確認の検証記録](../../../../../docs/testing/reports/2026-12-14-email-registration-ui.md)を参照。Google、追加認証の完了、MFA・回復、認証手段の追加/解除、セッション失効操作、退会は後続範囲。
+正式な登録規約の掲載と実配送を含む検証が残る。[メール登録・確認の検証記録](../../../../../docs/testing/reports/2026-12-14-email-registration-ui.md)を参照。Google、追加認証の完了、MFA・回復、認証手段の追加/解除、セッション一覧と他のセッションの個別失効、退会は後続範囲。
 
-型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。試験範囲は[共通基盤](../../../../../docs/testing/auth-ui-foundation.md)、[本人セッション表示](../../../../../docs/testing/reports/2026-12-08-my-session-ui.md)、[メールログイン](../../../../../docs/testing/reports/2026-12-10-email-login-ui.md)を参照。
+型・状態・制約の正本は[OpenAPI](../../../../../docs/design/api/openapi.yaml)、[認証API設計](../../../../../docs/design/api/domains/authentication.md)、[画面復帰](../../../../../docs/design/api/flows/client-flows.md)。試験範囲は[共通基盤](../../../../../docs/testing/auth-ui-foundation.md)、[本人セッション表示](../../../../../docs/testing/reports/2026-12-08-my-session-ui.md)、[メールログイン](../../../../../docs/testing/reports/2026-12-10-email-login-ui.md)、[パスワード再設定・ログアウト](../../../../../docs/testing/reports/2026-12-15-password-reset-logout-ui.md)を参照。

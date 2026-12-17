@@ -7,11 +7,12 @@ import type { Registration } from './registration';
 
 interface Props extends FormRecoveryProps {
   loginRequired?: boolean;
+  canResetPassword?: boolean;
   onLogin?: AuthFormProps['onLogin'];
   registration?: Registration;
 }
 
-export function AccountForms({ view = 'editing', recheck, loginRequired = false, onLogin, registration }: Props) {
+export function AccountForms({ view = 'editing', recheck, loginRequired = false, onLogin, canResetPassword, registration }: Props) {
   const [draft, setDraft] = useState<AuthDraft>({ mode: 'login', displayName: '', email: '' });
   // Only non-secret fields survive submission or a failed context check.
   if (view === 'draft-only') return null;
@@ -31,7 +32,7 @@ export function AccountForms({ view = 'editing', recheck, loginRequired = false,
       </div>
       <AuthForm
         key={draft.mode + (registration?.rejectedVersion ?? '')} draft={draft} setDraft={setDraft} actionsDisabled={actionsDisabled}
-        onLogin={onLogin} registration={isLogin ? undefined : registration}
+        canResetPassword={canResetPassword} onLogin={onLogin} registration={isLogin ? undefined : registration}
       />
       <p className="auth-switch">
         {isLogin ? 'はじめての方は' : 'アカウントをお持ちの方は'}

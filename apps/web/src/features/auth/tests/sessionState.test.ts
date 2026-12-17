@@ -98,7 +98,7 @@ test('rechecking drops the old session immediately; a 401 requires context valid
   const recheck = controller.refresh();
   assert.deepEqual(controller.getSnapshot(), { status: 'loading' });
   await recheck;
-  assert.deepEqual(controller.getSnapshot(), { status: 'error', issue: authIssue('unauthorized') });
+  assert.deepEqual(controller.getSnapshot(), { status: 'error', issue: authIssue('unauthorized'), hadActiveContext: true });
   await controller.refresh();
   const recovered = controller.getSnapshot();
   assert.ok(recovered.status === 'ready' && recovered.context.authentication_stage === 'ANONYMOUS');
@@ -152,7 +152,7 @@ test('a 429 on session details blocks retries of the entire context/session pair
     },
   }, () => now);
   await controller.refresh();
-  assert.deepEqual(controller.getSnapshot(), { status: 'error', issue: cooldown });
+  assert.deepEqual(controller.getSnapshot(), { status: 'error', issue: cooldown, hadActiveContext: true });
   now = 1_099;
   await controller.refresh();
   assert.deepEqual([contexts, sessions], [1, 1]);

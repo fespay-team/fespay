@@ -4,6 +4,7 @@ import { useAuthForm, type AuthFormProps } from '../useAuthForm';
 import { AuthField } from './AuthField';
 import { AuthNotice } from './AuthNotice';
 import { GoogleButton } from './GoogleButton';
+import { forgotPasswordPath } from '../verificationLink';
 import { PasswordField } from './PasswordField';
 import { RegistrationTerms } from './RegistrationTerms';
 
@@ -36,7 +37,7 @@ export function AuthForm(props: AuthFormProps) {
           error={errors.password}
           onChange={event => change('password', event.target.value)}
         />
-        {isLogin && (
+        {isLogin && !props.canResetPassword && (
           <button
             type="button"
             className="auth-link auth-forgot"
@@ -45,6 +46,9 @@ export function AuthForm(props: AuthFormProps) {
           >
             パスワードを忘れた方
           </button>
+        )}
+        {isLogin && props.canResetPassword && !actionsDisabled && (
+          <a className="auth-link auth-forgot" href={forgotPasswordPath}>パスワードを忘れた方</a>
         )}
         {registration && <RegistrationTerms registration={registration} terms={terms} error={errors.accepted} onChange={clearConsentError} />}
         {Object.values(errors).some(Boolean) && (

@@ -94,8 +94,12 @@ test('leaving again during the submit check cancels the action even after a manu
   assert.equal(posts, 0);
 });
 
-test('leaving the form before dispatch prevents registration, verification and resend', async () => {
-  for (const action of [registration, { kind: 'verify', token: 'test-token' }, { kind: 'resend', email: registration.email }] as const) {
+test('leaving the form before dispatch prevents every email operation', async () => {
+  for (const action of [
+    registration, { kind: 'verify', token: 'test-token' }, { kind: 'resend', email: registration.email },
+    { kind: 'request-reset', email: registration.email },
+    { kind: 'reset', token: 'reset-token', newPassword: registration.password },
+  ] as const) {
     let posts = 0;
     const controller = setup(async () => { posts++; });
     await controller.refresh();
@@ -108,8 +112,10 @@ test('leaving the form before dispatch prevents registration, verification and r
   }
 });
 
-test('lost registration and resend replies preserve only the draft during a manual recheck', async () => {
-  for (const action of [registration, { kind: 'resend', email: registration.email }] as const) {
+test('lost email request replies preserve only the draft during a manual recheck', async () => {
+  for (const action of [
+    registration, { kind: 'resend', email: registration.email }, { kind: 'request-reset', email: registration.email },
+  ] as const) {
     for (const offline of [true, false]) {
       let posts = 0;
       const controller = setup(createAuthAdapter(async () => {
@@ -126,6 +132,26 @@ test('lost registration and resend replies preserve only the draft during a manu
       assert.equal(posts, 1);
     }
   }
+});
+
+test('a reset requires a fresh context, hides secrets and never logs in or repeats a pending write', async () => {
+  const reset = { kind: 'reset', token: 'reset-token', newPassword: registration.password } as const;
+  let posts = 0;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const controller = setup(async () => { posts++; await pending; });
+  await controller.refresh();
+  controller.invalidate();
+  await controller.submitEmail(reset);
+  assert.equal(posts, 0);
+  await controller.refresh();
+  const first = controller.submitEmail(reset);
+  await controller.submitEmail(reset);
+  assert.deepEqual(controller.getSnapshot(), { status: 'submitting-email', action: 'reset' });
+  finish();
+  await first;
+  assert.equal(posts, 1);
+  assert.deepEqual(controller.getSnapshot(), { status: 'email-complete', action: 'reset', completedAt: 0 });
 });
 
 test('an expired context and a 429 never trigger a replay when the user returns', async () => {

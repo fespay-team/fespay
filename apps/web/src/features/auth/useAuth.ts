@@ -36,7 +36,7 @@ export function observeAuth(
     discardDraft?.();
     controller.invalidate(undefined, 'discard-form');
   };
-  const stopSessionChanges = observeSessionChanges(discardForm);
+  const stopSessionChanges = observeSessionChanges(discardForm, controller);
   const onPageShow = (event: Event) => {
     if ('persisted' in event && event.persisted === true) discardForm();
   };
@@ -70,7 +70,7 @@ export function useAuth(adapter: AuthAdapter, clearLink?: () => void) {
     discardDraft: () => setDraftKey(key => key + 1),
   }), [controller, clearLink]);
   return {
-    state, draftKey, refresh: controller.refresh, login: controller.login,
+    state, draftKey, refresh: controller.refresh, login: controller.login, logout: controller.logout,
     submitEmail: controller.submitEmail,
     rejectedTermsVersion: controller.rejectedTermsVersion,
   };
