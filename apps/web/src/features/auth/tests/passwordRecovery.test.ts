@@ -86,6 +86,20 @@ test('only one reset fragment is accepted, URL is cleared and no secret is rende
   }
 });
 
+test('each password toggle controls its own field and starts in the hidden state', () => {
+  const { render } = open();
+  const html = render(anonymous);
+  for (const [field, label] of [['password', '新しいパスワード'], ['confirmPassword', '新しいパスワード（確認）']]) {
+    const input = html.match(/<input\b[^>]*>/g)?.find(tag => tag.includes('name="' + field + '"'));
+    const id = input?.match(/\bid="([^"]+)"/)?.[1];
+    assert.ok(id);
+    const toggle = html.match(/<button\b[^>]*>/g)?.find(tag => tag.includes('aria-label="' + label + 'を表示する"'));
+    assert.ok(toggle);
+    assert.ok(toggle.includes('aria-controls="' + id + '"'));
+    assert.match(toggle, /aria-pressed="false"/);
+  }
+});
+
 test('existing sessions and stale contexts cannot submit a password reset', () => {
   const { render } = open();
   const signedIn = render({

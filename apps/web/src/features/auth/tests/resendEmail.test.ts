@@ -26,6 +26,19 @@ test('resend asks only for an email and cannot submit while rechecking', () => {
   assert.doesNotMatch(html, /password|displayName/);
 });
 
+test('resend and recovery pause navigation during a context check and restore it afterwards', () => {
+  for (const reset of [false, true]) {
+    const render = (view: 'editing' | 'checking') => renderToStaticMarkup(createElement(ResendEmail, {
+      reset, view, resend: () => assert.fail('unexpected send'),
+    }));
+    const checking = render('checking');
+    assert.match(checking, /type="submit" disabled/);
+    assert.doesNotMatch(checking, /href="\/"/);
+    assert.match(checking, /<button[^>]*type="button"[^>]*disabled[^>]*>ログイン画面へ<\/button>/);
+    assert.match(render('editing'), /href="\/">ログイン画面へ<\/a>/);
+  }
+});
+
 test('resend hides input during a request or a retryable failure', () => {
   assert.equal(renderToStaticMarkup(createElement(ResendEmail, { view: 'draft-only', resend: () => {} })), '');
 });

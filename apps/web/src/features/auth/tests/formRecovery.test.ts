@@ -106,6 +106,21 @@ test('returning from terms rechecks consent after the click, without moving the 
   assert.equal(recheck.mock.callCount(), 2);
 });
 
+test('keyboard navigation after returning to a form leaves focus and submission alone until an edit', t => {
+  const target = mockInput(t);
+  const recheck = t.mock.fn(async () => {});
+  const preventDefault = t.mock.fn();
+  const handlers = editHandlers({ view: 'editing', recheck });
+
+  for (const key of ['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+    handlers.onKeyDownCapture({ target, nativeEvent: { key, keyCode: 0, isComposing: false }, preventDefault });
+  }
+  assert.equal(recheck.mock.callCount(), 0);
+  assert.equal(preventDefault.mock.callCount(), 0);
+  handlers.onInputCapture({ target });
+  assert.equal(recheck.mock.callCount(), 1);
+});
+
 test('submit Enter leaves the recheck to the form, but is blocked during an active check', t => {
   const recheck = t.mock.fn(async () => {});
   const target = mockInput(t);

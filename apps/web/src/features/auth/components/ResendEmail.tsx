@@ -65,7 +65,11 @@ export function ResendEmail({ resend, reset, view, recheck }: Props) {
       <button className="auth-button" type="submit" disabled={disabled}>
         {reset ? '再設定メールを送信' : '確認メールを再送する'}
       </button>
-      <a className="auth-button auth-button--secondary" href="/">ログイン画面へ</a>
+      {disabled ? (
+        <button type="button" className="auth-button auth-button--secondary" disabled>ログイン画面へ</button>
+      ) : (
+        <a className="auth-button auth-button--secondary" href="/">ログイン画面へ</a>
+      )}
     </form>
   );
 }
