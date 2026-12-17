@@ -581,6 +581,52 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(result.data.current_state_or_query, undefined);
       for (const id of hiddenIds) assert.equal(JSON.stringify(result.data).includes(id), false);
     };
+    await t.test('new preparations hide QR state until both grant and MFA checks pass', async () => {
+      const valid = await seedToken();
+      const expired = await seedToken(new Date(Date.now() - 1000));
+      const consumed = await seedToken();
+      const missing = randomBytes(32).toString('base64url');
+      const wrongPurpose = await seedToken();
+      const digest = (raw: string) => createHash('sha256').update(raw).digest();
+      await owner.query('UPDATE public.tokens SET consumed_at=clock_timestamp() WHERE token_hash=$1', [digest(consumed)]);
+      await owner.query("UPDATE public.tokens SET purpose='PAYMENT_B' WHERE token_hash=$1", [digest(wrongPurpose)]);
+      const prepare = (raw: string) => call('POST', `/v1/events/${eventId}/charges`,
+        { identity_token: raw, amount: '350' }, { 'Idempotency-Key': randomUUID() });
+      const state = async () => ({
+        ...await snapshot(),
+        tokens: (await owner.query('SELECT * FROM public.tokens ORDER BY id')).rows,
+      });
+      const before = await state();
+      const assertHidden = async (code: string) => {
+        const bodies = [];
+        for (const raw of [valid, expired, consumed, missing, wrongPurpose]) {
+          const result = await prepare(raw);
+          assertError(result, 403, code, [raw, targetId]);
+          const { request_id, ...body } = result.data;
+          assert.ok(request_id);
+          bodies.push(body);
+        }
+        for (const body of bodies.slice(1)) assert.deepEqual(body, bodies[0]);
+      };
+      await owner.query('UPDATE public.grants SET active=false WHERE id=$1', [grantId]);
+      try {
+        await assertHidden('FORBIDDEN');
+      } finally {
+        await owner.query('UPDATE public.grants SET active=true WHERE id=$1', [grantId]);
+      }
+      const previousMfa = operator.mfaExpires;
+      try {
+        operator.mfaExpires = 0;
+        await assertHidden('MFA_REQUIRED');
+      } finally {
+        operator.mfaExpires = previousMfa;
+      }
+      for (const raw of [expired, missing, wrongPurpose])
+        assertError(await prepare(raw), 409, 'TOKEN_EXPIRED', [raw, targetId]);
+      assertError(await prepare(consumed), 409, 'TOKEN_CONSUMED', [consumed, targetId]);
+      assert.deepEqual(await state(), before);
+    });
+
     await t.test('missing and left memberships still return 404 without preparing a charge', async () => {
       const expectNotFound = async (subjectId: string) => {
         const token = await seedToken(undefined, subjectId);

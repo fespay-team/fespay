@@ -17,6 +17,7 @@ test('reception QR issuance through the session API and PostgreSQL', { timeout: 
   const db = await startDatabase();
   const owner = new Pool({ connectionString: db.adminUrl });
   const pool = new Pool({ connectionString: db.appUrl });
+  let failure: unknown;
   try {
     await applyDevelopmentMigrations(db.adminUrl, db.appPassword, true);
     const config = readConfig({
@@ -228,6 +229,45 @@ test('reception QR issuance through the session API and PostgreSQL', { timeout: 
       }
     });
 
+    await t.test('an issuance audit failure rolls back the inserted QR and allows a fresh issuance', async () => {
+      const before = await snapshot();
+      await owner.query(`
+        CREATE SEQUENCE public.test_qr_audit_attempt;
+        CREATE FUNCTION public.reject_qr_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM public.tokens WHERE id=NEW.target_id AND purpose='RECEPTION') THEN
+            PERFORM nextval('public.test_qr_audit_attempt');
+          END IF;
+          RAISE EXCEPTION 'test issuance audit failure';
+        END $$;
+        GRANT USAGE ON SEQUENCE public.test_qr_audit_attempt TO fespay_app;
+        CREATE TRIGGER reject_qr_audit BEFORE INSERT ON public.audit
+          FOR EACH ROW WHEN (NEW.action='RECEPTION_QR_ISSUED')
+          EXECUTE FUNCTION public.reject_qr_audit();
+      `);
+      try {
+        await rejected(await issue(), 503, 'DB_UNAVAILABLE');
+        // Sequence increments survive rollback, proving the trigger saw the inserted token.
+        assert.equal((await owner.query('SELECT is_called FROM public.test_qr_audit_attempt')).rows[0].is_called, true);
+        assert.deepEqual(await snapshot(), before);
+      } finally {
+        await owner.query(`DROP TRIGGER reject_qr_audit ON public.audit;
+          DROP FUNCTION public.reject_qr_audit();
+          DROP SEQUENCE public.test_qr_audit_attempt`);
+      }
+      const recovered = await issue();
+      assert.equal(recovered.status, 201);
+      const digest = createHash('sha256').update((await recovered.json()).token).digest();
+      const after = await snapshot();
+      const issued = after.tokens.find((row) => row.token_hash.equals(digest));
+      assert.ok(issued);
+      assert.deepEqual(after.tokens.filter((row) => row.id !== issued.id), before.tokens);
+      assert.equal(after.audit.length, before.audit.length + 1);
+      assert.equal(after.audit.filter((row) =>
+        row.action === 'RECEPTION_QR_ISSUED' && row.target_id === issued.id).length, 1);
+      assert.deepEqual(after.business, before.business);
+    });
+
     await t.test('cannot issue with the revoked current session and retains previously issued QR rows', async () => {
       const before = await tokenRows();
       const revoke = await api.request(config.origin + '/v1/auth/sessions/revoke', {
@@ -240,10 +280,19 @@ test('reception QR issuance through the session API and PostgreSQL', { timeout: 
       await rejected(await issue(), 401, 'AUTH_REQUIRED');
       assert.deepEqual(await snapshot(), afterLogout);
     });
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await pool.end();
-    await owner.end();
-    await db.stop();
+    const errors: unknown[] = [];
+    for (const close of [() => pool.end(), () => owner.end(), () => db.stop()]) {
+      try {
+        await close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'QR issuance cleanup failed', { cause: failure });
   }
 });
 
@@ -369,6 +418,20 @@ test('issued reception QR tokens can be prepared exactly once through the sessio
         WHERE event_id=$1 AND actor_account_id=$2 AND operation='prepareCharge' AND key=$3`,
       [eventId, actor.id, key])).rows, [{ status: 'SUCCEEDED', result_kind: 'CHARGE', result_resource_id: prepared.charge_id }]);
       assert.equal(after.keys.length, before.keys.length + 1);
+      const audits = after.audit.filter((row) => row.action === 'CHARGE_PREPARED');
+      const events = after.outbox.filter((row) => row.event_type === 'CHARGE_PREPARED');
+      assert.equal(audits.length, before.audit.filter((row) => row.action === 'CHARGE_PREPARED').length + 1);
+      assert.equal(events.length, before.outbox.filter((row) => row.event_type === 'CHARGE_PREPARED').length + 1);
+      const audit = audits.filter((row) => row.target_id === prepared.charge_id);
+      const outbox = events.filter((row) => row.aggregate_id === prepared.charge_id);
+      assert.equal(audit.length, 1);
+      assert.equal(audit[0].event_id, eventId);
+      assert.equal(audit[0].actor_account_id, actor.id);
+      assert.equal(audit[0].target_type, 'CASH_OPERATION');
+      assert.equal(outbox.length, 1);
+      assert.equal(outbox[0].event_id, eventId);
+      assert.equal(outbox[0].aggregate_type, 'CASH_OPERATION');
+      assert.equal(outbox[0].payload.charge_id, prepared.charge_id);
       assert.deepEqual(after.financial, before.financial);
       return prepared.charge_id as string;
     };

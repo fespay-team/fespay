@@ -397,10 +397,11 @@ export function createChargeApi(options: {
         `SELECT id,event_id,purpose,subject_account_id,resource_id,expires_at,consumed_at,revoked_at
            FROM public.tokens WHERE token_hash=$1`, [hash],
       )).rows[0];
+      // Keep the lookup order, but disclose token state only after checking the current grant and MFA.
+      const auth = await lockCashPermission(client, eventId, actor);
       if (!candidate || candidate.purpose !== 'RECEPTION' || candidate.event_id !== eventId || candidate.resource_id !== null)
         throw conflict('TOKEN_EXPIRED');
       if (candidate.consumed_at || candidate.revoked_at) throw conflict('TOKEN_CONSUMED');
-      const auth = await lockCashPermission(client, eventId, actor);
       const assignedShops = [...new Set(auth.permissions.map((p) => p.shop_id).filter((id): id is string => id !== null))];
       if (!await intakeEnabled(client, eventId, auth.event.lifecycle, assignedShops)) throw conflict();
       const policy = await lockChargePolicy(client, eventId);
