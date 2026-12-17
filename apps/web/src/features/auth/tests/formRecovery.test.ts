@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AccountForms } from '../AccountForms';
@@ -78,18 +78,37 @@ test('only a submit Enter is blocked during recheck, not Enter accepting an IME 
   assert.equal(isSubmitKey({ ...enter, key: 'Tab', keyCode: 9 }), false);
 });
 
-test('submit Enter leaves the recheck to the form, but is blocked during an active check', t => {
+function mockInput(t: TestContext) {
   // Node has no DOM. Use a scoped input stand-in for the same target check as the form.
-  class Input extends EventTarget {}
+  class Input extends EventTarget { type = 'text'; }
   const original = Object.getOwnPropertyDescriptor(globalThis, 'HTMLInputElement');
   Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: Input });
   t.after(() => {
     if (original) Object.defineProperty(globalThis, 'HTMLInputElement', original);
     else Reflect.deleteProperty(globalThis, 'HTMLInputElement');
   });
+  return new Input();
+}
 
+test('returning from terms rechecks consent after the click, without moving the checkbox on pointer down', t => {
+  const target = mockInput(t);
   const recheck = t.mock.fn(async () => {});
-  const target = new Input();
+  const handlers = editHandlers({ view: 'editing', recheck });
+
+  target.type = 'checkbox';
+  handlers.onPointerDownCapture({ target });
+  assert.equal(recheck.mock.callCount(), 0);
+  handlers.onInputCapture({ target });
+  assert.equal(recheck.mock.callCount(), 1);
+
+  target.type = 'email';
+  handlers.onPointerDownCapture({ target });
+  assert.equal(recheck.mock.callCount(), 2);
+});
+
+test('submit Enter leaves the recheck to the form, but is blocked during an active check', t => {
+  const recheck = t.mock.fn(async () => {});
+  const target = mockInput(t);
   const enter = { key: 'Enter', isComposing: false, keyCode: 13 };
   function press(view: 'editing' | 'checking', nativeEvent = enter) {
     const preventDefault = t.mock.fn();
