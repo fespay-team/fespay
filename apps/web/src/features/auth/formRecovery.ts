@@ -26,7 +26,11 @@ export function editHandlers({ view, recheck }: FormRecoveryProps) {
     if (event.target instanceof HTMLInputElement) void recheck?.();
   }
   return {
-    onPointerDownCapture: onEdit,
+    onPointerDownCapture(event: { target: EventTarget }) {
+      // Showing the recheck notice here moves the checkbox before click. Its input event follows the toggle.
+      if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') return;
+      onEdit(event);
+    },
     onInputCapture: onEdit,
     onKeyDownCapture(event: { target: EventTarget; nativeEvent: FormKey; preventDefault(): void }) {
       if (!(event.target instanceof HTMLInputElement)) return;
