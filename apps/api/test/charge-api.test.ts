@@ -86,12 +86,12 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
     const response = await api.fetch(request);
     return { response, data: await response.json() as Record<string, any> };
   };
-  const seedToken = async (expiresAt = new Date(Date.now() + 60000)) => {
+  const seedToken = async (expiresAt: Date | string = new Date(Date.now() + 60000), subjectId: string = targetId) => {
     const raw = randomBytes(32).toString('base64url');
     await owner.query(
       `INSERT INTO public.tokens(id,event_id,purpose,subject_account_id,token_hash,expires_at)
        VALUES($1,$2,'RECEPTION',$3,$4,$5)`,
-      [randomUUID(), eventId, targetId, createHash('sha256').update(raw).digest(), expiresAt],
+      [randomUUID(), eventId, subjectId, createHash('sha256').update(raw).digest(), expiresAt],
     );
     return raw;
   };
@@ -581,6 +581,29 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       assert.equal(result.data.current_state_or_query, undefined);
       for (const id of hiddenIds) assert.equal(JSON.stringify(result.data).includes(id), false);
     };
+    await t.test('missing and left memberships still return 404 without preparing a charge', async () => {
+      const expectNotFound = async (subjectId: string) => {
+        const token = await seedToken(undefined, subjectId);
+        const before = await snapshot();
+        const result = await call('POST', `/v1/events/${eventId}/charges`,
+          { identity_token: token, amount: '350' }, { 'Idempotency-Key': randomUUID() });
+        assertError(result, 404, 'RESOURCE_NOT_FOUND', [subjectId, token]);
+        assert.deepEqual(await snapshot(), before);
+        assert.deepEqual((await owner.query('SELECT consumed_at FROM public.tokens WHERE token_hash=$1',
+          [createHash('sha256').update(token).digest()])).rows, [{ consumed_at: null }]);
+      };
+      await expectNotFound(eventOwnerId); // Active account without an event membership.
+      const setStatus = (status: 'LEFT' | 'ACTIVE') => owner.query(
+        'UPDATE public.memberships SET status=$3 WHERE event_id=$1 AND account_id=$2', [eventId, targetId, status],
+      );
+      await setStatus('LEFT');
+      try {
+        await expectNotFound(targetId);
+      } finally {
+        await setStatus('ACTIVE');
+      }
+    });
+
     const investigationState = async (id: string, key: string) => (await owner.query(
       `SELECT
          (SELECT to_jsonb(co) FROM public.cash_operations co WHERE co.id=$1) AS charge,
@@ -647,7 +670,16 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
           const identityToken = await seedToken();
           const newPreparation = await call('POST', `/v1/events/${eventId}/charges`,
             { identity_token: identityToken, amount: '350' }, { 'Idempotency-Key': randomUUID() });
-          assert.equal(newPreparation.response.status, stop === 'membership' ? 404 : 409);
+          assert.equal(newPreparation.response.status, 409);
+          if (stop === 'membership' || stop === 'account') {
+            assert.match(newPreparation.data.request_id, /^[0-9a-f-]{36}$/i);
+            assert.deepEqual(newPreparation.data, {
+              code: 'INVALID_STATE',
+              message: '要求を完了できません。認証状態または入力を確認してください。',
+              request_id: newPreparation.data.request_id,
+              retryable: false,
+            });
+          }
           assert.deepEqual(await snapshot(), beforePreparation);
           const unusedToken = (await owner.query(
             'SELECT consumed_at FROM public.tokens WHERE token_hash=$1', [createHash('sha256').update(identityToken).digest()],
@@ -804,14 +836,19 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       });
     }
 
+    // Only the selected requests use the fixture clock; PostgreSQL keeps full timestamptz precision.
+    await owner.query(`
+      CREATE SCHEMA charge_test_clock;
+      CREATE TABLE charge_test_clock.current_time_fixture (instant timestamptz NOT NULL);
+      CREATE FUNCTION charge_test_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
+        AS $$ SELECT CASE WHEN current_setting('charge_test.fixed_time')='fixture'
+          THEN (SELECT instant FROM charge_test_clock.current_time_fixture)
+          ELSE current_setting('charge_test.fixed_time')::timestamptz END $$;
+      GRANT USAGE ON SCHEMA charge_test_clock TO fespay_app;
+      GRANT SELECT ON charge_test_clock.current_time_fixture TO fespay_app;
+    `);
+
     await t.test('charge window boundaries use the locked database clock', async (t) => {
-      // Override only the clock in these requests; PostgreSQL still parses and returns timestamptz.
-      await owner.query(`
-        CREATE SCHEMA charge_test_clock;
-        CREATE FUNCTION charge_test_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
-          AS $$ SELECT current_setting('charge_test.fixed_time')::timestamptz $$;
-        GRANT USAGE ON SCHEMA charge_test_clock TO fespay_app;
-      `);
       const second = new Date(Date.now() + 5_000).toISOString().slice(0, 19);
       const endsAt = second + '.123900Z';
       const prepare = async () => call('POST', `/v1/events/${eventId}/charges`,
@@ -857,6 +894,148 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
         fixedDatabaseTime = undefined;
         await setFinancialSettings(original);
       }
+    });
+
+    await t.test('QR expiry uses the full database timestamp after acquiring the token lock', async (t) => {
+      const second = new Date().toISOString().slice(0, 19);
+      const expiresAt = second + '.123500Z';
+      const tokenState = async (token: string) => {
+        const row = (await owner.query(
+          `SELECT id,version::text,
+                  to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
+                  to_char(consumed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS consumed_at
+             FROM public.tokens WHERE token_hash=$1`,
+          [createHash('sha256').update(token).digest()],
+        )).rows[0];
+        assert.equal(row.expires_at, expiresAt);
+        return row;
+      };
+      const prepare = (token: string, key: string) => call('POST', `/v1/events/${eventId}/charges`,
+        { identity_token: token, amount: '350' }, { 'Idempotency-Key': key });
+      const state = async () => ({
+        ...await snapshot(),
+        inventory: (await owner.query('SELECT * FROM public.inventory ORDER BY id')).rows,
+      });
+      const assertExpired = async (result: Awaited<ReturnType<typeof call>>, token: string,
+        before: Awaited<ReturnType<typeof state>>, beforeToken: Awaited<ReturnType<typeof tokenState>>) => {
+        assertError(result, 409, 'TOKEN_EXPIRED', []);
+        assert.equal(beforeToken.consumed_at, null);
+        assert.deepEqual(await tokenState(token), beforeToken);
+        assert.deepEqual(await state(), before);
+      };
+
+      await t.test('one microsecond before QR expiry succeeds and preserves the precise consumption time', async () => {
+        const token = await seedToken(expiresAt);
+        const key = randomUUID();
+        const before = await state();
+        const beforeToken = await tokenState(token);
+        const instant = second + '.123499Z';
+        fixedDatabaseTime = instant;
+        try {
+          const prepared = await prepare(token, key);
+          assert.equal(prepared.response.status, 201);
+          assert.equal(prepared.data.status, 'PREPARED');
+          const consumed = await tokenState(token);
+          assert.equal(consumed.consumed_at, instant);
+          assert.equal(consumed.version, String(BigInt(beforeToken.version) + 1n));
+          const after = await state();
+          assert.equal(after.rows[1].length, before.rows[1].length + 1);
+          assert.equal(after.rows[0].length, before.rows[0].length + 1);
+          assert.deepEqual((await owner.query(`SELECT status,result_resource_id FROM public.idempotency_keys
+            WHERE event_id=$1 AND actor_account_id=$2 AND operation='prepareCharge' AND key=$3`,
+          [eventId, operatorId, key])).rows, [{ status: 'SUCCEEDED', result_resource_id: prepared.data.charge_id }]);
+          assert.deepEqual(after.money, before.money);
+          assert.deepEqual(after.rows.slice(3, 5), before.rows.slice(3, 5));
+          assert.deepEqual(after.inventory, before.inventory);
+
+          fixedDatabaseTime = expiresAt;
+          const replay = await prepare(token, key);
+          assert.equal(replay.response.status, 201);
+          assert.equal(replay.data.charge_id, prepared.data.charge_id);
+          assert.deepEqual(await tokenState(token), consumed);
+          assert.deepEqual(await state(), after);
+        } finally {
+          fixedDatabaseTime = undefined;
+        }
+      });
+
+      for (const [label, fraction] of [['at', '.123500Z'], ['one microsecond after', '.123501Z']] as const) {
+        await t.test(`rejects ${label} QR expiry without changing persisted state`, async () => {
+          const token = await seedToken(expiresAt);
+          const before = await state();
+          const beforeToken = await tokenState(token);
+          fixedDatabaseTime = second + fraction;
+          try {
+            await assertExpired(await prepare(token, randomUUID()), token, before, beforeToken);
+          } finally {
+            fixedDatabaseTime = undefined;
+          }
+        });
+      }
+
+      await t.test('rejects a QR that expires while the request waits for its token lock', async () => {
+        const token = await seedToken(expiresAt);
+        const before = await state();
+        const beforeToken = await tokenState(token);
+        await owner.query('INSERT INTO charge_test_clock.current_time_fixture(instant) VALUES($1)',
+          [second + '.123499Z']);
+        let blocker: import('pg').PoolClient | undefined;
+        let pending: ReturnType<typeof prepare> | undefined;
+        let failure: unknown;
+        try {
+          blocker = await owner.connect();
+          await blocker.query('BEGIN');
+          const { pid } = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0];
+          await blocker.query('SELECT id FROM public.tokens WHERE id=$1 FOR UPDATE', [beforeToken.id]);
+          fixedDatabaseTime = 'fixture';
+          pending = prepare(token, randomUUID());
+          void pending.catch(() => {});
+          const deadline = Date.now() + 6000;
+          let blocked = false;
+          while (!blocked && Date.now() < deadline) {
+            const observed = await owner.query(`SELECT 1 FROM pg_stat_activity
+              WHERE $1::int=ANY(pg_blocking_pids(pid)) AND query LIKE '%FROM public.tokens WHERE id=%FOR UPDATE%'`, [pid]);
+            blocked = observed.rowCount === 1;
+            if (!blocked) await delay(10);
+          }
+          assert.ok(blocked, 'expected the prepare request to wait for the QR row');
+          await owner.query('UPDATE charge_test_clock.current_time_fixture SET instant=$1', [second + '.123501Z']);
+          await blocker.query('COMMIT');
+          await assertExpired(await pending, token, before, beforeToken);
+        } catch (error) {
+          failure = error;
+          throw error;
+        } finally {
+          const errors: unknown[] = [];
+          if (blocker) {
+            let discard = false;
+            try {
+              await blocker.query('ROLLBACK');
+            } catch (error) {
+              errors.push(error);
+              discard = true;
+            }
+            try {
+              if (discard) blocker.release(true);
+              else blocker.release();
+            } catch (error) {
+              errors.push(error);
+            }
+          }
+          try {
+            await pending;
+          } catch (error) {
+            errors.push(error);
+          }
+          fixedDatabaseTime = undefined;
+          try {
+            await owner.query('DELETE FROM charge_test_clock.current_time_fixture');
+          } catch (error) {
+            errors.push(error);
+          }
+          if (errors.length) throw new AggregateError(errors, 'QR expiry test cleanup failed', { cause: failure });
+        }
+      });
     });
 
     await t.test('POST replays authorize saved and URL targets before comparing hashes or returning pending', async () => {
@@ -1441,7 +1620,8 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
       t.after(() => sessionPool.end());
       let loseCommitResponse = false;
       let lostCommitResponses = 0;
-      type Fault = 'rollback' | 'release before commit' | 'release after commit' | 'commit 40001' | 'candidate';
+      type Fault = 'rollback' | 'release before commit' | 'release after commit' | 'commit 40001' | 'candidate' | 'retry clock';
+      let retryClock: { instant: string; next: string; writes: string[] } | undefined;
       let fault: Fault | undefined;
       let candidateMismatches = 0;
       let wrongSubject: string;
@@ -1493,11 +1673,31 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
           const current = attempt;
           if (current && typeof args[0] === 'string') {
             const sql = args[0];
+            const clock = retryClock;
+            if (clock && fault === 'retry clock') {
+              // Keep session authentication on real time. The business clock is local to this transaction.
+              if (sql === 'SELECT id FROM public.events WHERE id=$1 FOR UPDATE') {
+                return query(
+                  `SELECT set_config('search_path','charge_test_clock,pg_catalog,public',true),
+                          set_config('charge_test.fixed_time',$1,true)`, [clock.instant],
+                ).then(() => Reflect.apply(query, client, args));
+              }
+              if (sql.startsWith('UPDATE public.tokens SET consumed_at')) {
+                clock.writes.push((args[1] as string[])[1]);
+              }
+            }
             if (sql.includes('FROM public.accounts') && /FOR (UPDATE|SHARE)/.test(sql)) {
               current.locks.push(args[1]);
             }
             if (sql === 'ROLLBACK') {
               current.rollbacks++;
+              if (clock && fault === 'retry clock' && attempts.length === 1) {
+                return Reflect.apply(query, client, args).then((result: unknown) => {
+                  // Advance only after PostgreSQL rolled back. The next attempt sets its own local clock.
+                  clock.instant = clock.next;
+                  return result;
+                });
+              }
               if (fault === 'rollback') {
                 current.cleanupError = new Error('private ROLLBACK failure');
                 return Promise.reject(current.cleanupError);
@@ -1826,7 +2026,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             requests.push(prepare(low, eventId, identity));
             await waitForBlockedQuery(await blockerPid(stopper), stop === 'account' ? 'FOR SHARE' : 'FOR UPDATE OF m,w');
             await stopper.query('COMMIT');
-            assert.equal((await requests[0]).status, stop === 'account' ? 409 : 404);
+            assert.equal((await requests[0]).status, 409);
             const beforeMoney = await snapshot();
             const walletsBefore = await concurrentWallets();
             const completionKey = randomUUID();
@@ -1860,7 +2060,7 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             await gate.query('COMMIT');
             assert.equal((await requests[1]).status, 201);
             await stopping;
-            assert.equal((await prepare(low, eventId, await token(eventId, high.id))).status, stop === 'account' ? 409 : 404);
+            assert.equal((await prepare(low, eventId, await token(eventId, high.id))).status, 409);
           } catch (error) {
             failure = error;
             throw error;
@@ -2067,6 +2267,113 @@ test('charge preparation, completion and cancellation preserve ledger atomicity 
             );
           }
         });
+        for (const [name, first, next, expected] of [
+          ['RETRY-01', '.123499Z', '.123501Z', 409],
+          ['RETRY-02', '.123497Z', '.123499Z', 201],
+        ] as const) {
+          await t.test(`${name}: prepare rechecks the same QR against the new database time after rollback`, async () => {
+            const second = '2026-12-16T02:00:00';
+            const expiresAt = second + '.123500Z';
+            const key = randomUUID();
+            const identity = randomBytes(32).toString('base64url');
+            const hash = createHash('sha256').update(identity).digest();
+            const original = (await owner.query('SELECT settings FROM public.event_settings WHERE event_id=$1',
+              [eventId])).rows[0].settings;
+            const context = (await owner.query(
+              `SELECT id,business_mfa_verified_at::text AS verified,last_business_activity_at::text AS activity
+                 FROM public.auth_contexts WHERE account_id=$1 AND revoked_at IS NULL`, [low.id],
+            )).rows;
+            assert.equal(context.length, 1);
+            const [mfa] = context;
+            const readToken = async () => (await owner.query(
+              `SELECT version::text,
+                      to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
+                      to_char(consumed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS consumed_at,
+                      updated_at = consumed_at AS same_time
+                 FROM public.tokens WHERE token_hash=$1`, [hash],
+            )).rows[0];
+            const balances = async () => ({
+              wallets: await concurrentWallets(),
+              inventory: (await owner.query('SELECT * FROM public.inventory ORDER BY id')).rows,
+            });
+            const clock = { instant: second + first, next: second + next, writes: [] as string[] };
+            let failure: unknown;
+            try {
+              // Keep the business window and MFA valid at the fixed clock, independent of the test date.
+              await setFinancialSettings({ ...original, charge_window: {
+                starts_at: '2026-12-16T01:00:00Z', ends_at: '2026-12-16T03:00:00Z',
+              } });
+              await owner.query('UPDATE public.auth_contexts SET business_mfa_verified_at=$2,last_business_activity_at=$2 WHERE id=$1',
+                [mfa.id, second + 'Z']);
+              await owner.query(`INSERT INTO public.tokens(id,event_id,purpose,subject_account_id,token_hash,expires_at)
+                VALUES($1,$2,'RECEPTION',$3,$4,$5)`, [randomUUID(), eventId, high.id, hash, expiresAt]);
+              await owner.query('ALTER SEQUENCE public.charge_test_attempts RESTART WITH 1');
+              await owner.query(`CREATE TRIGGER charge_test_retry AFTER INSERT ON public.outbox
+                FOR EACH ROW WHEN (NEW.event_type='CHARGE_PREPARED')
+                EXECUTE FUNCTION public.charge_test_fail_write('40001','1')`);
+              const before = await snapshot();
+              const beforeMoney = await balances();
+              const tokenBefore = await readToken();
+              assert.equal(tokenBefore.expires_at, expiresAt);
+              assert.equal(tokenBefore.consumed_at, null);
+              attempts.length = 0;
+              retryClock = clock;
+              fault = 'retry clock';
+              const response = await prepare(low, eventId, identity, key);
+              fault = undefined;
+              assert.equal(response.status, expected);
+              assert.equal(attempts.length, 2);
+              assert.deepEqual(attempts.map(a => a.rollbacks), [1, expected === 409 ? 1 : 0]);
+              assert.deepEqual(attempts.map(a => a.releases.length), [1, 1]);
+              assert.deepEqual(clock.writes, expected === 409 ? [second + first] : [second + first, second + next]);
+              const sequence = (await owner.query('SELECT last_value::int,is_called FROM public.charge_test_attempts')).rows[0];
+              assert.deepEqual(sequence, { last_value: expected === 409 ? 1 : 2, is_called: true });
+              const body = await response.json();
+              const after = await snapshot();
+              assert.deepEqual(await balances(), beforeMoney);
+              if (expected === 409) {
+                assert.equal(body.code, 'TOKEN_EXPIRED');
+                assert.deepEqual(await readToken(), tokenBefore);
+                assert.deepEqual(after, before);
+                return;
+              }
+
+              assert.equal(body.status, 'PREPARED');
+              const consumed = await readToken();
+              assert.deepEqual(consumed, {
+                expires_at: expiresAt, consumed_at: second + next, same_time: true,
+                version: String(BigInt(tokenBefore.version) + 1n),
+              });
+              assert.deepEqual(after.money, before.money);
+              assert.deepEqual(after.rows.slice(2, 5), before.rows.slice(2, 5));
+              for (const i of [0, 1, 5, 6]) assert.equal(after.rows[i].length, before.rows[i].length + 1);
+              assert.deepEqual((await owner.query(
+                `SELECT status,result_resource_id FROM public.idempotency_keys
+                  WHERE event_id=$1 AND actor_account_id=$2 AND key=$3 AND operation='prepareCharge'`,
+                [eventId, low.id, key],
+              )).rows, [{ status: 'SUCCEEDED', result_resource_id: body.charge_id }]);
+              const replay = await prepare(low, eventId, identity, key);
+              assert.equal(replay.status, 201);
+              assert.equal((await replay.json()).charge_id, body.charge_id);
+              assert.deepEqual(await readToken(), consumed);
+              assert.deepEqual(await snapshot(), after);
+              assert.deepEqual(await balances(), beforeMoney);
+            } catch (error) {
+              failure = error;
+              throw error;
+            } finally {
+              fault = undefined;
+              retryClock = undefined;
+              await cleanup(failure,
+                () => owner.query('DROP TRIGGER IF EXISTS charge_test_retry ON public.outbox'),
+                () => owner.query('DELETE FROM public.tokens WHERE token_hash=$1', [hash]),
+                () => owner.query('UPDATE public.auth_contexts SET business_mfa_verified_at=$2,last_business_activity_at=$3 WHERE id=$1',
+                  [mfa.id, mfa.verified, mfa.activity]),
+                () => setFinancialSettings(original),
+              );
+            }
+          });
+        }
       } catch (error) {
         fixtureFailure = error;
         throw error;

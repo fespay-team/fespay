@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { PoolClient } from 'pg';
 import { ApiError, readJson } from './http-input.js';
-import { parseTimeWindow, withinTimeWindow } from './time-window.js';
+import { readDatabaseInstant } from './db-clock.js';
+import { isExpired, parseTimeWindow, withinTimeWindow } from './time-window.js';
 import { validCsrf } from './auth-tokens.js';
 
 type Actor = {
@@ -268,12 +269,8 @@ export function createChargeApi(options: {
   }
 
   async function checkChargeWindow(client: PoolClient, window: ReturnType<typeof parseTimeWindow> | null) {
-    // pg decodes timestamptz as a millisecond Date. Keep all six fractional digits for the window check.
-    const { now, instant } = (await client.query<{ now: Date; instant: string }>(
-      `SELECT now, to_char(now AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant
-         FROM clock_timestamp() AS now`,
-    )).rows[0];
-    return { now, open: window !== null && withinTimeWindow(instant, window) };
+    const { now, instant } = await readDatabaseInstant(client);
+    return { now, instant, open: window !== null && withinTimeWindow(instant, window) };
   }
 
   async function recordBusinessActivity(client: PoolClient, actor: Actor, now: Date) {
@@ -424,7 +421,15 @@ export function createChargeApi(options: {
           WHERE m.event_id=$1 AND m.account_id=$2 AND m.status='ACTIVE' FOR UPDATE OF m,w`,
         [eventId, candidate.subject_account_id],
       )).rows[0];
-      if (!member) throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      if (!member) {
+        const suspended = await client.query(
+          `SELECT 1 FROM public.memberships
+            WHERE event_id=$1 AND account_id=$2 AND status='SUSPENDED' FOR UPDATE`,
+          [eventId, candidate.subject_account_id],
+        );
+        if (suspended.rowCount) throw conflict();
+        throw new ApiError('RESOURCE_NOT_FOUND', 404);
+      }
       const chargeId = randomUUID();
       await client.query(
         `INSERT INTO public.cash_operations(id,event_id,shop_id,account_id,operator_account_id,type,status,amount)
@@ -432,19 +437,21 @@ export function createChargeApi(options: {
         [chargeId, eventId, shopId, candidate.subject_account_id, actor.accountId, amount],
       );
       const lockedToken = (await client.query(
-        'SELECT id,purpose,event_id,subject_account_id,resource_id,expires_at,consumed_at,revoked_at FROM public.tokens WHERE id=$1 FOR UPDATE',
+        `SELECT id,purpose,event_id,subject_account_id,resource_id,consumed_at,revoked_at,
+                to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at_utc
+           FROM public.tokens WHERE id=$1 FOR UPDATE`,
         [candidate.id],
       )).rows[0];
-      const { now, open } = await checkChargeWindow(client, policy.window);
+      const { now, instant, open } = await checkChargeWindow(client, policy.window);
       if (!lockedToken || lockedToken.purpose !== 'RECEPTION' || lockedToken.event_id !== eventId ||
           lockedToken.subject_account_id !== candidate.subject_account_id || lockedToken.resource_id !== null ||
-          lockedToken.consumed_at || lockedToken.revoked_at || lockedToken.expires_at <= now)
+          lockedToken.consumed_at || lockedToken.revoked_at || isExpired(lockedToken.expires_at_utc, instant))
         throw conflict(lockedToken?.consumed_at || lockedToken?.revoked_at ? 'TOKEN_CONSUMED' : 'TOKEN_EXPIRED');
       if (!open) throw conflict();
       if (actor.mfaExpires === null || now.getTime() >= actor.mfaExpires) throw new ApiError('MFA_REQUIRED', 403);
       const consumed = await client.query(
         'UPDATE public.tokens SET consumed_at=$2,version=version+1,updated_at=$2 WHERE id=$1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>$2',
-        [candidate.id, now],
+        [candidate.id, instant],
       );
       if (!consumed.rowCount) throw conflict('TOKEN_CONSUMED');
       await client.query(

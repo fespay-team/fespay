@@ -40,6 +40,7 @@ import {
 } from './mfa.js';
 import { listIdentities } from './identity-list.js';
 import { ChargeSubjectChanged, createChargeApi, type ChargeSubject, type FindChargeSubject, type WithChargeActor } from './charge-api.js';
+import { createQrTokenApi } from './qr-token-api.js';
 import { createWalletApi } from './wallet-api.js';
 import { registerCartRoutes } from './cart-api.js';
 import { registerProductRoutes } from './product-api.js';
@@ -876,6 +877,14 @@ export function createSessionApi(
     if (!result) throw unauthorized();
     return result;
   });
+  router.route('/', createQrTokenApi({
+    withActor,
+    codec,
+    checkWriteHeaders,
+    sessionCookie,
+    requestId: (request) => requestIds.get(request) ?? randomUUID(),
+    response,
+  }));
   router.route('/', createChargeApi({
     withActor,
     withChargeActor,

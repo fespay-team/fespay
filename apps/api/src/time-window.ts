@@ -54,6 +54,10 @@ function atOrAfter(left: ParsedUtcDateTime, right: ParsedUtcDateTime): boolean {
     (left.epochSeconds === right.epochSeconds && compareFractions(left.fraction, right.fraction) >= 0);
 }
 
+export function isExpired(expiresAt: string, checkedAt: string): boolean {
+  return atOrAfter(utcDateTime(checkedAt), utcDateTime(expiresAt));
+}
+
 export function parseTimeWindow(value: unknown) {
   if (!value || typeof value !== 'object' || !('starts_at' in value) || !('ends_at' in value))
     throw new ApiError('DEPENDENCY_UNAVAILABLE', 503, true);

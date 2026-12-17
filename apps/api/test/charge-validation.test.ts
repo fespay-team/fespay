@@ -9,6 +9,29 @@ import { createWalletApi } from '../src/wallet-api.js';
 import { readConfig } from '../src/config.js';
 import { ApiError } from '../src/http-input.js';
 import { csrf, tokenCodec } from '../src/auth-tokens.js';
+import { isExpired } from '../src/time-window.js';
+
+test('expiry includes the deadline and preserves fractional seconds across UTC boundaries', () => {
+  const deadline = '2026-12-16T02:00:00.123500Z';
+  assert.equal(isExpired(deadline, '2026-12-16T02:00:00.123499Z'), false);
+  assert.equal(isExpired(deadline, deadline), true);
+  assert.equal(isExpired(deadline, '2026-12-16T02:00:00.123501Z'), true);
+  assert.equal(isExpired(deadline, '2026-12-16T02:00:00.1235Z'), true);
+  assert.equal(isExpired(deadline, '2026-12-16T02:00:00.123Z'), false);
+  const second = '2026-12-16T02:00:00.000000Z';
+  assert.equal(isExpired(second, '2026-12-16T01:59:59.999999Z'), false);
+  assert.equal(isExpired(second, '2026-12-16T02:00:00Z'), true);
+  const midnight = '2026-12-17T00:00:00Z';
+  assert.equal(isExpired(midnight, '2026-12-16T23:59:59.999999Z'), false);
+  assert.equal(isExpired(midnight, '2026-12-17T00:00:00.000001Z'), true);
+  assert.equal(isExpired(deadline, '2026-12-16T11:00:00.123500+09:00'), true);
+  assert.equal(isExpired(deadline, '2026-12-16T11:00:00.123499+09:00'), false);
+  for (const invalid of ['not-a-date', '2026-02-29T00:00:00Z']) {
+    const error = { code: 'DEPENDENCY_UNAVAILABLE', status: 503 };
+    assert.throws(() => isExpired(invalid, deadline), error);
+    assert.throws(() => isExpired(deadline, invalid), error);
+  }
+});
 
 test('charge HTTP validation reuses the shared request, CSRF and revision contracts', async () => {
   const config = readConfig({ DATABASE_URL: 'postgresql://fespay_app:unused@127.0.0.1/fespay', BETTER_AUTH_SECRET: 'c'.repeat(64), APP_ORIGIN: 'https://fespay.test' });
