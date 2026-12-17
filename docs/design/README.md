@@ -14,6 +14,8 @@
 
 APIの正本は[openapi.yaml](api/openapi.yaml)、保存モデル・制約は[DB設計](database/README.md)。全58論理API IDを171操作へ具体化し、55業務表と対応付けています。[共通HTTP規約](api/common/http-contract.md)、[画面復帰](api/flows/client-flows.md)、[CSV契約](api/domains/csv-contract.md)、[網羅表](api/coverage.md)を参照してください。Markdownへ入力型やSQLの全文を重複管理しません。
 
+Issue #31のイベント作成・設定APIに関する追加判断は[ADR-0007](../adr/0007-event-creation-settings-contracts.md)に提案として記録しています。OpenAPI作業ツリーは172 operationですが、正式採択前の追加であり、既存の採択版171 operationという記録は維持します。
+
 採択は設計の基準があることを示します。未決U-01～U-20の残る判断・実証は[決定管理表](../team/decisions.md)、公開条件は[工程](../project/README.md#公開前ゲート)。担当割当、部分実装、受入合格、公開可能をそれぞれ区別します。
 
 開発基盤と認証5経路はPR #15/#19/#23で部分実装済み。続く公開登録/login等は[Issue #13](https://github.com/fespay-team/fespay/issues/13)、金銭/注文/worker/運用は[Issue #14](https://github.com/fespay-team/fespay/issues/14)。今回の同期で新しい実装・受入合格を追加しません。

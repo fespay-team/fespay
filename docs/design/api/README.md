@@ -40,6 +40,8 @@ DB設計と並行し、FEとBEが共有するHTTP契約を作成する。[要件
 
 OpenAPI内の資料名は採択時の原文を保持している。`authentication.md` は[認証](domains/authentication.md)、`client-flows.md` は[画面復帰](flows/client-flows.md)、`csv-contract.md` は[CSV](domains/csv-contract.md)、旧 `events.md` は[SSE通知](flows/sse.md)を指す。今回追加した `domains/events.md` はイベント管理の説明である。
 
+Issue #31のイベント作成・設定API補足（ADR-0007）はレビュー待ちの提案であり、作業ツリーのOpenAPIは条件取得操作を追加した172 operation。採択済み契約の基準171 operationは変更していない。
+
 HTTPフィールドの正本はOpenAPI。DBの保存モデル・制約は[DB設計](../database/README.md)を参照する。OpenAPIの版名0.4.0-draftは承認された原文のまま保持し、運用APIのリリース版と区別する。client-policyの配信設定や列・画面復帰の公開契約はDB完成前にレビューできる。
 
 ## 設計段階と検証

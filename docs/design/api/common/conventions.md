@@ -33,6 +33,10 @@ scope省略時はMINE。SHOPはshop_id必須、MINE/EVENTではshop_id拒否。S
 
 公開IDはUUIDとする。イベントは設計担当承認により`events.id`を不変の公開ResourceIdとして使用する。他のリソースは各DB設計の公開ID定義に従う。IDは認可に使う秘密ではない。サーバー応答日時はRFC3339のUTC（Z）、UIはAsia/Tokyo。端末時刻を受付・QR・承認・予約の期限判定に使わない。期限は必要なロック取得後のサーバー実時刻で`checked_at < expires_at`、等しい時刻は拒否する。
 
+**CR-0002提案（イベントAPIに限定、レビュー待ち）:** PostgreSQL `timestamptz`へ保存するイベント作成/設定更新の日時入力はUTCの`Z`表記、小数秒0～6桁に制限する。7桁以上は422 `VALIDATION_ERROR`で拒否し、丸め/切り捨てない。適用先はcreateEventのhosting_window、updateEvent/updateEventSettingsの保存対象期間、updateEventSettingsのexpiration_at。EventSettings/Guide応答とJSONB設定日時も最大6桁の保存済み値を返す。その他の日時項目やAPIの入力契約は変更しない。
+
+**CR-0002提案（イベント設定閲覧、レビュー待ち）:** `getEventSettings`は対象イベントownerまたはACTIVE membershipのみ。既存14権限に設定参照専用grantはなく、staff grant単独での許可はしない。イベントID、membership、ownerは同じevent/accountの組で検証する。
+
 ## 冪等性・結果照会
 
 金銭/在庫確定の更新は`Idempotency-Key`必須。1～128文字のASCII可視文字（空白を除く）は詳細設計の補完案を引き継ぐ。クライアントは送信前にevent・operation・キー・承認内容を保存し、応答不明でも同じ組を維持する。未送信要求を自動実行キューに保存しない。

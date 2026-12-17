@@ -2,6 +2,8 @@ import { createEventApi } from './event-api.js';
 import { clientRevisions, getClientPolicy } from './client-policy.js';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
+import type { EventMutationAccess, EventSettingsAccess } from './event-auth.js';
+import { eventTermsCatalog, type EventTermsCatalog } from './event-terms.js';
 
 export function createApp(
   checkDatabase: () => Promise<void>,
@@ -9,6 +11,9 @@ export function createApp(
   pool?: Pool,
   privateEventAccess?: (headers: Headers, eventId: string, afterAuthorization: () => void) => Promise<string | false>,
   cursorSecret = '',
+  eventSettingsAccess?: EventSettingsAccess,
+  eventMutationAccess?: EventMutationAccess,
+  eventTerms: EventTermsCatalog = eventTermsCatalog,
 ) {
   const app = new Hono();
   app.get('/health/live', (c) => c.json({ status: 'ok' }));
@@ -30,7 +35,7 @@ export function createApp(
   app.get('/v1/client-policy', getClientPolicy);
   if (sessionApi) app.route('/', sessionApi);
   // Raw Better Auth routes and unimplemented business routes stay private.
-  app.route('/', createEventApi(pool, privateEventAccess, cursorSecret));
+  app.route('/', createEventApi(pool, privateEventAccess, cursorSecret, eventSettingsAccess, eventMutationAccess, eventTerms));
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
   return app;
 }

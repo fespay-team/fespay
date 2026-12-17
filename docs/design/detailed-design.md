@@ -32,7 +32,7 @@
 | 技術 | React + Vite、Hono + Node.js、Better Auth、PostgreSQL、SSE + Outbox、オブジェクトストレージ（基本設計確定） |
 | ID | 内部主キーはUUID。通常は外部公開識別子・短い表示番号・認証秘密を分離する。イベントは設計担当承認の例外として`events.id`を不変の公開ResourceIdにも用いる。ID自体を認可秘密として扱わない |
 | 名前 | DBはsnake_case、TypeScriptはcamelCase、型・コンポーネントはPascalCase。要件IDは変更しない（補完） |
-| 時刻 | DB timestamptz UTC、API UTC ISO 8601、UI Asia/Tokyo。受付期間は開始含み終了含まず |
+| 時刻 | DB timestamptz UTC、API UTC ISO 8601、UI Asia/Tokyo。受付期間は開始含み終了含まず。timestamptzへ保存するイベント作成/設定更新入力はUTC小数秒0～6桁を許可し、7桁以上を丸めず422で拒否（CR-0002提案、ADR-0007） |
 | 金額 | APIは10進数字文字列、DB NUMERIC(30,0)、演算は任意精度整数。1～30桁の正数入力、途中オーバーフローは全体拒否 |
 | API | HTTPS JSON `/v1`、セッションCookie、更新時CSRF、許可Originのみ。成功応答はCOMMIT後 |
 | エラー | `{code,message,request_id,retryable,current_state_or_query?}`。金銭の応答不明は未成立と判定せず同じキーで照会 |
@@ -240,6 +240,12 @@ APIパスは基本設計14章の論理案を引き継ぎ、パスを確定仕様
 | O01–O05 | 支払request/注文状態/受取確認→order・line snapshot | 決済・注文・在庫・台帳同一Tx。状態更新はversion必須 |
 | R01–R05 | 集計条件/CSV条件→report/export/snapshot | 範囲認可、snapshot固定、download時再認可 |
 | N01 | Last-Event-ID→SSE stream | 有効認証+event membership、送信対象再認可 |
+
+**CR-0002 提案（レビュー待ち）:** `GET /v1/events/terms/current`は認証不要で共通条件本文と版だけを返す。`createEvent`は`terms_version`が現在版と一致し`accepted=true`の場合に限り、イベント、イベントポリシー版1、設定版1、GLOBAL冪等結果、監査を単一Txで保存する。共通条件は`event_policies.terms`へ本文と共通版をsnapshot保存し、既存イベントへ遡及しない。イベント条件版は本文変更時のみ増加し、設定版は正常な設定更新ごとに増加する。
+
+作成初期値はDRAFT、非掲載、非公開案内、PUBLIC参加、開催期間をチャージ/支払/譲渡に適用、払戻しON・開催終了+2時間、譲渡OFF、失効なし、モバイル注文OFF。払戻し場所には作成時入力の会場、連絡先には公開用連絡先を仮初期値として転記する。イベントはDRAFTで金銭・一般参加ができず、公開前に主催者が受付場所/連絡先を確認・修正することを公開操作の必須条件とする。機能は`amount_input/payment_a/payment_b=REQUIRED`、他5機能=`PROHIBITED`から開始し、所有者による明示更新後に限り選択を許す。
+
+イベント設定GETは対象eventのownerまたは`ACTIVE` membershipだけに許可する。14種類の既存grantのどれにも全設定参照権限が定義されていないため、staff grantのみでは許可しない。membershipはevent_idとaccount_idを同一イベントで照合し、停止/失効を除外する。イベント設定PATCHはowner、CSRF/Origin、特権MFA5分以内、期待版、冪等キー、監査を確認する。
 
 ### 11.1 金銭APIの代表JSON型
 

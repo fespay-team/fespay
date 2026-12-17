@@ -6,7 +6,7 @@ import { readConfig } from './config.js';
 import { createAuth } from './auth.js';
 import { createSessionApi } from './session-api.js';
 import { startMailWorker, smtpDelivery } from './auth-mail-worker.js';
-import { createPrivateEventAccess } from './event-auth.js';
+import { createEventMutationAccess, createEventSettingsAccess, createPrivateEventAccess } from './event-auth.js';
 
 const config = readConfig();
 const pool = new Pool({
@@ -28,6 +28,8 @@ const app = createApp(
   pool,
   createPrivateEventAccess(sessionApi),
   config.secret,
+  createEventSettingsAccess(sessionApi),
+  createEventMutationAccess(sessionApi),
 );
 const stopDeletions = startDeletionWorker(pool);
 const stopMail =

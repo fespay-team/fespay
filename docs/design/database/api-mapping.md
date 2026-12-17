@@ -66,7 +66,8 @@
 | `changeMyPassword` | `POST /v1/accounts/me/password` | 認証基盤, accounts, account_profiles, auth_contexts | 基盤session/秘密/単回フローが正本。GLOBAL結果はidempotency_keys |
 | `requestMyAccountDeletion` | `POST /v1/accounts/me/deletion` | 認証基盤, accounts, account_profiles, auth_contexts | 基盤session/秘密/単回フローが正本。GLOBAL結果はidempotency_keys |
 | `listPublicEvents` | `GET /v1/events` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
-| `createEvent` | `POST /v1/events` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
+| `getCurrentEventTerms` | `GET /v1/events/terms/current` | API配布物に含む版付き共通条件正本 | 認証不要・読取専用。DBアクセスなし |
+| `createEvent` | `POST /v1/events` | events, event_settings, event_policies, event_financial_policy_versions, idempotency_keys, audit | event/policy/金銭条件の初版/settings/成功結果/同意監査を同一Tx。ownerはevents.owner_account_idで関連付け、participant membershipやwalletは作成しない |
 | `getEventGuide` | `GET /v1/events/{event_id}` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `updateEventGuide` | `PATCH /v1/events/{event_id}` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `changeEventLifecycle` | `POST /v1/events/{event_id}/lifecycle` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
@@ -76,7 +77,7 @@
 | `leaveEvent` | `DELETE /v1/events/{event_id}/participations/me` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `getEventDashboard` | `GET /v1/events/{event_id}/dashboard` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `getEventSettings` | `GET /v1/events/{event_id}/settings` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
-| `updateEventSettings` | `PATCH /v1/events/{event_id}/settings` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
+| `updateEventSettings` | `PATCH /v1/events/{event_id}/settings` | events, event_settings, event_policies, event_financial_policy_versions, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | イベント行をロックし、金銭条件変更時の履歴追加・現行版切替・設定更新・監査を同一Txで確定 |
 | `listEventSuspensions` | `GET /v1/events/{event_id}/suspensions` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `suspendEventOrShop` | `POST /v1/events/{event_id}/suspensions` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |
 | `getSuspension` | `GET /v1/events/{event_id}/suspensions/{suspension_id}` | events, event_settings, event_policies, memberships, wallets, shops, registers, suspensions, expiration_runs, expiration_items | 現在制御/条件版を金銭確定と直列化。退出/完了は全未精算を再判定 |

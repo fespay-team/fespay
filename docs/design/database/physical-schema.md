@@ -122,6 +122,8 @@ updated_at timestamptz NOT NULL DEFAULT now(),
 created_at timestamptz NOT NULL DEFAULT now()
 ```
 
+CR-0002提案（レビュー待ち）: PostgreSQL `timestamptz`の保存精度に合わせ、イベント作成・イベント設定更新のAPI入力は小数秒6桁までとし、超過値はアプリケーションで拒否する。列型・DDL・migrationは変更しない。
+
 `id`はUUID主キーであり、設計担当承認の例外として公開APIの不変なイベントResourceIdにも使用する。公開IDを認可秘密として扱わず、非公開イベントの認可は別途行う。
 
 ### event_policies

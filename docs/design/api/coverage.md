@@ -9,7 +9,7 @@
 
 ## 論理APIからHTTP契約への対応
 
-基本設計の全58論理IDを171 HTTP操作へ具体化した。型・認可・状態・エラーは[OpenAPI](openapi.yaml)に記載。以下はoperationIdの索引で、網羅チェックはIDの対応を検証する。実装・業務ルール・試験合格の証明ではない。
+基本設計の全58論理IDは採択版で171 HTTP操作へ具体化済み。CR-0002提案ではE02に`getCurrentEventTerms`を追加し、レビュー対象の作業ツリーは172 HTTP操作となる。型・認可・状態・エラーは[OpenAPI](openapi.yaml)に記載。以下はoperationIdの索引で、網羅チェックはIDの対応を検証する。実装・業務ルール・試験合格の証明ではない。
 
 | 論理API ID | operationId |
 | --- | --- |
@@ -19,7 +19,7 @@
 | A04 | `getMySession`、`listMySessions`、`revokeMySessions`、`startTotpEnrollment`、`confirmTotpEnrollment`、`verifyMfaTotp`、`verifyMfaRecoveryCode`、`regenerateRecoveryCodes`、`disableTotp`、`updateMyProfile`、`requestMyEmailChange`、`confirmMyEmailChange`、`changeMyPassword`、`requestMyAccountDeletion`、`getMyGlobalOperationResult` |
 | A05 | `getServiceStatus`、`changeServiceStatus` |
 | E01 | `listPublicEvents` |
-| E02 | `createEvent`、`getEventGuide`、`updateEventGuide`、`changeEventLifecycle`、`listMyEvents`、`requestContactEmailVerification`、`confirmContactEmail` |
+| E02 | `getCurrentEventTerms`、`createEvent`、`getEventGuide`、`updateEventGuide`、`changeEventLifecycle`、`listMyEvents`、`requestContactEmailVerification`、`confirmContactEmail` |
 | E03 | `listMyParticipations`、`joinEvent`、`getMyParticipation`、`leaveEvent` |
 | E04 | `getEventDashboard` |
 | E05 | `getEventSettings`、`updateEventSettings`、`startExpirationRun`、`listExpirationRuns`、`getExpirationRun` |
@@ -91,7 +91,7 @@ T02の汎用transactions POSTは、権限・本人承認を固定した各領域
 
 | 範囲 | レビューできる成果物 |
 | --- | --- |
-| 要求/応答・認可・状態・元キー復帰 | 全58論理IDを171操作へ対応。金銭の中間状態と最終結果、62キー操作の照会、秘密の単回発行を定義 |
+| 要求/応答・認可・状態・元キー復帰 | 採択版は全58論理ID/171操作。CR-0002提案は58論理ID/172操作。金銭の中間状態と最終結果、62キー操作の照会、秘密の単回発行を定義 |
 | HTTP入力・コード・旧画面 | サイズ/深さ/画像資源案、400/413/415/422、54コードのHTTP/画面対応、client-policy、READ/RECOVERY/CURRENTと既成立復帰は[HTTP契約](common/http-contract.md) |
 | 認証と通知の画面復帰 | Google開始flow_idと検証済み照会、失われたlogin challenge、SSE/GET世代・dirty再取得・poll/更新待機は[画面復帰](flows/client-flows.md) |
 | 集計・CSVの表示契約 | 売上の発生時/原決済期間再集計、店舗/商品数量/注文経路の行、列版/順序、生成開始/完了時刻、空結果/分割/partページング/配信は[CSV契約](domains/csv-contract.md) |

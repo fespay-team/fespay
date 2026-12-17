@@ -22,6 +22,19 @@ def resolve(value):
 rows = json.load(sys.stdin)
 for index, row in enumerate(rows):
     operation = contract["paths"][row["path"]][row["method"].lower()]
+    if "request_body" in row:
+        request_schema = resolve(operation["requestBody"]["content"]["application/json"]["schema"])
+        request_validator = Draft202012Validator(
+            {**request_schema, "components": contract["components"]}, format_checker=FormatChecker()
+        )
+        request_errors = list(request_validator.iter_errors(row["request_body"]))
+        if row.get("request_valid", True):
+            assert not request_errors, (
+                f'{row["method"]} {row["path"]} request: schema violation at '
+                f'{[list(error.path) for error in request_errors]}'
+            )
+        else:
+            assert request_errors, f'{row["method"]} {row["path"]} request: invalid body unexpectedly passed schema'
     response = resolve(operation["responses"][str(row["status"])])
     if row["status"] == 302:
         assert row["path"] == "/v1/auth/google/callback" and row["body"] is None
