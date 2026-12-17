@@ -41,7 +41,7 @@ export function managementNavigation(authority: DisplayAuthority, eventId: Resou
     { id: 'M02', label: 'イベント設定', visible: owner, available: true },
     { id: 'M03', label: '店舗・運営管理', visible: owner || currentGrants(authority, eventId).some(g => g.scope.role === 'SHOP_MANAGER'), available: true },
     { id: 'M04', label: '受付', visible: eventCash, available: true },
-    { id: 'M05', label: 'スマホレジ', visible: shopId !== null && permits('CREATE_PAYMENT_REQUEST'), available: false },
+    { id: 'M05', label: 'スマホレジ', visible: shopId !== null && currentGrants(authority,eventId).some(g => g.scope.role !== 'EVENT_OPERATOR' && g.scope.shop_id === shopId && g.scope.permissions.includes('CREATE_PAYMENT_REQUEST') && !!g.scope.register_ids?.length), available: true },
     { id: 'M06', label: '商品・在庫', visible: shopId !== null && (permits('MANAGE_PRODUCTS') || permits('MANAGE_INVENTORY')), available: false },
     { id: 'M07', label: '注文一覧', visible: shopId !== null && permits('FULFILL_ORDER'), available: false },
     { id: 'M08', label: 'スタッフ管理', visible: shopId !== null && shopManagement, available: false },

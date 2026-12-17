@@ -1,0 +1,52 @@
+{
+  "head": "4c90880a36d72aaae1ba8a9ebad7c7bf22ae3c90",
+  "branch": "feature/30-register-payment-b-fixture",
+  "environment": {
+    "node": "24.21.0",
+    "npm": "11.19.0",
+    "webServer": "WSL2 Ubuntu",
+    "browser": "Chrome/158.0.8127.108 (Windows headless)"
+  },
+  "tests": {
+    "rereview": {
+      "tests": 14,
+      "pass": 14,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "M05": {
+      "tests": 136,
+      "pass": 136,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "management": {
+      "tests": 621,
+      "pass": 621,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    }
+  },
+  "typecheck": "pass",
+  "build": "pass",
+  "M05Chrome": 23,
+  "M04Chrome": "not run",
+  "formalAcceptanceChanged": false
+}

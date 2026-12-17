@@ -1,0 +1,52 @@
+{
+  "pullRequest": "fespay-team/fespay#74",
+  "baselineHead": "0f4c0545fbd150d44fe610084b1a17fee709b161",
+  "date": "2026-12-16",
+  "runtime": {
+    "node": "v24.21.0",
+    "npm": "11.19.0",
+    "workspaceDependenciesInstalled": false
+  },
+  "command": "Node.js built-in TypeScript transform; imported registerR6R7.test.ts with extension resolver",
+  "summary": {
+    "tests": 6,
+    "passed": 1,
+    "failed": 5
+  },
+  "reproductions": [
+    {
+      "case": "R6-DECLINED",
+      "result": "failed",
+      "observation": "UNKNOWN cancellation could not finish after canonical DECLINED."
+    },
+    {
+      "case": "R6-EXPIRED",
+      "result": "failed",
+      "observation": "UNKNOWN cancellation could not finish after canonical EXPIRED."
+    },
+    {
+      "case": "R6-CANCELLED",
+      "result": "failed",
+      "observation": "UNKNOWN cancellation could not finish after canonical CANCELLED."
+    },
+    {
+      "case": "R6-SUCCEEDED",
+      "result": "passed",
+      "observation": "Existing success/transaction reconciliation remained available."
+    },
+    {
+      "case": "R7-held-create-GET",
+      "result": "failed",
+      "observation": "Observer retained the old create record after the origin finished the cancel operation."
+    },
+    {
+      "case": "R7-linked-receipt",
+      "result": "failed",
+      "observation": "Recovery rejected a cancellation record carrying create-key/request linkage."
+    }
+  ],
+  "limitations": [
+    "The standard npm test runner was unavailable because node_modules was absent.",
+    "npm ci was blocked by the assisted-permission gate and was not executed."
+  ]
+}

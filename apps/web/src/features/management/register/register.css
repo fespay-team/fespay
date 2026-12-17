@@ -1,0 +1,14 @@
+.mg-register { min-width: 0; }
+.mg-register input:not([type='checkbox']), .mg-register select { width: 100%; max-width: 100%; min-height: 44px; font: inherit; margin: .4rem 0; border: 1px solid #71809a; border-radius: 8px; padding: .65rem; background: #fff; color: #17243b; }
+.mg-register label { display: block; font-weight: 650; margin-top: .8rem; }
+.mg-register .mg-button, .mg-register summary { min-width: 44px; min-height: 44px; white-space: normal; overflow-wrap: anywhere; height: auto; }
+.mg-register summary { cursor: pointer; padding: .7rem 0; }
+.mg-register .mg-register-check { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
+.mg-register-check input { width: 24px; height: 24px; flex-shrink: 0; }
+.mg-register p, .mg-register li, .mg-register-id { overflow-wrap: anywhere; }
+.mg-register ul { padding-left: 1.2rem; }
+.mg-register li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .6rem; }
+.mg-register-id { display: block; font-size: .85rem; }
+.mg-register-notice { border-left: 4px solid #2457ae; }
+.mg-register :focus-visible { outline: 3px solid #2457ae; outline-offset: 3px; }
+.mg-register [role='alert'] { color: #953e31; }

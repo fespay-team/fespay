@@ -1,0 +1,12 @@
+{
+  "pullRequest": "fespay-team/fespay#74",
+  "date": "2026-12-16",
+  "status": "not_run",
+  "reason": "M04 real-Chrome regression was not rerun because workspace dependencies were absent and npm ci was blocked by the assisted-permission gate.",
+  "previousRun": {
+    "scope": "Prior M05/main integration commit, not the current changes",
+    "reportedCases": 30,
+    "reportedResult": "30/30 passed",
+    "source": "docs/testing/reports/2026-12-15-management-register-main-integration.md"
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "branch": "feature/30-register-payment-b-fixture",
+  "base": "46e22a87b77697922e9d695eceb31eba7be8bf75",
+  "before": {
+    "controller": {
+      "tests": 18,
+      "pass": 10,
+      "fail": 8,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    "cases": [
+      "✖ R2 missed storage event releases only the completed command and adopts the next live journal (36.6667ms)",
+      "✖ R2 failure to persist terminal proof leaves the live record intact (11.9033ms)",
+      "✔ R2 plain deletion and unreadable storage never release the observer (9.2156ms)",
+      "✖ R2 receipt expires after a day and is removed on the next new journal in its event (7.8971ms)",
+      "✖ R2 UNKNOWN for the original command cannot publish a receipt for a paid resource (7.8582ms)",
+      "✔ R2 a terminal receipt with another id cannot release the local command (6.1758ms)",
+      "✔ R2 a terminal receipt with another actorId cannot release the local command (6.1933ms)",
+      "✔ R2 a terminal receipt with another eventId cannot release the local command (6.4094ms)",
+      "✔ R2 a terminal receipt with another shopId cannot release the local command (7.1729ms)",
+      "✔ R2 a terminal receipt with another registerId cannot release the local command (12.6435ms)",
+      "✔ R2 a terminal receipt with another operation cannot release the local command (7.6612ms)",
+      "✔ R2 a terminal receipt with another key cannot release the local command (9.4264ms)",
+      "✔ R2 a terminal receipt with another requestId cannot release the local command (9.7105ms)",
+      "✖ R3 automatic GET until matching transaction or 120s deadline: 503-once (46.5005ms)",
+      "✖ R3 automatic GET until matching transaction or 120s deadline: 503-persistent (22.841ms)",
+      "✖ R3 automatic GET until matching transaction or 120s deadline: mismatch (15.0045ms)",
+      "✔ R3 automatic GET until matching transaction or 120s deadline: 429 (15.8319ms)",
+      "✖ R3 automatic GET until matching transaction or 120s deadline: access (14.1128ms)"
+    ],
+    "chrome": {
+      "R1": "M04 remains visible after foreign M05: actual false",
+      "R2": "Timeout matching terminal unlocks observer"
+    }
+  },
+  "after": {
+    "management": {
+      "tests": 639,
+      "pass": 639,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0
+    },
+    "addedControllerCases": 18,
+    "typecheck": "passed",
+    "build": "passed",
+    "fixtureSeparation": {
+      "productionModules": 33,
+      "demoModules": 52,
+      "textAssetsEach": 3,
+      "positiveControlMarkers": 5,
+      "productionMatches": 0
+    }
+  },
+  "node": "24.21.0",
+  "npm": "11.19.0",
+  "os": "Windows NT 10.0.26300 x64"
+}

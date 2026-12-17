@@ -1,0 +1,41 @@
+{
+  "tests": {
+    "management": {
+      "tests": 607,
+      "pass": 607,
+      "fail": 0,
+      "skipped": 0
+    },
+    "auth": {
+      "tests": 50,
+      "pass": 50,
+      "fail": 0,
+      "skipped": 0
+    },
+    "api": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "skipped": 0
+    }
+  },
+  "additionalReviewTests": 36,
+  "localLinks": 45,
+  "formalATUnchanged": 70,
+  "otherContributorsEvidenceUnchanged": true,
+  "M05Chrome": 21,
+  "M04Chrome": 24,
+  "waitedMs": 30368,
+  "browser": "Chrome/158.0.8127.108",
+  "buildSeparation": {
+    "formalTextAssets": 3,
+    "formalHasNoDemoOrFixture": true,
+    "demoHasM05": true
+  },
+  "untrackedFilesChecked": 36,
+  "gitDiffCheck": true,
+  "branch": "feature/30-register-payment-b-fixture",
+  "head": "1a9df59d5e3da55e3cef068a07264f0c59e4fb21",
+  "noNewCommit": true,
+  "commitPushPrPerformed": false
+}
