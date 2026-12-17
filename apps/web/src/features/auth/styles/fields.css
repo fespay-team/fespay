@@ -33,6 +33,12 @@
 }
 .auth-field-error { color: #a52828; }
 
+.auth-terms { font-size: .875rem; }
+.auth-terms a, .auth-terms label { display: flex; align-items: center; min-height: 44px; }
+.auth-terms a { color: var(--auth-blue); text-underline-offset: .2em; }
+.auth-terms label { cursor: pointer; gap: .55rem; }
+.auth-terms input { width: 20px; height: 20px; margin: 0; flex-shrink: 0; accent-color: var(--auth-blue); }
+
 .auth-password-toggle {
   position: absolute;
   top: 0;
