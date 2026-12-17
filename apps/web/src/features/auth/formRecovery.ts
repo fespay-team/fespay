@@ -51,6 +51,7 @@ export function formViewFor(state: AuthState): FormView {
     case 'submitting-email':
       return 'draft-only';
     case 'email-complete':
+    case 'signing-out':
     case 'session-loading':
       return 'discard';
     case 'ready':
@@ -74,6 +75,7 @@ export function formViewFor(state: AuthState): FormView {
         case 'email_input_invalid':
         case 'email_format_invalid':
         case 'email_too_large':
+        case 'reset_request_unknown':
         case 'email_request_unknown':
           return 'draft-only';
         default:

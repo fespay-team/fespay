@@ -1,5 +1,5 @@
 import { authIssue, AuthRequestError } from './authIssues';
-import type { AuthAdapter, AuthState, LoginResult } from './contracts';
+import type { AuthAdapter, AuthState, ExpectedAuth } from './contracts';
 import { invalidResponse } from './responseChecks';
 import { wholeMillisecondsBetween } from './utcTime';
 
@@ -13,7 +13,7 @@ export async function readAuthState(
   signal: AbortSignal,
   now: () => number,
   onSessionStart: (contextDeadline: number) => void,
-  expectedLogin?: LoginResult,
+  expectedLogin?: ExpectedAuth,
 ): Promise<AuthState> {
   const start = now();
   signal.throwIfAborted();
@@ -24,7 +24,8 @@ export async function readAuthState(
   if (expiresAt <= now()) return { status: 'stale' };
   // An anonymous context ends the pending login and allows a new sign-in.
   if (expectedLogin && context.authentication_stage !== 'ANONYMOUS' && context.authentication_stage !== expectedLogin.stage) {
-    throw new AuthRequestError(authIssue('login_changed'));
+    const unconfirmed = expectedLogin.stage === 'ANONYMOUS' && !expectedLogin.logoutConfirmed;
+    throw new AuthRequestError(authIssue(unconfirmed ? 'logout_unconfirmed' : 'login_changed'));
   }
 
   if (!context.authenticated) {

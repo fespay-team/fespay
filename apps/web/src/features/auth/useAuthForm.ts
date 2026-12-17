@@ -10,6 +10,7 @@ export interface AuthFormProps {
   draft: AuthDraft;
   setDraft: Dispatch<SetStateAction<AuthDraft>>;
   actionsDisabled: boolean;
+  canResetPassword?: boolean;
   onLogin?: (credentials: EmailCredentials) => Promise<void>;
   registration?: Registration;
 }

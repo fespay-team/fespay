@@ -38,12 +38,16 @@ export function validateAuthForm(
   const invalidEmail = emailError(values.email, emailTypeMismatch);
   if (invalidEmail) errors.email = invalidEmail;
 
-  const passwordLength = Array.from(values.password).length;
-  if (passwordLength === 0) errors.password = 'パスワードを入力してください。';
-  else if (passwordLength < minPasswordLength || passwordLength > maxPasswordLength) {
-    errors.password = 'パスワードは' + passwordLengthRule;
-  } else if (mode === 'register' && /^(.)\1+$/su.test(values.password)) {
-    errors.password = '同じ文字の繰り返しは使えません。異なる文字を組み合わせてください。';
-  }
+  const invalidPassword = passwordError(values.password, mode);
+  if (invalidPassword) errors.password = invalidPassword;
   return errors;
+}
+
+export function passwordError(password: string, mode: AuthFormMode) {
+  const length = Array.from(password).length;
+  if (length === 0) return 'パスワードを入力してください。';
+  if (length < minPasswordLength || length > maxPasswordLength) return 'パスワードは' + passwordLengthRule;
+  if (mode === 'register' && /^(.)\1+$/su.test(password)) {
+    return '同じ文字の繰り返しは使えません。異なる文字を組み合わせてください。';
+  }
 }

@@ -70,7 +70,7 @@ export function useAuth(adapter: AuthAdapter, clearLink?: () => void) {
     discardDraft: () => setDraftKey(key => key + 1),
   }), [controller, clearLink]);
   return {
-    state, draftKey, refresh: controller.refresh, login: controller.login,
+    state, draftKey, refresh: controller.refresh, login: controller.login, logout: controller.logout,
     submitEmail: controller.submitEmail,
     rejectedTermsVersion: controller.rejectedTermsVersion,
   };

@@ -4,7 +4,7 @@ import { setImmediate as settled } from 'node:timers/promises';
 import { createAuthController } from '../controller';
 import { observeSessionChanges } from '../sessionChanges';
 import { observeAuth } from '../useAuth';
-import { readVerificationLink } from '../verificationLink';
+import { readVerificationLink, resetPasswordPath } from '../verificationLink';
 import { testSession } from './sessionFixtures';
 
 const origin = 'https://app.example.test';
@@ -61,7 +61,11 @@ test('only local session writes notify peers, without identifiers or self-invali
   page.emit({ name: origin + '/v1/auth/email/login', responseStatus: 200 });
   page.emit({ name: origin + '/v1/auth/email/login', responseStatus: 202 });
   page.emit({ name: origin + '/v1/auth/sessions/revoke' }); // No responseStatus on older engines.
+  page.emit({ name: origin + '/v1/auth/email/password-reset-requests', responseStatus: 202 });
+  page.emit({ name: origin + '/v1/auth/email/password-reset', responseStatus: 409 });
   assert.deepEqual(page.sent, ['invalidate', 'invalidate', 'invalidate']);
+  page.emit({ name: origin + '/v1/auth/email/password-reset', responseStatus: 200 });
+  assert.deepEqual(page.sent, ['invalidate', 'invalidate', 'invalidate', 'invalidate']);
   stop?.();
   assert.equal(page.stopped(), true);
 });
@@ -122,46 +126,48 @@ test('another tab changing session hides an open or backgrounded password form w
   assert.deepEqual(page.sent, []);
 });
 
-test('email verification drops the link on history or session changes, but keeps it on ordinary tab focus', async t => {
-  const peer = tab(t);
-  const events = new EventTarget();
-  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
-  let reads = 0;
-  const controller = createAuthController({
-    async getContext() {
-      reads++;
-      return {
-        authentication_stage: 'ANONYMOUS', authenticated: false, csrf_token: 'test',
-        checked_at: new Date(0).toISOString(), expires_at: new Date(60_000).toISOString(),
-      };
-    },
-    async getMySession() { return assert.fail('no private read'); },
+for (const path of ['/auth/verify-email', resetPasswordPath] as const) {
+  test(path + ' drops the link on history or session changes, but keeps it on ordinary tab focus', async t => {
+    const peer = tab(t);
+    const events = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as const });
+    let reads = 0;
+    const controller = createAuthController({
+      async getContext() {
+        reads++;
+        return {
+          authentication_stage: 'ANONYMOUS', authenticated: false, csrf_token: 'test',
+          checked_at: new Date(0).toISOString(), expires_at: new Date(60_000).toISOString(),
+        };
+      },
+      async getMySession() { return assert.fail('no private read'); },
+    });
+    for (const leave of [
+      () => peer.receive('invalidate'),
+      () => events.dispatchEvent(new Event('pagehide')),
+      () => events.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })),
+    ]) {
+      const link = readVerificationLink(new URL(path + '#token=fixture', origin), { replaceState() {} }, path);
+      assert.ok(link);
+      const stop = observeAuth(controller, events, doc, { clearLink: link.clear });
+      await settled();
+      const before = reads;
+      events.dispatchEvent(new Event('focus'));
+      doc.dispatchEvent(new Event('visibilitychange'));
+      events.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+      assert.equal(link.read(), 'fixture');
+      leave();
+      assert.equal(link.read(), undefined);
+      assert.equal(link.hadToken, true, 'a discarded link is not a malformed URL');
+      assert.equal(reads, before);
+      await controller.refresh();
+      assert.equal(controller.getSnapshot().status, 'ready');
+      assert.equal(link.read(), undefined);
+      assert.equal(reads, before + 1);
+      stop();
+    }
   });
-  for (const leave of [
-    () => peer.receive('invalidate'),
-    () => events.dispatchEvent(new Event('pagehide')),
-    () => events.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })),
-  ]) {
-    const link = readVerificationLink(new URL('/auth/verify-email#token=fixture', origin), { replaceState() {} });
-    assert.ok(link);
-    const stop = observeAuth(controller, events, doc, { clearLink: link.clear });
-    await settled();
-    const before = reads;
-    events.dispatchEvent(new Event('focus'));
-    doc.dispatchEvent(new Event('visibilitychange'));
-    events.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
-    assert.equal(link.read(), 'fixture');
-    leave();
-    assert.equal(link.read(), undefined);
-    assert.equal(link.hadToken, true, 'a discarded link is not a malformed URL');
-    assert.equal(reads, before);
-    await controller.refresh();
-    assert.equal(controller.getSnapshot().status, 'ready');
-    assert.equal(link.read(), undefined);
-    assert.equal(reads, before + 1);
-    stop();
-  }
-});
+}
 
 test('discarding a draft also clears hidden fields during an error or a pending request', async t => {
   const peer = tab(t);

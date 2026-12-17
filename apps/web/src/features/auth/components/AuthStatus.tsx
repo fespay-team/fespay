@@ -9,19 +9,25 @@ interface Props {
   state: AuthState;
   retry: () => Promise<void>;
   hasForm: boolean;
+  onLogout?: () => Promise<void>;
 }
 
-export function AuthStatus({ state, retry, hasForm }: Props) {
+export function AuthStatus({ state, retry, hasForm, onLogout }: Props) {
   let content: ReactNode;
   let action: string | undefined;
   switch (state.status) {
     case 'submitting-email':
-      content = <AuthNotice title={state.action === 'verify' ? 'メールアドレスを確認しています' : 'お申し込みを受け付けています'} />;
+      if (state.action === 'verify') content = <AuthNotice title="メールアドレスを確認しています" />;
+      else if (state.action === 'reset') content = <AuthNotice title="パスワードを再設定しています" />;
+      else content = <AuthNotice title="お申し込みを受け付けています" />;
       break;
     case 'email-complete':
-      return <EmailReceipt completedAt={state.completedAt} />;
+      return <EmailReceipt completedAt={state.completedAt} reset={state.action === 'request-reset'} />;
     case 'signing-in':
       content = <AuthNotice title="ログイン情報を確認しています" />;
+      break;
+    case 'signing-out':
+      content = <AuthNotice title="ログアウトしています" />;
       break;
     case 'loading':
     case 'session-loading':
@@ -54,6 +60,14 @@ export function AuthStatus({ state, retry, hasForm }: Props) {
     <div className="auth-state">
       {!hasForm && <h1>アカウント</h1>}
       {content}
+      {state.status === 'ready' && state.session && onLogout && (
+        <button type="button" className="auth-button auth-button--secondary" onClick={() => void onLogout()}>
+          ログアウト
+        </button>
+      )}
+      {state.status === 'error' && state.issue.kind === 'logout_unconfirmed' && (
+        <a className="auth-button auth-button--secondary" href="/">アカウント画面を開く</a>
+      )}
       {state.status === 'error' && state.issue.kind === 'login_forbidden' && (
         <a className="auth-button auth-button--secondary" href={resendPath}>確認メールが届かない方</a>
       )}

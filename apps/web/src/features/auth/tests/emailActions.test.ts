@@ -8,6 +8,8 @@ const password = ' password with spaces 🎆 ';
 const registration = { kind: 'register', termsVersion: '1', displayName: '来場者', email, password, accepted: true } as const;
 const verify = { kind: 'verify', token: 'private-link' } as const;
 const resend = { kind: 'resend', email } as const;
+const requestReset = { kind: 'request-reset', email } as const;
+const reset = { kind: 'reset', token: verify.token, newPassword: password } as const;
 const ack = { accepted: true, checked_at: '2026-12-14T10:10:00.123Z' };
 
 function send(input: EmailAction, fetcher: typeof fetch, csrf = 'test-csrf') {
@@ -27,6 +29,8 @@ for (const [action, path, body, status] of [
   [registration, 'register', { display_name: '来場者', email, password, terms_version: '1', accepted: true }, 202],
   [verify, 'verify', { token: verify.token }, 200],
   [resend, 'verification-requests', { email }, 202],
+  [requestReset, 'password-reset-requests', { email }, 202],
+  [reset, 'password-reset', { token: reset.token, new_password: password }, 200],
 ] as const) {
   test(path + ' sends only its own fields and accepts the documented acknowledgement', async () => {
     let calls = 0;
@@ -57,6 +61,11 @@ test('missing consent, CSRF or an empty/oversized link never causes a request', 
   await assert.rejects(send(registration, fetcher, ''), expectIssue('email_context_invalid'));
   for (const token of ['', 'a'.repeat(1025)]) {
     await assert.rejects(send({ kind: 'verify', token }, fetcher), expectIssue('link_invalid'));
+    await assert.rejects(send({ ...reset, token }, fetcher), expectIssue('link_invalid'));
+  }
+  await assert.rejects(send(reset, fetcher, ''), expectIssue('email_context_invalid'));
+  for (const newPassword of ['', 'a'.repeat(15), '🔐'.repeat(13) + 'x', 'x'.repeat(128) + ' ']) {
+    await assert.rejects(send({ ...reset, newPassword }, fetcher), expectIssue('reset_input_invalid'));
   }
   assert.equal(calls, 0);
 });
@@ -82,6 +91,15 @@ test('rejections use the operation, HTTP status and stable code, never the raw m
     [verify, 415, 'UNSUPPORTED_MEDIA_TYPE', 'email_format_invalid'],
     [verify, 422, 'VALIDATION_ERROR', 'link_invalid'],
     [verify, 503, 'TOKEN_CONSUMED', 'verification_unknown'],
+    [requestReset, 422, 'VALIDATION_ERROR', 'email_input_invalid'],
+    [requestReset, 403, 'CSRF_INVALID', 'email_context_invalid'],
+    [requestReset, 500, 'INTERNAL_ERROR', 'reset_request_unknown'],
+    [reset, 409, 'TOKEN_EXPIRED', 'link_expired'],
+    [reset, 409, 'TOKEN_CONSUMED', 'link_used'],
+    [reset, 401, 'AUTH_INVALID', 'link_invalid'],
+    [reset, 422, 'VALIDATION_ERROR', 'reset_input_invalid'],
+    [reset, 403, 'CSRF_INVALID', 'email_context_invalid'],
+    [reset, 503, 'TOKEN_CONSUMED', 'reset_unknown'],
   ] as const) {
     await assert.rejects(send(action, async () => Response.json({ code, message: verify.token }, { status })), expectIssue(expected));
   }
@@ -94,6 +112,8 @@ test('unexpected acknowledgements and lost responses never count as success or t
     Response.json({ ...ack, token: verify.token }, { status: 202 }), new Response('<html>')]) {
     await assert.rejects(send(registration, async () => response), expectIssue('email_request_unknown'));
   }
+  await assert.rejects(send(reset, async () => Response.json(ack, { status: 202 })), expectIssue('reset_unknown'));
+  await assert.rejects(send(requestReset, async () => Response.json(ack)), expectIssue('reset_request_unknown'));
   let calls = 0;
   await assert.rejects(send(verify, async () => { calls++; throw new Error(verify.token); }), expectIssue('verification_unknown'));
   assert.equal(calls, 1);

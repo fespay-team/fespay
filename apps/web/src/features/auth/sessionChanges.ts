@@ -19,10 +19,11 @@ export function observeSessionChanges(invalidate: () => void) {
   let observer: PerformanceObserver | undefined;
   if (window.PerformanceObserver?.supportedEntryTypes?.includes('resource')) {
     const login = window.location.origin + '/v1/auth/email/login';
+    const reset = window.location.origin + '/v1/auth/email/password-reset';
     const revoke = window.location.origin + '/v1/auth/sessions/revoke';
     observer = new window.PerformanceObserver(list => {
       for (const entry of list.getEntriesByType('resource')) {
-        if (entry.name !== login && entry.name !== revoke) continue;
+        if (entry.name !== login && entry.name !== revoke && entry.name !== reset) continue;
         const { responseStatus } = entry as PerformanceResourceTiming;
         if (responseStatus && responseStatus !== 200 && responseStatus !== 202) continue;
         // BroadcastChannel never delivers our own message back to this instance.

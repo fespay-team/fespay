@@ -1,9 +1,9 @@
-import { useEffect } from 'react';
-import { authIssue } from '../authIssues';
+import { useEmailLink } from '../useEmailLink';
 import type { AuthState } from '../contracts';
 import type { VerificationLink } from '../verificationLink';
 import { AuthNotice } from './AuthNotice';
 import { AuthStatus } from './AuthStatus';
+import { RetryNotice } from './RetryNotice';
 import { resendPath } from './ResendEmail';
 
 interface Props {
@@ -14,22 +14,14 @@ interface Props {
 }
 
 export function VerifyEmail({ link, state, refresh, verify }: Props) {
-  const done = state.status === 'email-complete' && state.action === 'verify';
-  const otherSession = state.status === 'ready' && state.context.authentication_stage !== 'ANONYMOUS';
-  const issue = state.status === 'error' ? state.issue : undefined;
-  const linkError = issue && ['link_used', 'link_expired', 'link_invalid', 'verification_unknown'].includes(issue.kind)
-    ? issue : undefined;
-
-  useEffect(() => {
-    if (done || otherSession || linkError || state.status === 'session-loading') link.clear();
-  }, [link, done, otherSession, linkError, state.status]);
+  const { done, otherSession, problem, showAccountLink } = useEmailLink('verify', link, state);
 
   function confirm() {
     const token = link.read();
     if (token) verify(token);
   }
 
-  if (!done && !linkError && state.status !== 'ready') {
+  if (!done && !problem && state.status !== 'ready') {
     return <AuthStatus state={state} retry={refresh} hasForm={false} />;
   }
 
@@ -39,17 +31,20 @@ export function VerifyEmail({ link, state, refresh, verify }: Props) {
         登録したメールアドレスとパスワードでログインしてください。
       </AuthNotice>
     );
+    if (problem) return (
+      <>
+        <AuthNotice title={problem.title} kind="error">{problem.message}</AuthNotice>
+        {showAccountLink && state.status === 'error' && <RetryNotice issue={state.issue} retry={refresh} />}
+        {showAccountLink && state.status === 'stale' && (
+          <button type="button" className="auth-button" onClick={() => void refresh()}>認証状態を再確認</button>
+        )}
+        {!showAccountLink && <a className="auth-button" href={resendPath}>確認メールを再送する</a>}
+      </>
+    );
     if (otherSession) return (
       <AuthNotice title="別のログイン手続きが有効です">
         ログインしていないブラウザーで確認メールのリンクを開いてください。
       </AuthNotice>
-    );
-    const error = linkError ?? (!link.hadToken ? authIssue('link_invalid') : undefined);
-    if (error) return (
-      <>
-        <AuthNotice title={error.title} kind="error">{error.message}</AuthNotice>
-        <a className="auth-button" href={resendPath}>確認メールを再送する</a>
-      </>
     );
     if (!link.read()) return (
       <AuthNotice title="ログイン状態が変わりました">
@@ -69,7 +64,7 @@ export function VerifyEmail({ link, state, refresh, verify }: Props) {
       <h1>メールアドレスの確認</h1>
       {content()}
       <a className={done ? 'auth-button' : 'auth-button auth-button--secondary'} href="/">
-        {otherSession ? 'アカウント画面へ' : 'ログイン画面へ'}
+        {showAccountLink ? 'アカウント画面へ' : 'ログイン画面へ'}
       </a>
     </section>
   );

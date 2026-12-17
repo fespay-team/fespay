@@ -1,5 +1,5 @@
 import { authIssue, AuthRequestError, needsLoginAction, unknownEmailOutcome } from './authIssues';
-import type { AuthAdapter, AuthIssue, AuthState, EmailAction, EmailCredentials, LoginResult } from './contracts';
+import type { AuthAdapter, AuthIssue, AuthState, EmailAction, EmailCredentials, ExpectedAuth } from './contracts';
 import { readAuthState } from './readAuthState';
 import { isTermsVersion } from './termsPath';
 
@@ -16,16 +16,18 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
   let pendingRead: AbortController | undefined;
   let writeInvalidated = false;
   let rejectedTermsVersion: string | undefined;
-  // Keep only the login IDs across retries. Never expose them in the UI snapshot.
-  let expectedLogin: LoginResult | undefined;
+  // Keep the expected stage or login IDs across retries, outside the UI snapshot.
+  let expectedLogin: ExpectedAuth | undefined;
   let rateLimit: AuthIssue | undefined;
   let promptOnNextAnonymous = false;
+  // A failed profile read or retry does not establish anonymity. Retain no session data.
+  let hadActiveContext = false;
   const listeners = new Set<() => void>();
   const publish = (next: AuthState) => { state = next; listeners.forEach(listener => listener()); };
   function publishIssue(issue: AuthIssue) {
     if (issue.kind === 'rate_limited') rateLimit = issue;
     if (needsLoginAction(issue.kind)) promptOnNextAnonymous = true;
-    publish({ status: 'error', issue });
+    publish(hadActiveContext ? { status: 'error', issue, hadActiveContext: true } : { status: 'error', issue });
   }
   function needsFormRecheck() {
     return state.status === 'stale' && state.checkingAnonymous;
@@ -33,7 +35,7 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
 
   async function read(reason: 'refresh' | 'submit' = 'refresh') {
     if (rateLimit?.retryAt !== undefined && now() < rateLimit.retryAt) {
-      publish({ status: 'error', issue: rateLimit });
+      publishIssue(rateLimit);
       return;
     }
     rateLimit = undefined;
@@ -45,12 +47,14 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     try {
       const next = await readAuthState(adapter, request.signal, now, expiresAt => {
         promptOnNextAnonymous = true;
+        hadActiveContext = true;
         publish({ status: 'session-loading', expiresAt });
       }, expectedLogin);
       if (request.signal.aborted) return;
       if (next.status === 'ready') expectedLogin = undefined;
       if (next.status === 'ready' && !next.session) {
         const awaitingChallenge = next.context.authentication_stage === 'LOGIN_CHALLENGE';
+        hadActiveContext = awaitingChallenge;
         const showLoginPrompt = !awaitingChallenge && promptOnNextAnonymous;
         promptOnNextAnonymous = awaitingChallenge;
         publish(showLoginPrompt ? { ...next, loginRequired: true } : next);
@@ -65,8 +69,13 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     }
   }
 
-  function beginWrite(pending: Extract<AuthState, { status: 'signing-in' | 'submitting-email' }>) {
-    if (state.status !== 'ready' || state.context.authentication_stage !== 'ANONYMOUS') return;
+  function isWriting() {
+    return state.status === 'signing-in' || state.status === 'signing-out' || state.status === 'submitting-email';
+  }
+
+  function beginWrite(pending: Extract<AuthState, { status: 'signing-in' | 'signing-out' | 'submitting-email' }>) {
+    const stage = pending.status === 'signing-out' ? 'AUTHENTICATED' : 'ANONYMOUS';
+    if (state.status !== 'ready' || state.context.authentication_stage !== stage) return;
     if (state.expiresAt <= now()) {
       publish({ status: 'stale' });
       return;
@@ -86,7 +95,8 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     if (!adapter.submitEmail) return;
     if (action.kind === 'register' && rejectedTermsVersion
       && (!isTermsVersion(action.termsVersion) || BigInt(action.termsVersion) <= BigInt(rejectedTermsVersion))) return;
-    if (action.kind !== 'verify' && needsFormRecheck() && !(await read('submit'))) return;
+    const consumesLink = action.kind === 'verify' || action.kind === 'reset';
+    if (!consumesLink && needsFormRecheck() && !(await read('submit'))) return;
     const token = beginWrite({ status: 'submitting-email', action: action.kind });
     if (!token) return;
     try {
@@ -121,23 +131,44 @@ export function createAuthController(adapter: AuthAdapter, now = () => performan
     }
   }
 
+  async function logout() {
+    if (!adapter.logout) return;
+    const token = beginWrite({ status: 'signing-out' });
+    if (!token) return;
+    promptOnNextAnonymous = false;
+    // A failed response cannot prove which session the browser will hold on retry.
+    expectedLogin = { stage: 'ANONYMOUS', logoutConfirmed: false };
+    try {
+      await adapter.logout(token, new AbortController().signal);
+      expectedLogin = { stage: 'ANONYMOUS', logoutConfirmed: true };
+      if (writeInvalidated) {
+        publish({ status: 'stale' });
+        return;
+      }
+      await read();
+    } catch (error) {
+      publishIssue(error instanceof AuthRequestError ? error.issue : authIssue('logout_unknown'));
+    }
+  }
+
   return {
     getSnapshot: () => state,
     get rejectedTermsVersion() { return rejectedTermsVersion; },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async refresh() {
-      if (state.status !== 'signing-in' && state.status !== 'submitting-email') await read();
+      if (!isWriting()) await read();
     },
     login,
+    logout,
     submitEmail,
     invalidate(expected = state, mode: 'preserve-form' | 'discard-form' = 'preserve-form') {
       if (expected !== state || state.status === 'error') return;
-      // A history or session change can follow a tab switch that kept the form mounted.
+      // A page or session change can follow a visibility event that kept the form mounted.
       const discard = mode === 'discard-form';
       if (state.status === 'stale' && !(discard && state.checkingAnonymous)) return;
-      // Keep receipts after dispatch. A login may change cookies and needs a fresh, manual read.
+      // Keep email receipts. A session change during a write requires a fresh, manual read.
       if (state.status === 'email-complete') return;
-      if (state.status === 'signing-in' || state.status === 'submitting-email') {
+      if (isWriting()) {
         writeInvalidated = true;
         return;
       }
